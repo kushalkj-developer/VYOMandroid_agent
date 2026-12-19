@@ -1,0 +1,1325 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.ui.components.AiErrorRecoveryCard
+import com.example.ui.components.GroundingSourcesRow
+import com.example.ui.components.HudAtmosphere
+import com.example.ui.components.HudTelemetry
+import com.example.ui.components.ProModeChip
+import com.example.ui.components.StatusBadge
+import com.example.ui.components.TranscriptPanel
+import com.example.ui.components.VoiceOrb
+import com.example.ui.components.WaveformBars
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.CardDark
+import com.example.ui.theme.DestructiveRed
+import com.example.ui.theme.LocalOrbPalette
+import com.example.ui.theme.MutedDark
+import com.example.ui.theme.SecondaryDark
+import com.example.ui.theme.TextBody
+import com.example.ui.theme.TextDim
+import com.example.ui.theme.TextMuted
+import com.example.ui.theme.VoidBlack
+import com.example.live.ScreenShareForegroundService
+import com.example.system.PendingMessageDraft
+import com.example.voice.QueryRoute
+import com.example.voice.VoiceEngineStatus
+import com.example.voice.VoiceEngineViewModel
+import java.util.Locale
+
+@Composable
+fun JarvisHomeScreen(
+    viewModel: VoiceEngineViewModel,
+    onOpenAccessibility: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenDeskDock: () -> Unit,
+    onOpenLiveMode: () -> Unit,
+    onOpenConsole: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val settings = state.settings
+    val palette = LocalOrbPalette.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val micNoticeText = stringResource(R.string.mic_unavailable_toast)
+    var showCommandInput by remember { mutableStateOf(false) }
+    var commandDraft by remember { mutableStateOf("") }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var editingCommandText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.micNoticeEventId) {
+        if (state.micNoticeEventId > 0) snackbarHostState.showSnackbar(micNoticeText)
+    }
+
+    val adminActivationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { viewModel.refreshSecuritySnapshot() }
+
+    val homePhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            val prompt = commandDraft.trim()
+            commandDraft = ""
+            showCommandInput = false
+            viewModel.analyzePhoto(uri, prompt)
+        }
+    }
+
+    val homeCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { captured ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (captured && uri != null) {
+            val prompt = commandDraft.trim()
+            commandDraft = ""
+            showCommandInput = false
+            viewModel.analyzePhoto(uri, prompt)
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        viewModel.refreshContactsPermission()
+    }
+
+    val screenCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            ScreenShareForegroundService.start(context, result.resultCode, data)
+        }
+    }
+
+    val drivePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onDriveDocumentPicked(uri)
+        }
+    }
+
+    LaunchedEffect(state.requestAdminEventId) {
+        if (state.requestAdminEventId > 0) {
+            adminActivationLauncher.launch(viewModel.buildDeviceAdminActivationIntent())
+        }
+    }
+
+    LaunchedEffect(state.requestContactsPermEventId) {
+        if (state.requestContactsPermEventId > 0) {
+            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        }
+    }
+
+    LaunchedEffect(state.requestScreenShareEventId) {
+        if (state.requestScreenShareEventId > 0) {
+            val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+            if (mgr != null) {
+                screenCaptureLauncher.launch(mgr.createScreenCaptureIntent())
+            }
+        }
+    }
+
+    LaunchedEffect(state.requestDrivePickerEventId) {
+        if (state.requestDrivePickerEventId > 0) {
+            drivePickerLauncher.launch(arrayOf("*/*"))
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) viewModel.startListeningWithPermissionGranted()
+        else viewModel.onMicPermissionDenied()
+    }
+
+    val onToggleListen = {
+        when {
+            state.status == VoiceEngineStatus.SPEAKING || state.status == VoiceEngineStatus.THINKING -> viewModel.stop()
+            state.isListening -> viewModel.stop()
+            viewModel.hasRecordAudioPermission() -> viewModel.startListeningWithPermissionGranted()
+            else -> micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    val orbActive = state.isListening ||
+        state.status == VoiceEngineStatus.SPEAKING ||
+        state.status == VoiceEngineStatus.THINKING
+    val waveformActive = state.isListening || state.status == VoiceEngineStatus.SPEAKING
+
+    Box(modifier = modifier.fillMaxSize().background(VoidBlack)) {
+        HudAtmosphere()
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = CardDark,
+                        contentColor = palette.accent,
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                }
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .imePadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                // Minimal top bar: Brand + Status pill + optional Weather chip + Settings
+                Row(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column {
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(color = Color.White)) { append("Z.I.O") }
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = stringResource(R.string.hud_brand_subtitle),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.sp,
+                                    letterSpacing = 0.8.sp,
+                                ),
+                                color = TextMuted,
+                                maxLines = 1,
+                            )
+                        }
+                        StatusBadge(
+                            status = state.status,
+                            isDeepReasoning = state.activeQueryRoute == QueryRoute.COMPLEX,
+                        )
+                        if (state.isLockdownAlertActive) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(palette.container)
+                                    .border(1.dp, palette.primary, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("home_alert_badge"),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.alert_mode_badge),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        letterSpacing = 1.2.sp,
+                                    ),
+                                    color = palette.primary,
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        val weather = state.weatherSnapshot
+                        if (settings.weatherEnabled && weather != null) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MutedDark)
+                                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("home_weather_badge"),
+                            ) {
+                                Text(
+                                    text = "${weather.temperatureC}°C",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.accent,
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onOpenDeskDock,
+                            modifier = Modifier.testTag("desk_dock_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NightsStay,
+                                contentDescription = stringResource(R.string.cd_desk_dock_open),
+                                tint = palette.accent,
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onOpenAccessibility,
+                            modifier = Modifier.testTag("accessibility_hub_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccessibilityNew,
+                                contentDescription = stringResource(R.string.cd_accessibility_open),
+                                tint = palette.accent,
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("settings_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = stringResource(R.string.cd_settings_open),
+                                tint = palette.accent,
+                            )
+                        }
+                    }
+                }
+
+                val showModeStrip = state.isEffectivelyOffline || settings.busyModeEnabled || state.handoffState.running
+                if (showModeStrip) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp).padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (state.isEffectivelyOffline) {
+                            HomeModePill(
+                                text = stringResource(R.string.pill_offline),
+                                tag = "home_offline_pill",
+                            )
+                        }
+                        if (settings.busyModeEnabled) {
+                            val busyLabel = if (settings.busyContext.isNotBlank()) {
+                                "${stringResource(R.string.pill_busy)} · ${settings.busyContext.take(20)}"
+                            } else {
+                                stringResource(R.string.pill_busy)
+                            }
+                            HomeModePill(
+                                text = busyLabel,
+                                tag = "home_busy_pill",
+                            )
+                        }
+                        if (state.handoffState.running) {
+                            HomeModePill(
+                                text = stringResource(R.string.pill_lan),
+                                tag = "home_lan_pill",
+                            )
+                        }
+                    }
+                }
+
+                if (settings.showTelemetryOnHome) {
+                    HudTelemetry(
+                        status = state.status,
+                        liveAudioLevel = viewModel.liveAudioLevel,
+                        isListening = orbActive,
+                        isDeepReasoning = state.activeQueryRoute == QueryRoute.COMPLEX,
+                        modifier = Modifier.widthIn(max = 600.dp).padding(top = 8.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().widthIn(max = 520.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clickable(
+                                enabled = state.status == VoiceEngineStatus.SPEAKING ||
+                                    state.status == VoiceEngineStatus.THINKING,
+                                onClick = { viewModel.interruptToListen() },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        VoiceOrb(
+                            isListening = orbActive,
+                            audioLevelProvider = { viewModel.liveAudioLevel.value },
+                            targetFps = settings.targetFps,
+                            highDetail = settings.highDetailOrb,
+                            modifier = Modifier.widthIn(max = 360.dp),
+                        )
+                    }
+
+                    if (settings.showWaveformOnHome) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        WaveformBars(
+                            isListening = waveformActive,
+                            audioLevelProvider = { viewModel.liveAudioLevel.value },
+                            targetFps = settings.targetFps,
+                            modifier = Modifier.widthIn(max = 420.dp),
+                        )
+                    }
+
+                    if (state.interim.isNotBlank() || state.lastUserCommand.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val isLiveInterim = state.interim.isNotBlank()
+                        VoiceCommandBanner(
+                            label = stringResource(
+                                when {
+                                    isLiveInterim -> R.string.cmd_listening_label
+                                    state.lastCommandWasVoice -> R.string.cmd_heard_label
+                                    else -> R.string.cmd_typed_label
+                                },
+                            ),
+                            text = if (isLiveInterim) state.interim else state.lastUserCommand,
+                            isVoice = isLiveInterim || state.lastCommandWasVoice,
+                            wasAutoCorrected = !isLiveInterim && state.lastCommandWasCorrected,
+                            rawHeard = if (!isLiveInterim) state.lastRawVoiceCommand else "",
+                            canEdit = !isLiveInterim && state.lastUserCommand.isNotBlank(),
+                            onEditClick = { editingCommandText = state.lastUserCommand },
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+
+                    val errMsg = state.aiError
+                    if (errMsg != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        AiErrorRecoveryCard(
+                            message = errMsg,
+                            canRetry = !state.lastFailedPrompt.isNullOrBlank(),
+                            onRetry = viewModel::retryLastAiQuery,
+                            onOpenGemini = { viewModel.openInGeminiApp(context) },
+                            onDismiss = viewModel::dismissAiError,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    } else {
+                        val isDeepThinking = state.status == VoiceEngineStatus.THINKING &&
+                            state.activeQueryRoute == QueryRoute.COMPLEX &&
+                            state.assistantReply.isBlank()
+                        val captionText = when {
+                            isDeepThinking -> stringResource(R.string.status_deep_reasoning)
+                            state.assistantReply.isNotBlank() &&
+                                (state.status == VoiceEngineStatus.SPEAKING ||
+                                    state.status == VoiceEngineStatus.THINKING ||
+                                    state.isSessionActive) -> state.assistantReply
+                            state.status == VoiceEngineStatus.THINKING -> stringResource(R.string.status_thinking)
+                            else -> null
+                        }
+                        if (!captionText.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = captionText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.accent.copy(alpha = if (isDeepThinking) 0.96f else 0.88f),
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp)
+                                    .testTag("live_caption_text"),
+                            )
+                        }
+                        if (state.lastGroundingSources.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            GroundingSourcesRow(sources = state.lastGroundingSources)
+                        }
+                    }
+
+                    if (state.macroProgressBanner.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = CardDark.copy(alpha = 0.94f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (state.macroRunning) palette.primary else palette.accentBorderSoft,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                                .testTag("home_macro_progress_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = state.macroProgressBanner,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 11.sp,
+                                        letterSpacing = 1.1.sp,
+                                    ),
+                                    color = palette.accent,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                if (state.macroRunning) {
+                                    Button(
+                                        onClick = { viewModel.abortActiveMacro() },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = DestructiveRed,
+                                            contentColor = Color.White,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_macro_abort_button"),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.home_macro_abort_btn),
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = 11.sp,
+                                                letterSpacing = 1.2.sp,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.screenAutomationStepBanner.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = CardDark.copy(alpha = 0.92f),
+                            border = BorderStroke(1.dp, palette.accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                                .testTag("home_screen_step_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = state.screenAutomationStepBanner,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 11.sp,
+                                        letterSpacing = 1.2.sp,
+                                    ),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { viewModel.clearScreenStepBanner() },
+                                    modifier = Modifier.testTag("home_screen_step_dismiss"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.error_dismiss_cd),
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val confirmSendPrompt = state.pendingSendConfirmationPrompt
+                    if (confirmSendPrompt != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardDark.copy(alpha = 0.95f),
+                            border = BorderStroke(1.dp, palette.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                                .testTag("home_confirm_send_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = confirmSendPrompt,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextBody,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Button(
+                                        onClick = { viewModel.confirmPendingSendAction() },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.primary,
+                                            contentColor = VoidBlack,
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_confirm_send_button"),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.home_confirm_send_btn).uppercase(Locale.US),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.dismissPendingSendConfirmation() },
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, BorderSubtle),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextBody),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_cancel_send_button"),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.home_cancel_send_btn).uppercase(Locale.US),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val draft = state.pendingMessageDraft
+                    if (draft != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        PendingMessageDraftCard(
+                            draft = draft,
+                            onBodyChange = viewModel::updatePendingDraftBody,
+                            onSendSms = { viewModel.sendPendingDraftViaSms() },
+                            onSendWhatsApp = { viewModel.sendPendingDraftViaWhatsApp() },
+                            onDismiss = viewModel::dismissPendingMessageDraft,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ProModeChip(
+                            proModeEnabled = settings.proModeEnabled,
+                            onToggle = viewModel::toggleProMode,
+                            tag = "home_pro_mode_chip",
+                        )
+                        Surface(
+                            onClick = { viewModel.requestScreenAwarenessAnalysis() },
+                            shape = CircleShape,
+                            color = MutedDark.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, palette.borderSoft),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_ask_screen_chip"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ScreenshotMonitor,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.home_ask_screen_chip),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 11.sp,
+                                        letterSpacing = 1.0.sp,
+                                    ),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = onOpenConsole,
+                            shape = CircleShape,
+                            color = MutedDark.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, palette.borderSoft),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_console_chip"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.console_chip_label),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 11.sp,
+                                        letterSpacing = 1.1.sp,
+                                    ),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (settings.showTranscriptOnHome) {
+                    TranscriptPanel(
+                        transcript = state.transcript,
+                        interim = state.interim,
+                        speechSupported = state.speechSupported,
+                        onClear = viewModel::clearTranscript,
+                        modifier = Modifier.widthIn(max = 600.dp).padding(bottom = 10.dp),
+                    )
+                }
+
+                AnimatedVisibility(visible = showCommandInput) {
+                    val sendQuery = {
+                        val q = commandDraft.trim()
+                        if (q.isNotEmpty()) {
+                            commandDraft = ""
+                            showCommandInput = false
+                            viewModel.submitTextQuery(q)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = commandDraft,
+                            onValueChange = { commandDraft = it },
+                            placeholder = {
+                                Text(
+                                    text = stringResource(R.string.ask_jarvis_hint),
+                                    color = TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { sendQuery() }),
+                            shape = RoundedCornerShape(24.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = palette.accent,
+                                unfocusedBorderColor = palette.borderSoft,
+                                focusedContainerColor = CardDark.copy(alpha = 0.9f),
+                                unfocusedContainerColor = CardDark.copy(alpha = 0.8f),
+                                focusedTextColor = TextBody,
+                                unfocusedTextColor = TextBody,
+                                cursorColor = palette.accent,
+                            ),
+                            modifier = Modifier.weight(1f).testTag("quick_command_input"),
+                        )
+
+                        if (settings.visionEnabled) {
+                            IconButton(
+                                onClick = {
+                                    val uri = viewModel.createCameraCaptureUri()
+                                    if (uri != null) {
+                                        pendingCameraUri = uri
+                                        homeCameraLauncher.launch(uri)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(SecondaryDark)
+                                    .border(1.dp, BorderSubtle, CircleShape)
+                                    .testTag("home_vision_camera_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CameraAlt,
+                                    contentDescription = stringResource(R.string.cd_camera_scan),
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    homePhotoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(SecondaryDark)
+                                    .border(1.dp, BorderSubtle, CircleShape)
+                                    .testTag("home_vision_photo_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoLibrary,
+                                    contentDescription = stringResource(R.string.cd_pick_vision_photo),
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = sendQuery,
+                            enabled = commandDraft.isNotBlank(),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(if (commandDraft.isNotBlank()) palette.primary else SecondaryDark)
+                                .testTag("send_command_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = stringResource(R.string.cd_send_query),
+                                tint = if (commandDraft.isNotBlank()) VoidBlack else TextDim,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PrimaryVoiceButton(
+                        status = state.status,
+                        isListening = state.isListening,
+                        isSimulating = state.isSimulating,
+                        onClick = onToggleListen,
+                    )
+
+                    IconButton(
+                        onClick = { showCommandInput = !showCommandInput },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(if (showCommandInput) CardDark else SecondaryDark)
+                            .border(
+                                width = 1.dp,
+                                color = if (showCommandInput) palette.accentBorderSoft else BorderSubtle,
+                                shape = CircleShape,
+                            )
+                            .testTag("toggle_command_input_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Keyboard,
+                            contentDescription = stringResource(R.string.cd_ask_keyboard),
+                            tint = if (showCommandInput) palette.accent else TextBody,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+
+                    Button(
+                        onClick = onOpenLiveMode,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.container,
+                            contentColor = palette.accent,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .border(1.dp, palette.accentBorderSoft, CircleShape)
+                            .testTag("open_live_mode_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.btn_live_mode).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.4.sp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    editingCommandText?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { editingCommandText = null },
+            containerColor = CardDark,
+            titleContentColor = Color.White,
+            textContentColor = TextBody,
+            title = { Text(stringResource(R.string.cmd_edit_dialog_title)) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { editingCommandText = it },
+                    singleLine = false,
+                    maxLines = 4,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = BorderSubtle,
+                        focusedTextColor = TextBody,
+                        unfocusedTextColor = TextBody,
+                        cursorColor = palette.accent,
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("edit_voice_command_input"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val cleaned = draft.trim()
+                        editingCommandText = null
+                        if (cleaned.isNotEmpty()) {
+                            viewModel.submitTextQuery(cleaned)
+                        }
+                    },
+                    enabled = draft.isNotBlank(),
+                    colors = ButtonDefaults.textButtonColors(contentColor = palette.primary),
+                    modifier = Modifier.testTag("edit_voice_command_run_button"),
+                ) {
+                    Text(stringResource(R.string.cmd_edit_rerun_btn))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { editingCommandText = null },
+                    colors = ButtonDefaults.textButtonColors(contentColor = TextMuted),
+                ) {
+                    Text(stringResource(R.string.console_cancel))
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun PrimaryVoiceButton(
+    status: VoiceEngineStatus,
+    isListening: Boolean,
+    isSimulating: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeGlow = status == VoiceEngineStatus.LISTENING ||
+        status == VoiceEngineStatus.THINKING ||
+        status == VoiceEngineStatus.SPEAKING ||
+        isSimulating
+    val label = when {
+        status == VoiceEngineStatus.REQUESTING -> stringResource(R.string.btn_linking)
+        status == VoiceEngineStatus.SPEAKING || status == VoiceEngineStatus.THINKING ->
+            stringResource(R.string.btn_stop_session)
+        isSimulating -> stringResource(R.string.btn_stop_demo)
+        isListening -> stringResource(R.string.btn_stop_listening)
+        else -> stringResource(R.string.btn_start_listening)
+    }
+
+    val palette = LocalOrbPalette.current
+    Button(
+        onClick = onClick,
+        enabled = status != VoiceEngineStatus.REQUESTING,
+        shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (activeGlow) palette.primary else SecondaryDark,
+            contentColor = if (activeGlow) VoidBlack else TextBody,
+            disabledContainerColor = SecondaryDark.copy(alpha = 0.6f),
+            disabledContentColor = TextDim,
+        ),
+        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
+        modifier = modifier
+            .height(56.dp)
+            .drawBehind {
+                if (activeGlow) {
+                    val pad = 4.dp.toPx()
+                    drawRoundRect(
+                        color = palette.primary.copy(alpha = 0.25f),
+                        topLeft = Offset(-pad, -pad),
+                        size = Size(size.width + pad * 2f, size.height + pad * 2f),
+                        cornerRadius = CornerRadius(size.height / 2f + pad),
+                    )
+                }
+            }
+            .testTag("mic_toggle_button"),
+    ) {
+        Icon(
+            imageVector = if (activeGlow) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = label.uppercase(Locale.US),
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp, letterSpacing = 1.8.sp),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun HomeModePill(text: String, tag: String) {
+    val palette = LocalOrbPalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(palette.container.copy(alpha = 0.65f))
+            .border(1.dp, palette.borderSoft, RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .testTag(tag),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                letterSpacing = 1.1.sp,
+            ),
+            color = palette.accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun VoiceCommandBanner(
+    label: String,
+    text: String,
+    isVoice: Boolean,
+    wasAutoCorrected: Boolean,
+    rawHeard: String,
+    canEdit: Boolean,
+    onEditClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOrbPalette.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CardDark.copy(alpha = 0.86f),
+        border = BorderStroke(1.dp, palette.borderSoft),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("home_voice_command_banner"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = if (canEdit) 4.dp else 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (isVoice) Icons.Rounded.Mic else Icons.Rounded.Keyboard,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            letterSpacing = 1.1.sp,
+                        ),
+                        color = palette.accent.copy(alpha = 0.85f),
+                    )
+                    if (wasAutoCorrected) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(palette.primary.copy(alpha = 0.2f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .testTag("home_autocorrect_badge"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(10.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.cmd_autocorrect_badge),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.sp,
+                                    letterSpacing = 0.8.sp,
+                                ),
+                                color = palette.primary,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("home_voice_command_text"),
+                )
+                if (wasAutoCorrected && rawHeard.isNotBlank()) {
+                    Text(
+                        text = stringResource(R.string.cmd_original_heard, rawHeard),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("home_voice_command_raw"),
+                    )
+                }
+            }
+            if (canEdit) {
+                IconButton(
+                    onClick = onEditClick,
+                    modifier = Modifier.testTag("voice_command_edit_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = stringResource(R.string.cmd_edit_cd),
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingMessageDraftCard(
+    draft: PendingMessageDraft,
+    onBodyChange: (String) -> Unit,
+    onSendSms: () -> Unit,
+    onSendWhatsApp: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOrbPalette.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CardDark.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, palette.accentBorderSoft),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("pending_message_draft_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sms,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.draft_card_title, draft.recipientName),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = draft.recipientNumber ?: stringResource(R.string.draft_card_no_number),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("draft_dismiss_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.draft_dismiss_cd),
+                        tint = TextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = draft.body,
+                onValueChange = onBodyChange,
+                placeholder = { Text(stringResource(R.string.draft_card_body_hint), color = TextMuted) },
+                minLines = 2,
+                maxLines = 4,
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.accent,
+                    unfocusedBorderColor = BorderSubtle,
+                    focusedTextColor = TextBody,
+                    unfocusedTextColor = TextBody,
+                    cursorColor = palette.accent,
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("draft_body_input"),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onSendSms,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.primary,
+                        contentColor = VoidBlack,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("draft_send_sms_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.draft_send_sms_btn),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onSendWhatsApp,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, palette.borderSoft),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("draft_send_wa_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.draft_send_wa_btn),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+        }
+    }
+}

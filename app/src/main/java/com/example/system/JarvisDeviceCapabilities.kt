@@ -1,0 +1,277 @@
+package com.example.system
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.provider.AlarmClock
+import android.provider.Settings
+import android.view.KeyEvent
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * Provides native Android device skills for J.A.R.V.I.S:
+ * - Voice App Launcher
+ * - Timers & Alarms via AlarmClock intents
+ * - Media playback & volume controls
+ * - Quick System Connectivity panels
+ * - Memory-safe Bitmap loading for Gemini Vision analysis
+ */
+class JarvisDeviceCapabilities(private val context: Context) {
+    private val appContext = context.applicationContext
+    private val pm: PackageManager = appContext.packageManager
+    private val audioManager: AudioManager? =
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private data class CachedApp(val label: String, val normalizedLabel: String, val packageName: String)
+
+    @Volatile
+    private var cachedApps: List<CachedApp>? = null
+
+    fun getIndexedAppCount(): Int = loadLauncherApps().size
+
+    fun findAndLaunchApp(query: String): Result<String> {
+        val target = normalizeAppName(query)
+        if (target.isEmpty()) return Result.failure(IllegalArgumentException("Empty app name"))
+
+        val apps = loadLauncherApps()
+        val match = apps.firstOrNull { it.normalizedLabel == target }
+            ?: apps.firstOrNull { it.normalizedLabel.startsWith(target) }
+            ?: apps.firstOrNull { it.normalizedLabel.contains(target) }
+            ?: apps.firstOrNull { target.contains(it.normalizedLabel) && it.normalizedLabel.length >= 3 }
+
+        if (match == null) {
+            return Result.failure(NoSuchElementException("App '$query' not found"))
+        }
+
+        val launchIntent = pm.getLaunchIntentForPackage(match.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } ?: return Result.failure(IllegalStateException("Unable to launch ${match.label}"))
+
+        return try {
+            appContext.startActivity(launchIntent)
+            Result.success(match.label)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun launchPackage(packageName: String): Result<String> {
+        val launchIntent = pm.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } ?: return Result.failure(NoSuchElementException("Package '$packageName' not installed"))
+        return try {
+            val appLabel = try {
+                val info = pm.getApplicationInfo(packageName, 0)
+                pm.getApplicationLabel(info).toString().ifBlank { packageName }
+            } catch (_: Exception) {
+                packageName
+            }
+            appContext.startActivity(launchIntent)
+            Result.success(appLabel)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun launchFirstAvailablePackage(packages: List<String>, fallbackAppQuery: String? = null): Result<String> {
+        for (pkg in packages) {
+            val res = launchPackage(pkg)
+            if (res.isSuccess) return res
+        }
+        if (!fallbackAppQuery.isNullOrBlank()) {
+            return findAndLaunchApp(fallbackAppQuery)
+        }
+        return Result.failure(NoSuchElementException("Requested app is not installed"))
+    }
+
+    fun setTimer(seconds: Int, label: String? = null): Boolean {
+        val safeSeconds = seconds.coerceIn(1, 24 * 3600)
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(AlarmClock.EXTRA_LENGTH, safeSeconds)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            if (!label.isNullOrBlank()) {
+                putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            }
+        }
+        return startIntentSafely(intent)
+    }
+
+    fun setAlarm(hour24: Int, minute: Int, label: String? = null): Boolean {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(AlarmClock.EXTRA_HOUR, hour24.coerceIn(0, 23))
+            putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            if (!label.isNullOrBlank()) {
+                putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            }
+        }
+        return startIntentSafely(intent)
+    }
+
+    fun adjustMediaVolume(direction: Int): Int {
+        val am = audioManager ?: return -1
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        return currentVolumePercent()
+    }
+
+    fun setMediaVolumePercent(percent: Int): Int {
+        val am = audioManager ?: return -1
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val targetIdx = ((percent.coerceIn(0, 100) / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, AudioManager.FLAG_SHOW_UI)
+        return currentVolumePercent()
+    }
+
+    fun currentVolumePercent(): Int {
+        val am = audioManager ?: return -1
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return ((cur.toFloat() / maxVol) * 100f).roundToInt().coerceIn(0, 100)
+    }
+
+    fun dispatchMediaKey(keyCode: Int): Boolean {
+        val am = audioManager ?: return false
+        return try {
+            val eventTime = SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, keyCode, 0))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun openWifiPanel(): Boolean {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+        } else {
+            Intent(Settings.ACTION_WIFI_SETTINGS)
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startIntentSafely(intent)
+    }
+
+    fun openBluetoothSettings(): Boolean {
+        val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return startIntentSafely(intent)
+    }
+
+    fun loadScaledBitmap(uri: Uri, maxDim: Int = 1280): Bitmap? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(appContext.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    val w = info.size.width
+                    val h = info.size.height
+                    val largest = max(w, h)
+                    if (largest > maxDim) {
+                        val scale = maxDim.toFloat() / largest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).roundToInt().coerceAtLeast(1),
+                            (h * scale).roundToInt().coerceAtLeast(1),
+                        )
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                appContext.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                var sample = 1
+                val largest = max(bounds.outWidth, bounds.outHeight)
+                while (largest / sample > maxDim) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                appContext.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun createCameraCaptureUri(): Uri? {
+        return try {
+            val dir = java.io.File(appContext.cacheDir, "camera").apply { mkdirs() }
+            dir.listFiles()?.forEach { old ->
+                if (System.currentTimeMillis() - old.lastModified() > 30 * 60 * 1000L) {
+                    old.delete()
+                }
+            }
+            val photoFile = java.io.File(dir, "jarvis_scan_${System.currentTimeMillis()}.jpg")
+            androidx.core.content.FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                photoFile,
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun startIntentSafely(intent: Intent): Boolean {
+        return try {
+            appContext.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun loadLauncherApps(): List<CachedApp> {
+        cachedApps?.let { return it }
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolveInfos = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(mainIntent, 0)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val list = resolveInfos.mapNotNull { info ->
+            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+            if (pkg == appContext.packageName) return@mapNotNull null
+            val rawLabel = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+            if (rawLabel.isEmpty()) return@mapNotNull null
+            CachedApp(
+                label = rawLabel,
+                normalizedLabel = normalizeAppName(rawLabel),
+                packageName = pkg,
+            )
+        }.distinctBy { it.packageName }
+
+        cachedApps = list
+        return list
+    }
+
+    companion object {
+        fun normalizeAppName(raw: String): String {
+            return raw.lowercase()
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        }
+    }
+}

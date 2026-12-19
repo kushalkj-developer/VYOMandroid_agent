@@ -1,0 +1,64 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Synced J.A.R.V.I.S persona, location, tone, and wake phrase settings per user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "userName": { "type": "string", "description": "Preferred display name or title (<= 40 chars)." },
+        "userCity": { "type": "string", "description": "Saved city context for weather and briefings (<= 60 chars)." },
+        "assistantTone": {
+          "type": "string",
+          "enum": ["CONCISE", "TECHNICAL", "WITTY"],
+          "description": "Response style preset."
+        },
+        "wakePhrase": { "type": "string", "description": "Custom wake word phrase (1..60 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "userName", "userCity", "assistantTone", "wakePhrase", "createdAt", "updatedAt"]
+    },
+    "CloudMemory": {
+      "title": "CloudMemory",
+      "description": "A personal memory fact stored for J.A.R.V.I.S recall.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "content": { "type": "string", "description": "Memory text (1..240 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "content", "createdAt", "updatedAt"]
+    },
+    "CloudRoutine": {
+      "title": "CloudRoutine",
+      "description": "A multi-step custom voice automation routine.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "title": { "type": "string", "description": "Routine display name (1..60 chars)." },
+        "triggerPhrase": { "type": "string", "description": "Voice trigger phrase (1..60 chars)." },
+        "actions": { "type": "array", "description": "Ordered list of 1..8 action codes." },
+        "enabled": { "type": "boolean", "description": "Whether the routine responds to voice triggers." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "title", "triggerPhrase", "actions", "enabled", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profile/settings": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user J.A.R.V.I.S persona and wake phrase settings."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/CloudMemory" },
+      "description": "User-scoped saved voice memory notes."
+    },
+    "/users/{userId}/routines/{routineId}": {
+      "schema": { "$ref": "#/entities/CloudRoutine" },
+      "description": "User-scoped custom multi-step voice routines."
+    }
+  }
+}

@@ -1,0 +1,1240 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import android.provider.Settings
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.ui.components.DeviceAdminCard
+import com.example.ui.components.HudTelemetry
+import com.example.ui.components.TranscriptPanel
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.LocalOrbPalette
+import com.example.ui.theme.MutedDark
+import com.example.ui.theme.TextBody
+import com.example.ui.theme.TextDim
+import com.example.ui.theme.TextMuted
+import com.example.accessibility.ScrollDistance
+import com.example.ui.theme.VoidBlack
+import com.example.voice.AssistantTone
+import com.example.voice.TargetFps
+import com.example.voice.VoiceEngineViewModel
+import com.example.voice.VoiceUiState
+import java.util.Locale
+
+enum class HubSection {
+    CONSOLE,
+    ACCESSIBILITY,
+    SETTINGS,
+}
+
+enum class SettingsSubBranch {
+    ROOT,
+    VOICE_OUTPUT,
+    WAKE_WORD,
+    MOTION_GESTURES,
+    PERSONA_MEMORY,
+    ROUTINES,
+    SKILLS_CONTROLS,
+    VISION_MULTIMODAL,
+    WEATHER_NAVIGATION,
+    NOTIFICATIONS,
+    APPEARANCE_AUDIO,
+    DESKTOP_HANDOFF,
+    WIDGET_EXPORT,
+    DEVICE_ADMIN,
+    PERFORMANCE_DIAGNOSTICS,
+    GEMINI_API_ENGINE,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PersonaMemorySubBranch(
+    state: VoiceUiState,
+    viewModel: VoiceEngineViewModel,
+    onBackToRoot: () -> Unit,
+) {
+    BackHandler(onBack = onBackToRoot)
+
+    val settings = state.settings
+    var nameDraft by remember(settings.userName) { mutableStateOf(settings.userName) }
+    var cityDraft by remember(settings.userCity) { mutableStateOf(settings.userCity) }
+    var noteDraft by remember { mutableStateOf("") }
+    var relationLabelDraft by remember { mutableStateOf("") }
+    var relationTargetDraft by remember { mutableStateOf("") }
+    var episodicSearch by remember { mutableStateOf("") }
+    var episodicManualDraft by remember { mutableStateOf("") }
+    val filteredEpisodic = remember(state.episodicMemories, episodicSearch) {
+        com.example.voice.EpisodicMemoryEngine.search(episodicSearch, state.episodicMemories)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        HudSectionLabel(stringResource(R.string.branch_persona_title))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    label = { Text(stringResource(R.string.persona_name_label)) },
+                    placeholder = { Text(stringResource(R.string.persona_name_hint)) },
+                    singleLine = true,
+                    colors = hudTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth().testTag("persona_name_input"),
+                )
+
+                OutlinedTextField(
+                    value = cityDraft,
+                    onValueChange = { cityDraft = it },
+                    label = { Text(stringResource(R.string.persona_city_label)) },
+                    placeholder = { Text(stringResource(R.string.persona_city_hint)) },
+                    singleLine = true,
+                    colors = hudTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth().testTag("persona_city_input"),
+                )
+
+                Button(
+                    onClick = {
+                        viewModel.setUserName(nameDraft)
+                        viewModel.setUserCity(cityDraft)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalOrbPalette.current.primary, contentColor = VoidBlack),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("persona_save_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.persona_save_btn).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.5.sp),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.persona_tone_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = TextBody,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val tones = listOf(
+                            Triple(AssistantTone.CONCISE, R.string.persona_tone_concise, "tone_concise_chip"),
+                            Triple(AssistantTone.TECHNICAL, R.string.persona_tone_technical, "tone_technical_chip"),
+                            Triple(AssistantTone.WITTY, R.string.persona_tone_witty, "tone_witty_chip"),
+                        )
+                        tones.forEach { (tone, labelRes, tag) ->
+                            HudSelectChip(
+                                label = stringResource(labelRes),
+                                selected = settings.assistantTone == tone,
+                                onClick = { viewModel.setAssistantTone(tone) },
+                                tag = tag,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        HudSectionLabel(stringResource(R.string.relationships_section_title))
+        HudGlassCard {
+            val palette = LocalOrbPalette.current
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.relationships_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = relationLabelDraft,
+                        onValueChange = { relationLabelDraft = it },
+                        placeholder = { Text(stringResource(R.string.relationships_label_hint)) },
+                        singleLine = true,
+                        colors = hudTextFieldColors(),
+                        modifier = Modifier.weight(0.95f).testTag("relationship_label_input"),
+                    )
+                    OutlinedTextField(
+                        value = relationTargetDraft,
+                        onValueChange = { relationTargetDraft = it },
+                        placeholder = { Text(stringResource(R.string.relationships_target_hint)) },
+                        singleLine = true,
+                        colors = hudTextFieldColors(),
+                        modifier = Modifier.weight(1.1f).testTag("relationship_target_input"),
+                    )
+                    Button(
+                        onClick = {
+                            if (viewModel.addRelationship(relationLabelDraft, relationTargetDraft)) {
+                                relationLabelDraft = ""
+                                relationTargetDraft = ""
+                            }
+                        },
+                        enabled = relationLabelDraft.isNotBlank() && relationTargetDraft.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("relationship_add_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.relationships_add_btn).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.1.sp),
+                        )
+                    }
+                }
+                if (settings.relationships.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.relationships_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted,
+                    )
+                } else {
+                    settings.relationships.entries.forEach { (rel, target) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MutedDark)
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                                .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "$rel -> $target",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextBody,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { viewModel.removeRelationship(rel) },
+                                modifier = Modifier.testTag("delete_relationship_$rel"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Clear,
+                                    contentDescription = stringResource(R.string.relationships_remove_cd),
+                                    tint = TextDim,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        HudSectionLabel(stringResource(R.string.memory_section_title))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = noteDraft,
+                        onValueChange = { noteDraft = it },
+                        placeholder = { Text(stringResource(R.string.memory_input_hint)) },
+                        singleLine = true,
+                        colors = hudTextFieldColors(),
+                        modifier = Modifier.weight(1f).testTag("memory_note_input"),
+                    )
+                    Button(
+                        onClick = {
+                            if (viewModel.addMemoryNote(noteDraft)) noteDraft = ""
+                        },
+                        enabled = noteDraft.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = LocalOrbPalette.current.primary, contentColor = VoidBlack),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("memory_add_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.memory_add_btn).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                        )
+                    }
+                }
+
+                if (state.savedNotes.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.memory_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted,
+                    )
+                } else {
+                    state.savedNotes.forEachIndexed { index, note ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MutedDark)
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                                .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = note,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextBody,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { viewModel.removeMemoryNote(index) },
+                                modifier = Modifier.testTag("delete_note_$index"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Clear,
+                                    contentDescription = stringResource(R.string.transcript_clear_desc),
+                                    tint = TextDim,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { viewModel.clearMemoryNotes() },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextBody),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("memory_clear_all_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.memory_clear_btn).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.4.sp),
+                        )
+                    }
+                }
+            }
+        }
+
+        HudSectionLabel(stringResource(R.string.episodic_section_title))
+        HudGlassCard {
+            val palette = LocalOrbPalette.current
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                HudSettingToggleRow(
+                    title = stringResource(R.string.episodic_toggle_title),
+                    subtitle = stringResource(R.string.episodic_toggle_desc),
+                    checked = settings.episodicMemoryEnabled,
+                    onCheckedChange = viewModel::setEpisodicMemoryEnabled,
+                    tag = "episodic_memory_switch",
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = episodicManualDraft,
+                        onValueChange = { episodicManualDraft = it },
+                        placeholder = { Text(stringResource(R.string.episodic_add_hint)) },
+                        singleLine = true,
+                        colors = hudTextFieldColors(),
+                        modifier = Modifier.weight(1f).testTag("episodic_add_input"),
+                    )
+                    Button(
+                        onClick = {
+                            if (viewModel.addManualEpisodicMemory(episodicManualDraft)) {
+                                episodicManualDraft = ""
+                            }
+                        },
+                        enabled = episodicManualDraft.isNotBlank(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("episodic_add_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.episodic_add_btn).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = episodicSearch,
+                    onValueChange = { episodicSearch = it },
+                    placeholder = { Text(stringResource(R.string.episodic_search_hint)) },
+                    singleLine = true,
+                    colors = hudTextFieldColors(),
+                    trailingIcon = if (episodicSearch.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { episodicSearch = "" }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Clear,
+                                    contentDescription = stringResource(R.string.transcript_clear_desc),
+                                    tint = TextDim,
+                                )
+                            }
+                        }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth().testTag("episodic_search_input"),
+                )
+
+                if (state.episodicMemories.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.episodic_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted,
+                    )
+                } else if (filteredEpisodic.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.episodic_no_matches),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted,
+                    )
+                } else {
+                    filteredEpisodic.take(30).forEach { mem ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MutedDark)
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = mem.category.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        letterSpacing = 1.2.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = palette.accent,
+                                )
+                                Text(
+                                    text = mem.fact,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextBody,
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.deleteEpisodicMemory(mem.id) },
+                                modifier = Modifier.testTag("delete_episodic_${mem.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Clear,
+                                    contentDescription = stringResource(R.string.episodic_delete_cd),
+                                    tint = TextDim,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { viewModel.clearEpisodicMemories() },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextBody),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("episodic_clear_all_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.episodic_clear_btn).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.4.sp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SkillsControlsSubBranch(
+    state: VoiceUiState,
+    viewModel: VoiceEngineViewModel,
+    onBackToRoot: () -> Unit,
+) {
+    BackHandler(onBack = onBackToRoot)
+    val palette = LocalOrbPalette.current
+    val s = state.settings
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        HudSectionLabel(stringResource(R.string.branch_skills_title))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                HudSettingToggleRow(
+                    title = stringResource(R.string.skill_launcher_title),
+                    subtitle = stringResource(R.string.skill_launcher_desc, state.indexedAppCount),
+                    checked = s.appLauncherEnabled,
+                    onCheckedChange = viewModel::setAppLauncherEnabled,
+                    tag = "skill_launcher_switch",
+                )
+                HudSettingToggleRow(
+                    title = stringResource(R.string.skill_timers_title),
+                    subtitle = stringResource(R.string.skill_timers_desc),
+                    checked = s.alarmsTimersEnabled,
+                    onCheckedChange = viewModel::setAlarmsTimersEnabled,
+                    tag = "skill_timers_switch",
+                )
+                HudSettingToggleRow(
+                    title = stringResource(R.string.skill_media_title),
+                    subtitle = stringResource(R.string.skill_media_desc),
+                    checked = s.mediaControlsEnabled,
+                    onCheckedChange = viewModel::setMediaControlsEnabled,
+                    tag = "skill_media_switch",
+                )
+                HudSettingToggleRow(
+                    title = stringResource(R.string.skill_briefing_title),
+                    subtitle = stringResource(R.string.skill_briefing_desc),
+                    checked = s.dailyBriefingEnabled,
+                    onCheckedChange = viewModel::setDailyBriefingEnabled,
+                    tag = "skill_briefing_switch",
+                )
+                HudSettingToggleRow(
+                    title = stringResource(R.string.skill_clipboard_title),
+                    subtitle = stringResource(R.string.skill_clipboard_desc),
+                    checked = s.smartClipboardEnabled,
+                    onCheckedChange = viewModel::setSmartClipboardEnabled,
+                    tag = "skill_clipboard_switch",
+                )
+                HudSettingToggleRow(
+                    title = stringResource(R.string.skill_calls_messages_title),
+                    subtitle = stringResource(R.string.skill_calls_messages_desc),
+                    checked = s.callsMessagesEnabled,
+                    onCheckedChange = viewModel::setCallsMessagesEnabled,
+                    tag = "skill_calls_messages_switch",
+                )
+                HudSettingToggleRow(
+                    title = stringResource(R.string.skill_smart_home_title),
+                    subtitle = stringResource(R.string.skill_smart_home_desc),
+                    checked = s.smartHomeActionsEnabled,
+                    onCheckedChange = viewModel::setSmartHomeActionsEnabled,
+                    tag = "skill_smart_home_switch",
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.runClipboardAction("explain") },
+                        enabled = s.smartClipboardEnabled,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.borderSoft),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clipboard_explain_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.clipboard_explain_btn),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                            maxLines = 1,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.runClipboardAction("translate") },
+                        enabled = s.smartClipboardEnabled,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.borderSoft),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clipboard_translate_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.clipboard_translate_btn),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                            maxLines = 1,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.runClipboardAction("save") },
+                        enabled = s.smartClipboardEnabled,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextBody),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("clipboard_save_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.clipboard_save_btn),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = { viewModel.runDailyBriefing() },
+                    enabled = s.dailyBriefingEnabled,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("run_briefing_button"),
+                ) {
+                    Icon(imageVector = Icons.Rounded.WbSunny, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.skill_briefing_run_btn).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.5.sp),
+                    )
+                }
+
+                if (state.shoppingList.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MutedDark)
+                            .border(1.dp, palette.borderSoft, RoundedCornerShape(8.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "${stringResource(R.string.shopping_section_title)} (${state.shoppingList.size})",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                            color = palette.accent,
+                        )
+                        Text(
+                            text = state.shoppingList.joinToString(" • "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextBody,
+                        )
+                        OutlinedButton(
+                            onClick = { viewModel.clearShoppingList() },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextBody),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("shopping_list_clear_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.shopping_clear_btn).uppercase(Locale.US),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MutedDark)
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.skill_tile_title),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = palette.accent,
+                    )
+                    Text(
+                        text = stringResource(R.string.skill_tile_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VoidBlack.copy(alpha = 0.55f))
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.skills_guide_title).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primary.copy(alpha = 0.85f),
+                    )
+                    Text(
+                        text = stringResource(R.string.skills_guide_list),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                        color = TextMuted,
+                    )
+                }
+            }
+        }
+
+        val screenContext = LocalContext.current
+        HudSectionLabel(stringResource(R.string.screen_ctrl_section_title))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                val serviceOn = state.accessibilityServiceEnabled
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MutedDark)
+                        .border(
+                            width = 1.dp,
+                            color = if (serviceOn) palette.borderSoft else palette.accentBorderSoft,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .padding(12.dp)
+                        .testTag("accessibility_service_status_card"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccessibilityNew,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.screen_ctrl_perm_title),
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = TextBody,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (serviceOn) palette.primary.copy(alpha = 0.2f)
+                                    else palette.container,
+                                )
+                                .border(
+                                    1.dp,
+                                    if (serviceOn) palette.primary else palette.accentBorderSoft,
+                                    RoundedCornerShape(6.dp),
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("accessibility_service_status_badge"),
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (serviceOn) R.string.screen_ctrl_status_active
+                                    else R.string.screen_ctrl_status_disabled,
+                                ),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    letterSpacing = 1.0.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = if (serviceOn) palette.accent else palette.primary,
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(
+                            if (serviceOn) R.string.screen_ctrl_perm_desc_on
+                            else R.string.screen_ctrl_perm_desc_off,
+                        ),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                        color = TextMuted,
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            val intent = try {
+                                viewModel.buildAccessibilitySettingsIntent()
+                            } catch (_: Exception) {
+                                android.content.Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            }
+                            screenContext.startActivity(intent)
+                        },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, palette.accentBorderSoft),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("accessibility_open_settings_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.screen_ctrl_open_settings_btn).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.sp,
+                                letterSpacing = 1.2.sp,
+                            ),
+                        )
+                    }
+                }
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.screen_ctrl_master_title),
+                    subtitle = stringResource(R.string.screen_ctrl_master_desc),
+                    checked = s.screenControlEnabled,
+                    onCheckedChange = viewModel::setScreenControlEnabled,
+                    tag = "screen_control_master_switch",
+                )
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.screen_ctrl_confirm_send_title),
+                    subtitle = stringResource(R.string.screen_ctrl_confirm_send_desc),
+                    checked = s.confirmBeforeSending,
+                    onCheckedChange = viewModel::setConfirmBeforeSending,
+                    tag = "screen_confirm_send_switch",
+                )
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.screen_ctrl_highlight_title),
+                    subtitle = stringResource(R.string.screen_ctrl_highlight_desc),
+                    checked = s.showTapHighlight,
+                    onCheckedChange = viewModel::setShowTapHighlight,
+                    tag = "screen_tap_highlight_switch",
+                )
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.screen_ctrl_autohide_badges_title),
+                    subtitle = stringResource(R.string.screen_ctrl_autohide_badges_desc),
+                    checked = s.autoHideNumberBadges,
+                    onCheckedChange = viewModel::setAutoHideNumberBadges,
+                    tag = "screen_autohide_badges_switch",
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.screen_ctrl_scroll_speed_label),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = TextBody,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HudSelectChip(
+                            label = ScrollDistance.SHORT.label.uppercase(Locale.US),
+                            selected = s.scrollSpeedDistance == ScrollDistance.SHORT,
+                            onClick = { viewModel.setScrollSpeedDistance(ScrollDistance.SHORT) },
+                            tag = "scroll_distance_short_chip",
+                            modifier = Modifier.weight(1f),
+                        )
+                        HudSelectChip(
+                            label = ScrollDistance.NORMAL.label.uppercase(Locale.US),
+                            selected = s.scrollSpeedDistance == ScrollDistance.NORMAL,
+                            onClick = { viewModel.setScrollSpeedDistance(ScrollDistance.NORMAL) },
+                            tag = "scroll_distance_normal_chip",
+                            modifier = Modifier.weight(1f),
+                        )
+                        HudSelectChip(
+                            label = ScrollDistance.FULL.label.uppercase(Locale.US),
+                            selected = s.scrollSpeedDistance == ScrollDistance.FULL,
+                            onClick = { viewModel.setScrollSpeedDistance(ScrollDistance.FULL) },
+                            tag = "scroll_distance_full_chip",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(VoidBlack.copy(alpha = 0.55f))
+                        .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.screen_ctrl_commands_hint),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                        color = TextMuted,
+                    )
+                }
+
+                val builtInActiveCount = listOf(
+                    s.whatsappMacroEnabled,
+                    s.youtubeMacroEnabled,
+                    s.genericAppSearchMacroEnabled,
+                ).count { it }
+                val customActiveCount = s.customAppMacros.count { it.enabled }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MutedDark)
+                        .border(1.dp, palette.accentBorderSoft, RoundedCornerShape(10.dp))
+                        .padding(12.dp)
+                        .testTag("skills_app_macros_summary_card"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.macros_skills_link_title),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = palette.accent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = s.macroStepTimeout.label.uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 1.0.sp,
+                            ),
+                            color = palette.primary,
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.macros_skills_link_desc),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                        color = TextMuted,
+                    )
+                    Text(
+                        text = "$builtInActiveCount/3 built-in · $customActiveCount custom macros · Configure in Core Settings -> Custom Voice Routines",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = TextBody,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun VisionMultimodalSubBranch(
+    state: VoiceUiState,
+    viewModel: VoiceEngineViewModel,
+    onBackToRoot: () -> Unit,
+) {
+    BackHandler(onBack = onBackToRoot)
+
+    val palette = LocalOrbPalette.current
+    var visionPrompt by remember { mutableStateOf("") }
+    var pendingCameraUri by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.analyzePhoto(uri, visionPrompt)
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { captured ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (captured && uri != null) {
+            viewModel.analyzePhoto(uri, visionPrompt)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        HudSectionLabel(stringResource(R.string.branch_vision_title))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                HudSettingToggleRow(
+                    title = stringResource(R.string.vision_toggle_title),
+                    subtitle = stringResource(R.string.vision_toggle_desc),
+                    checked = state.settings.visionEnabled,
+                    onCheckedChange = viewModel::setVisionEnabled,
+                    tag = "vision_enabled_switch",
+                )
+
+                OutlinedTextField(
+                    value = visionPrompt,
+                    onValueChange = { visionPrompt = it },
+                    label = { Text(stringResource(R.string.vision_prompt_label)) },
+                    placeholder = { Text(stringResource(R.string.vision_prompt_hint)) },
+                    singleLine = true,
+                    colors = hudTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth().testTag("vision_prompt_input"),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        enabled = state.settings.visionEnabled,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("vision_pick_photo_button"),
+                    ) {
+                        Icon(imageVector = Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.vision_pick_btn).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val uri = viewModel.createCameraCaptureUri()
+                            if (uri != null) {
+                                pendingCameraUri = uri
+                                cameraLauncher.launch(uri)
+                            }
+                        },
+                        enabled = state.settings.visionEnabled,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, palette.accentBorderSoft),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("vision_camera_scan_button"),
+                    ) {
+                        Icon(imageVector = Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.vision_camera_btn).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.vision_privacy_note),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                        color = TextMuted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DeviceAdminSubBranch(
+    state: VoiceUiState,
+    viewModel: VoiceEngineViewModel,
+    onActivateAdmin: () -> Unit,
+    onBackToRoot: () -> Unit,
+) {
+    BackHandler(onBack = onBackToRoot)
+    val context = LocalContext.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        HudSectionLabel(stringResource(R.string.settings_section_device_admin))
+        DeviceAdminCard(
+            snapshot = state.securitySnapshot,
+            voiceLockEnabled = state.settings.voiceLockEnabled,
+            intrusionBriefingEnabled = state.settings.intrusionBriefingEnabled,
+            allowOnLockScreen = state.settings.allowOnLockScreen,
+            allowCallsMessagesOnLockScreen = state.settings.allowCallsMessagesOnLockScreen,
+            onActivateAdmin = onActivateAdmin,
+            onDeactivateAdmin = { viewModel.deactivateDeviceAdmin() },
+            onOpenSystemSecurity = { context.startActivity(viewModel.buildDeviceAdminSettingsIntent()) },
+            onUpgradeLock = { context.startActivity(viewModel.buildUpgradeLockIntent()) },
+            onLockNow = { viewModel.lockDeviceManually() },
+            onClearIntrusionLog = { viewModel.clearIntrusionLog() },
+            onToggleTorch = { viewModel.toggleTorchManually() },
+            onVoiceLockChanged = viewModel::setVoiceLockEnabled,
+            onIntrusionBriefingChanged = viewModel::setIntrusionBriefingEnabled,
+            onAllowOnLockScreenChanged = viewModel::setAllowOnLockScreen,
+            onAllowCallsMessagesOnLockScreenChanged = viewModel::setAllowCallsMessagesOnLockScreen,
+        )
+    }
+}
+
+@Composable
+fun PerformanceDiagnosticsSubBranch(
+    state: VoiceUiState,
+    viewModel: VoiceEngineViewModel,
+    onBackToRoot: () -> Unit,
+) {
+    BackHandler(onBack = onBackToRoot)
+    val settings = state.settings
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        HudSectionLabel(stringResource(R.string.settings_section_performance))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_fps_label),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextBody,
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_fps_desc),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HudSelectChip(
+                        label = stringResource(R.string.settings_fps_60).uppercase(Locale.US),
+                        selected = settings.targetFps == TargetFps.FPS_60,
+                        onClick = { viewModel.setTargetFps(TargetFps.FPS_60) },
+                        tag = "fps_60_chip",
+                        modifier = Modifier.weight(1f),
+                    )
+                    HudSelectChip(
+                        label = stringResource(R.string.settings_fps_30).uppercase(Locale.US),
+                        selected = settings.targetFps == TargetFps.FPS_30,
+                        onClick = { viewModel.setTargetFps(TargetFps.FPS_30) },
+                        tag = "fps_30_chip",
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.settings_high_detail_label),
+                    subtitle = stringResource(R.string.settings_high_detail_desc),
+                    checked = settings.highDetailOrb,
+                    onCheckedChange = viewModel::setHighDetailOrb,
+                    tag = "high_detail_switch",
+                )
+            }
+        }
+
+        HudSectionLabel(stringResource(R.string.settings_section_voice))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_demo_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted,
+                )
+                OutlinedButton(
+                    onClick = {
+                        if (state.isSimulating) viewModel.stop() else viewModel.startSimulated()
+                    },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, LocalOrbPalette.current.accentBorderSoft),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (state.isSimulating) LocalOrbPalette.current.accent.copy(alpha = 0.14f) else Color.Transparent,
+                        contentColor = LocalOrbPalette.current.accent,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("simulate_toggle_button"),
+                ) {
+                    Icon(imageVector = Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(
+                            if (state.isSimulating) R.string.btn_stop_demo else R.string.btn_demo_signal,
+                        ).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.8.sp),
+                    )
+                }
+            }
+        }
+
+        HudSectionLabel(stringResource(R.string.settings_section_home_layout))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                HudSettingToggleRow(
+                    title = stringResource(R.string.settings_show_waveform),
+                    subtitle = stringResource(R.string.settings_show_waveform_desc),
+                    checked = settings.showWaveformOnHome,
+                    onCheckedChange = viewModel::setShowWaveformOnHome,
+                    tag = "show_waveform_switch",
+                )
+                HudSettingToggleRow(
+                    title = stringResource(R.string.settings_show_telemetry),
+                    subtitle = stringResource(R.string.settings_show_telemetry_desc),
+                    checked = settings.showTelemetryOnHome,
+                    onCheckedChange = viewModel::setShowTelemetryOnHome,
+                    tag = "show_telemetry_switch",
+                )
+                HudSettingToggleRow(
+                    title = stringResource(R.string.settings_show_transcript),
+                    subtitle = stringResource(R.string.settings_show_transcript_desc),
+                    checked = settings.showTranscriptOnHome,
+                    onCheckedChange = viewModel::setShowTranscriptOnHome,
+                    tag = "show_transcript_switch",
+                )
+            }
+        }
+
+        HudSectionLabel(stringResource(R.string.settings_section_telemetry))
+        HudTelemetry(
+            status = state.status,
+            liveAudioLevel = viewModel.liveAudioLevel,
+            isListening = state.isListening,
+        )
+
+        HudSectionLabel(stringResource(R.string.settings_section_transcript))
+        TranscriptPanel(
+            transcript = state.transcript,
+            interim = state.interim,
+            speechSupported = state.speechSupported,
+            onClear = viewModel::clearTranscript,
+        )
+    }
+}

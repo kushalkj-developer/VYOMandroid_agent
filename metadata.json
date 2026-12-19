@@ -1,0 +1,6 @@
+{
+  "name": "Z.I.O",
+  "description": "Z.I.O — Zero Input Operator. A voice-reactive AI orb assistant with glowing plasma core, live conversation mode, smart API routing, and deletable console archive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

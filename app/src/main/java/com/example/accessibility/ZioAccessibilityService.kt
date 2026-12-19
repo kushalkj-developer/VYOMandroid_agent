@@ -1,0 +1,624 @@
+package com.example.accessibility
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.example.live.ScreenShareBus
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.Locale
+import kotlin.coroutines.resume
+
+data class AccessibilityActionOutcome(
+    val success: Boolean,
+    val message: String,
+    val stepTag: String = "",
+    val blockedReason: String? = null,
+    val needsVisionFallback: Boolean = false,
+)
+
+class ZioAccessibilityService : AccessibilityService() {
+
+    private var windowManager: WindowManager? = null
+    private var overlayView: ScreenOverlayHudView? = null
+    private var overlayAttached = false
+
+    private var lastContentEventMs = 0L
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        ScreenControlBus.attachService(this)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event == null) return
+        val type = event.eventType
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            ScreenControlBus.emitWindowChange(
+                WindowChangeSnapshot(
+                    packageName = event.packageName?.toString().orEmpty(),
+                    className = event.className?.toString().orEmpty(),
+                    eventType = type,
+                ),
+            )
+        } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val now = System.currentTimeMillis()
+            if (now - lastContentEventMs >= 100L) {
+                lastContentEventMs = now
+                ScreenControlBus.emitWindowChange(
+                    WindowChangeSnapshot(
+                        packageName = event.packageName?.toString().orEmpty(),
+                        className = event.className?.toString().orEmpty(),
+                        eventType = type,
+                    ),
+                )
+            }
+        }
+    }
+
+    override fun onInterrupt() {
+        ScreenControlBus.clearBadges()
+    }
+
+    override fun onDestroy() {
+        detachOverlayView()
+        ScreenControlBus.detachService(this)
+        super.onDestroy()
+    }
+
+    fun getScreenSize(): Pair<Int, Int> {
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+        if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                return bounds.width() to bounds.height()
+            }
+        }
+        val dm = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        wm?.defaultDisplay?.getRealMetrics(dm)
+        return dm.widthPixels.coerceAtLeast(resources.displayMetrics.widthPixels.coerceAtLeast(1080)) to
+            dm.heightPixels.coerceAtLeast(resources.displayMetrics.heightPixels.coerceAtLeast(2200))
+    }
+
+    fun refreshOverlay() {
+        val badges = ScreenControlBus.numberedBadges.value
+        val activePulse = ScreenControlBus.tapHighlight.value
+        val needsWindow = badges.isNotEmpty() || activePulse != null
+        if (!needsWindow && !overlayAttached) return
+        ensureOverlayAttached()
+        overlayView?.post {
+            overlayView?.updateBadges(badges)
+        }
+    }
+
+    fun showTapHighlight(pulse: TapHighlightPulse) {
+        ensureOverlayAttached()
+        overlayView?.post {
+            overlayView?.triggerPulse(pulse)
+        }
+    }
+
+    private fun ensureOverlayAttached() {
+        if (overlayAttached) return
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager) ?: return
+        val view = overlayView ?: ScreenOverlayHudView(this).also { overlayView = it }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+        try {
+            wm.addView(view, params)
+            overlayAttached = true
+        } catch (_: Exception) {
+            // Ignored if overlay window cannot attach in headless/test environments.
+        }
+    }
+
+    private fun detachOverlayView() {
+        val wm = windowManager ?: return
+        val view = overlayView ?: return
+        if (overlayAttached) {
+            try {
+                wm.removeView(view)
+            } catch (_: Exception) {
+                // Already removed.
+            }
+        }
+        overlayAttached = false
+        overlayView = null
+    }
+
+    private fun collectTree(): Pair<List<UiNodeSnapshot>, Map<String, AccessibilityNodeInfo>> {
+        val snapshots = mutableListOf<UiNodeSnapshot>()
+        val nodeMap = HashMap<String, AccessibilityNodeInfo>()
+        val roots = buildList {
+            rootInActiveWindow?.let { add(it) }
+            windows?.forEach { w ->
+                w.root?.let { r -> if (r != rootInActiveWindow) add(r) }
+            }
+        }
+        var seq = 0
+        fun traverse(node: AccessibilityNodeInfo?, parentClickable: Boolean, siblingSearchHint: Boolean) {
+            if (node == null || !node.isVisibleToUser) return
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val idKey = "n_${seq++}"
+            val viewId = node.viewIdResourceName.orEmpty()
+            val text = node.text?.toString().orEmpty()
+            val desc = node.contentDescription?.toString().orEmpty()
+            val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                node.hintText?.toString().orEmpty()
+            } else {
+                ""
+            }
+            val combinedLower = "$viewId $desc $text $hint".lowercase(Locale.US)
+            val isSearchMarker = combinedLower.contains("search") || combinedLower.contains("find")
+
+            nodeMap[idKey] = node
+            snapshots.add(
+                UiNodeSnapshot(
+                    id = idKey,
+                    text = text,
+                    contentDescription = desc,
+                    viewIdResourceName = viewId,
+                    className = node.className?.toString().orEmpty(),
+                    hintText = hint,
+                    boundsLeft = rect.left,
+                    boundsTop = rect.top,
+                    boundsRight = rect.right,
+                    boundsBottom = rect.bottom,
+                    clickable = node.isClickable,
+                    editable = node.isEditable,
+                    scrollable = node.isScrollable,
+                    isPassword = node.isPassword,
+                    focused = node.isFocused,
+                    parentClickable = parentClickable,
+                    nearSearchIcon = siblingSearchHint,
+                ),
+            )
+
+            var childHasSearch = isSearchMarker
+            for (i in 0 until node.childCount) {
+                val c = node.getChild(i)
+                val cId = c?.viewIdResourceName.orEmpty().lowercase(Locale.US)
+                val cDesc = c?.contentDescription?.toString().orEmpty().lowercase(Locale.US)
+                if (cId.contains("search") || cDesc.contains("search")) {
+                    childHasSearch = true
+                    break
+                }
+            }
+            val nextParentClickable = parentClickable || node.isClickable
+            for (i in 0 until node.childCount) {
+                traverse(node.getChild(i), nextParentClickable, childHasSearch)
+            }
+        }
+
+        roots.forEach { traverse(it, false, false) }
+        return snapshots to nodeMap
+    }
+
+    fun showNumberBadges(): AccessibilityActionOutcome {
+        val (snapshots, _) = collectTree()
+        val (w, h) = getScreenSize()
+        val badges = AccessibilityNodeMatcher.collectNumberedBadges(snapshots, w, h)
+        ScreenControlBus.publishBadges(badges)
+        return if (badges.isEmpty()) {
+            AccessibilityActionOutcome(false, "No clickable elements found on the current screen.", "NO TARGETS")
+        } else {
+            AccessibilityActionOutcome(true, "Showing ${badges.size} tap targets. Say Tap and a number.", "NUMBERS READY (${badges.size})")
+        }
+    }
+
+    fun hideNumberBadges(): AccessibilityActionOutcome {
+        ScreenControlBus.clearBadges()
+        return AccessibilityActionOutcome(true, "Tap numbers hidden.", "NUMBERS HIDDEN")
+    }
+
+    fun tapNumberBadge(
+        number: Int,
+        longPress: Boolean,
+        autoHide: Boolean,
+        showHighlight: Boolean,
+    ): AccessibilityActionOutcome {
+        val badge = ScreenControlBus.numberedBadges.value.firstOrNull { it.number == number }
+            ?: return AccessibilityActionOutcome(false, "Badge number $number is not on screen.", "BADGE #$number MISSING")
+        val ok = tapAt(badge.centerX, badge.centerY, doubleTap = false, longPress = longPress, showHighlight = showHighlight)
+        if (autoHide) ScreenControlBus.clearBadges()
+        val verb = if (longPress) "LONG PRESSING #$number" else "TAPPING #$number"
+        return AccessibilityActionOutcome(
+            success = ok,
+            message = if (ok) "${if (longPress) "Long pressed" else "Tapped"} number $number." else "Could not dispatch tap for number $number.",
+            stepTag = verb,
+        )
+    }
+
+    fun snapshotUiTree(): List<UiNodeSnapshot> = collectTree().first
+
+    fun currentActivePackage(): String {
+        return rootInActiveWindow?.packageName?.toString().orEmpty()
+    }
+
+    fun tapSnapshotNode(
+        target: UiNodeSnapshot,
+        showHighlight: Boolean = true,
+    ): AccessibilityActionOutcome {
+        val (_, nodeMap) = collectTree()
+        val node = nodeMap[target.id]
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(target.centerX, target.centerY), showHighlight)
+        if (node != null && performClickOnSelfOrAncestor(node, AccessibilityNodeInfo.ACTION_CLICK)) {
+            val lbl = target.primaryLabel.ifEmpty { "target" }
+            return AccessibilityActionOutcome(
+                success = true,
+                message = "Tapped $lbl.",
+                stepTag = "TAPPING ${lbl.uppercase(Locale.US)}",
+            )
+        }
+        val gestured = tapAt(
+            x = target.centerX,
+            y = target.centerY,
+            doubleTap = false,
+            longPress = false,
+            showHighlight = showHighlight,
+        )
+        val lbl = target.primaryLabel.ifEmpty { "target" }
+        return AccessibilityActionOutcome(
+            success = gestured,
+            message = if (gestured) "Tapped $lbl." else "Tap gesture failed for $lbl.",
+            stepTag = "TAPPING ${lbl.uppercase(Locale.US)}",
+        )
+    }
+
+    fun tapSearchTriggerOrBox(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (snapshots, _) = collectTree()
+        val searchBox = AccessibilityNodeMatcher.findSearchInput(snapshots)
+        if (searchBox != null) {
+            return tapSnapshotNode(searchBox, showHighlight)
+        }
+        val searchBtn = AccessibilityNodeMatcher.findClickableMatch(snapshots, "search")
+            ?: AccessibilityNodeMatcher.findClickableMatch(snapshots, "find")
+        if (searchBtn != null) {
+            return tapSnapshotNode(searchBtn, showHighlight)
+        }
+        return AccessibilityActionOutcome(
+            success = false,
+            message = "Could not find a search button or input on screen.",
+            needsVisionFallback = true,
+        )
+    }
+
+    fun tapNode(
+        targetLabel: String,
+        longPress: Boolean = false,
+        doubleTap: Boolean = false,
+        showHighlight: Boolean = true,
+    ): AccessibilityActionOutcome {
+        val (snapshots, nodeMap) = collectTree()
+        val match = AccessibilityNodeMatcher.findClickableMatch(snapshots, targetLabel)
+            ?: return AccessibilityActionOutcome(
+                success = false,
+                message = "Could not find $targetLabel in the current screen tree.",
+                needsVisionFallback = true,
+            )
+
+        val node = nodeMap[match.id]
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(match.centerX, match.centerY), showHighlight)
+        if (!doubleTap && node != null) {
+            val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+            if (performClickOnSelfOrAncestor(node, action)) {
+                val lbl = match.primaryLabel.ifEmpty { targetLabel }
+                return AccessibilityActionOutcome(
+                    success = true,
+                    message = "${if (longPress) "Long pressed" else "Tapped"} $lbl.",
+                    stepTag = "${if (longPress) "LONG PRESS" else "TAPPING"} ${lbl.uppercase(Locale.US)}",
+                )
+            }
+        }
+        val gestured = tapAt(
+            x = match.centerX,
+            y = match.centerY,
+            doubleTap = doubleTap,
+            longPress = longPress,
+            showHighlight = showHighlight,
+        )
+        return AccessibilityActionOutcome(
+            success = gestured,
+            message = if (gestured) "Tapped ${match.primaryLabel.ifEmpty { targetLabel }}." else "Tap gesture failed for $targetLabel.",
+            stepTag = "TAPPING ${targetLabel.uppercase(Locale.US)}",
+        )
+    }
+
+    private fun performClickOnSelfOrAncestor(start: AccessibilityNodeInfo, action: Int): Boolean {
+        var cur: AccessibilityNodeInfo? = start
+        var hops = 0
+        while (cur != null && hops < 5) {
+            val supportsAction = (action == AccessibilityNodeInfo.ACTION_CLICK && cur.isClickable) ||
+                (action == AccessibilityNodeInfo.ACTION_LONG_CLICK && cur.isLongClickable)
+            if (supportsAction && cur.performAction(action)) {
+                return true
+            }
+            cur = cur.parent
+            hops++
+        }
+        return false
+    }
+
+    fun tapPosition(
+        pos: ScreenPosition,
+        doubleTap: Boolean = false,
+        longPress: Boolean = false,
+        showHighlight: Boolean = true,
+    ): AccessibilityActionOutcome {
+        val (w, h) = getScreenSize()
+        val (x, y) = pos.resolveCoordinates(w, h)
+        val ok = tapAt(x, y, doubleTap = doubleTap, longPress = longPress, showHighlight = showHighlight)
+        val verb = when {
+            doubleTap -> "DOUBLE TAPPING ${pos.label}"
+            longPress -> "LONG PRESSING ${pos.label}"
+            else -> "TAPPING ${pos.label}"
+        }
+        return AccessibilityActionOutcome(
+            success = ok,
+            message = if (ok) "Tapped ${pos.label.lowercase(Locale.US)}." else "Unable to tap ${pos.label.lowercase(Locale.US)}.",
+            stepTag = verb,
+        )
+    }
+
+    fun tapAt(
+        x: Int,
+        y: Int,
+        doubleTap: Boolean = false,
+        longPress: Boolean = false,
+        showHighlight: Boolean = true,
+    ): Boolean {
+        val (w, h) = getScreenSize()
+        val cx = x.coerceIn(1, w - 1).toFloat()
+        val cy = y.coerceIn(1, h - 1).toFloat()
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(cx.toInt(), cy.toInt()), showHighlight)
+
+        val builder = GestureDescription.Builder()
+        if (doubleTap) {
+            val p1 = Path().apply { moveTo(cx, cy) }
+            val p2 = Path().apply { moveTo(cx, cy) }
+            builder.addStroke(GestureDescription.StrokeDescription(p1, 0L, 45L))
+            builder.addStroke(GestureDescription.StrokeDescription(p2, 115L, 45L))
+        } else {
+            val duration = if (longPress) 650L else 55L
+            val path = Path().apply { moveTo(cx, cy) }
+            builder.addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
+        }
+        return try {
+            dispatchGesture(builder.build(), null, null)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun scrollScreen(
+        direction: ScrollDirection,
+        distance: ScrollDistance,
+        showHighlight: Boolean = true,
+    ): AccessibilityActionOutcome {
+        val (snapshots, nodeMap) = collectTree()
+        // For vertical normal scroll, try native container scroll first, then gesture stroke fallback
+        if (distance == ScrollDistance.NORMAL && (direction == ScrollDirection.DOWN || direction == ScrollDirection.UP)) {
+            val scrollAction = if (direction == ScrollDirection.DOWN) {
+                AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            } else {
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            }
+            val scrollable = snapshots.firstOrNull { it.scrollable }?.let { nodeMap[it.id] }
+            if (scrollable != null && scrollable.performAction(scrollAction)) {
+                return AccessibilityActionOutcome(
+                    success = true,
+                    message = "Scrolled ${direction.label.lowercase(Locale.US)}.",
+                    stepTag = "SCROLLING ${direction.label}",
+                )
+            }
+        }
+
+        val (w, h) = getScreenSize()
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val vSpan = h * distance.sweepFraction * 0.5f
+        val hSpan = w * distance.sweepFraction * 0.5f
+
+        val (sx, sy, ex, ey) = when (direction) {
+            ScrollDirection.DOWN -> listOf(cx, (cy + vSpan).coerceAtMost(h * 0.88f), cx, (cy - vSpan).coerceAtLeast(h * 0.14f))
+            ScrollDirection.UP -> listOf(cx, (cy - vSpan).coerceAtLeast(h * 0.14f), cx, (cy + vSpan).coerceAtMost(h * 0.88f))
+            ScrollDirection.RIGHT -> listOf((cx - hSpan).coerceAtLeast(w * 0.10f), cy, (cx + hSpan).coerceAtMost(w * 0.90f), cy)
+            ScrollDirection.LEFT -> listOf((cx + hSpan).coerceAtMost(w * 0.90f), cy, (cx - hSpan).coerceAtLeast(w * 0.10f), cy)
+        }
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(sx.toInt(), sy.toInt(), ex.toInt(), ey.toInt()), showHighlight)
+
+        val path = Path().apply {
+            moveTo(sx, sy)
+            lineTo(ex, ey)
+        }
+        val durationMs = when (distance) {
+            ScrollDistance.SHORT -> 220L
+            ScrollDistance.NORMAL -> 340L
+            ScrollDistance.FULL -> 440L
+        }
+        val ok = try {
+            dispatchGesture(
+                GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
+                    .build(),
+                null,
+                null,
+            )
+        } catch (_: Exception) {
+            false
+        }
+        return AccessibilityActionOutcome(
+            success = ok,
+            message = if (ok) "Scrolled ${direction.label.lowercase(Locale.US)}." else "Unable to scroll screen.",
+            stepTag = "SCROLLING ${direction.label}",
+        )
+    }
+
+    fun typeText(
+        text: String,
+        append: Boolean,
+        clearOnly: Boolean = false,
+        preferSearchBox: Boolean = false,
+        showHighlight: Boolean = true,
+    ): AccessibilityActionOutcome {
+        val (snapshots, nodeMap) = collectTree()
+        val targetSnapshot = if (preferSearchBox) {
+            AccessibilityNodeMatcher.findSearchInput(snapshots) ?: AccessibilityNodeMatcher.findEditableInput(snapshots)
+        } else {
+            AccessibilityNodeMatcher.findEditableInput(snapshots) ?: AccessibilityNodeMatcher.findSearchInput(snapshots)
+        } ?: return AccessibilityActionOutcome(
+            success = false,
+            message = "No editable text field is visible on the current screen.",
+            stepTag = "NO TEXT FIELD",
+        )
+
+        val node = nodeMap[targetSnapshot.id] ?: return AccessibilityActionOutcome(false, "Text field disappeared.")
+        if (AccessibilityNodeMatcher.isSensitivePasswordField(targetSnapshot) || node.isPassword) {
+            return AccessibilityActionOutcome(
+                success = false,
+                message = "Safety block: Z.I.O will not voice-type into password or sensitive fields.",
+                stepTag = "BLOCKED PASSWORD FIELD",
+                blockedReason = "password",
+            )
+        }
+
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(targetSnapshot.centerX, targetSnapshot.centerY), showHighlight)
+        if (!targetSnapshot.focused) {
+            if (!node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+                tapAt(targetSnapshot.centerX, targetSnapshot.centerY, showHighlight = false)
+            }
+        }
+
+        val currentText = node.text?.toString().orEmpty()
+        val nextText = when {
+            clearOnly -> ""
+            append && currentText.isNotEmpty() -> "$currentText $text"
+            else -> text
+        }
+
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, nextText)
+        }
+        val setOk = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (setOk) {
+            val step = if (clearOnly) "CLEARED TEXT" else "TYPED"
+            val msg = if (clearOnly) "Text cleared." else "Typed: $text"
+            return AccessibilityActionOutcome(true, msg, step)
+        }
+
+        // Clipboard + ACTION_PASTE fallback
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("ZIO Input", nextText))
+            if (!append) {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, currentText.length)
+                }
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+            }
+            val pasted = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            AccessibilityActionOutcome(
+                success = pasted,
+                message = if (pasted) (if (clearOnly) "Text cleared." else "Typed via paste: $text") else "The active app rejected text injection.",
+                stepTag = if (pasted) "TYPED (PASTE)" else "INPUT REJECTED",
+            )
+        } catch (_: Exception) {
+            AccessibilityActionOutcome(false, "Unable to inject text into this field.", "INPUT ERROR")
+        }
+    }
+
+    fun submitOrSend(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (snapshots, nodeMap) = collectTree()
+        val focusedEdit = AccessibilityNodeMatcher.findEditableInput(snapshots, preferFocused = true)?.let { nodeMap[it.id] }
+        if (focusedEdit != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (focusedEdit.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) {
+                return AccessibilityActionOutcome(true, "Submitted via keyboard action.", "SENT")
+            }
+        }
+        val submitBtn = AccessibilityNodeMatcher.findSubmitButton(snapshots)
+        if (submitBtn != null) {
+            val btnNode = nodeMap[submitBtn.id]
+            ScreenControlBus.emitTapHighlight(TapHighlightPulse(submitBtn.centerX, submitBtn.centerY), showHighlight)
+            val clicked = btnNode != null && performClickOnSelfOrAncestor(btnNode, AccessibilityNodeInfo.ACTION_CLICK)
+            val tapped = clicked || tapAt(submitBtn.centerX, submitBtn.centerY, showHighlight = showHighlight)
+            return AccessibilityActionOutcome(
+                success = tapped,
+                message = if (tapped) "Pressed ${submitBtn.primaryLabel.ifEmpty { "Send" }}." else "Unable to tap Submit.",
+                stepTag = "SENT",
+            )
+        }
+        return AccessibilityActionOutcome(false, "Could not find a Send or Search button on screen.", "SEND NOT FOUND")
+    }
+
+    fun runGlobalShortcut(target: GlobalNavTarget): AccessibilityActionOutcome {
+        val actionId = when (target) {
+            GlobalNavTarget.BACK -> GLOBAL_ACTION_BACK
+            GlobalNavTarget.HOME -> GLOBAL_ACTION_HOME
+            GlobalNavTarget.RECENTS -> GLOBAL_ACTION_RECENTS
+        }
+        val ok = performGlobalAction(actionId)
+        return AccessibilityActionOutcome(
+            success = ok,
+            message = if (ok) "Executed ${target.label.lowercase(Locale.US)}." else "Unable to perform ${target.label}.",
+            stepTag = target.label,
+        )
+    }
+
+    suspend fun takeScreenshotBitmapCompat(): Bitmap? {
+        ScreenShareBus.snapshotFrame()?.let { return it }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val bmp = try {
+                                val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                                hw?.copy(Bitmap.Config.ARGB_8888, false)
+                            } catch (_: Exception) {
+                                null
+                            } finally {
+                                screenshot.hardwareBuffer.close()
+                            }
+                            if (cont.isActive) cont.resume(bmp)
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    },
+                )
+            } catch (_: Exception) {
+                if (cont.isActive) cont.resume(null)
+            }
+        }
+    }
+}
