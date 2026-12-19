@@ -95,6 +95,7 @@ enum class SettingsSubBranch {
     DEVICE_ADMIN,
     PERFORMANCE_DIAGNOSTICS,
     GEMINI_API_ENGINE,
+    CLOUD_SYNC,
 }
 
 @OptIn(ExperimentalLayoutApi::class)

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Key
@@ -200,6 +201,7 @@ fun JarvisSettingsScreen(
         SettingsSubBranch.DEVICE_ADMIN -> stringResource(R.string.branch_admin_title)
         SettingsSubBranch.PERFORMANCE_DIAGNOSTICS -> stringResource(R.string.branch_perf_title)
         SettingsSubBranch.GEMINI_API_ENGINE -> stringResource(R.string.branch_api_engine_title)
+        SettingsSubBranch.CLOUD_SYNC -> stringResource(R.string.branch_cloud_title)
     }
 
     val backToRoot = { activeBranch = SettingsSubBranch.ROOT }
@@ -560,6 +562,14 @@ fun JarvisSettingsScreen(
                                                 tag = "branch_api_engine_button",
                                             )
                                             SubBranchNavRow(
+                                                icon = Icons.Rounded.CloudDone,
+                                                title = stringResource(R.string.branch_cloud_title),
+                                                subtitle = stringResource(R.string.branch_cloud_desc),
+                                                badge = if (state.cloudSyncActive) "SYNCED" else "LOCAL",
+                                                onClick = { activeBranch = SettingsSubBranch.CLOUD_SYNC },
+                                                tag = "branch_cloud_button",
+                                            )
+                                            SubBranchNavRow(
                                                 icon = Icons.Rounded.DesktopWindows,
                                                 title = stringResource(R.string.branch_handoff_title),
                                                 subtitle = stringResource(R.string.branch_handoff_desc),
@@ -638,6 +648,7 @@ fun JarvisSettingsScreen(
                             )
                             SettingsSubBranch.PERFORMANCE_DIAGNOSTICS.name -> PerformanceDiagnosticsSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.GEMINI_API_ENGINE.name -> GeminiApiSettingsSubBranch(state, viewModel, backToRoot)
+                            SettingsSubBranch.CLOUD_SYNC.name -> CloudSyncSettingsSubBranch(state, viewModel, backToRoot)
                         }
                     }
                 }

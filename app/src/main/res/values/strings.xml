@@ -643,4 +643,10 @@
     <string name="api_engine_voice_link_title">AI Engine &amp; API Key</string>
     <string name="api_engine_voice_link_desc">Manage manual Gemini API key or switch between Auto, Built-in, and Key Only modes</string>
     <string name="live_voice_style_subtitle">14 Gemini neural voices · automatic offline fallback</string>
+
+    <string name="cloud_privacy_note">Your personal Gemini API key stays encrypted on this device only and is never uploaded to Cloud Firestore.</string>
+    <string name="cloud_last_sync_fmt">Last synced: %1$s</string>
+    <string name="cloud_backup_btn">Backup</string>
+    <string name="cloud_restore_btn">Restore</string>
+    <string name="cloud_synced_items_summary">Vault contents: %1$d notes · %2$d tasks · %3$d routines · %4$d episodic memories · %5$d custom macros · %6$d console sessions</string>
 </resources>

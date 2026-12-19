@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Synced J.A.R.V.I.S persona, location, tone, and wake phrase settings per user.",
+      "description": "Synced Z.I.O persona, voice, theme, macro, focus, and preference settings per user (never stores API keys).",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
@@ -14,14 +14,35 @@
           "description": "Response style preset."
         },
         "wakePhrase": { "type": "string", "description": "Custom wake word phrase (1..60 chars)." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+        "voiceStyle": { "type": "string", "description": "Optional selected VoiceStylePreset enum name." },
+        "speechRate": { "type": "number", "description": "Optional TTS playback speed (0.75..1.5)." },
+        "orbTheme": { "type": "string", "description": "Optional OrbThemeMode enum name." },
+        "apiEngineMode": { "type": "string", "description": "Optional ApiEngineMode enum name (mode only, never keys)." },
+        "commuteDestination": { "type": "string", "description": "Optional daily commute destination (<= 120 chars)." },
+        "busyModeEnabled": { "type": "boolean", "description": "Optional busy filter state." },
+        "busyContext": { "type": "string", "description": "Optional busy context description (<= 120 chars)." },
+        "urgentKeywords": { "type": "string", "description": "Optional comma-separated urgent keywords (<= 200 chars)." },
+        "ttsEnabled": { "type": "boolean", "description": "Optional voice output enabled toggle." },
+        "neuralVoiceEnabled": { "type": "boolean", "description": "Optional neural Gemini TTS enabled toggle." },
+        "autoListenAfterReply": { "type": "boolean", "description": "Optional hands-free follow-up toggle." },
+        "proModeEnabled": { "type": "boolean", "description": "Optional Pro deep reasoning toggle." },
+        "lowLatencyLiveMode": { "type": "boolean", "description": "Optional low-latency live toggle." },
+        "screenControlEnabled": { "type": "boolean", "description": "Optional accessibility screen control toggle." },
+        "confirmBeforeSending": { "type": "boolean", "description": "Optional send confirmation safety toggle." },
+        "macroStepTimeout": { "type": "string", "description": "Optional MacroStepTimeoutPreset enum name." },
+        "whatsappMacroEnabled": { "type": "boolean", "description": "Optional WhatsApp voice macro toggle." },
+        "youtubeMacroEnabled": { "type": "boolean", "description": "Optional YouTube voice macro toggle." },
+        "genericAppSearchMacroEnabled": { "type": "boolean", "description": "Optional generic app search macro toggle." },
+        "relationships": { "type": "object", "description": "Optional map of relationship label to contact name/number (<= 40 entries)." },
+        "customWordFixes": { "type": "object", "description": "Optional map of misheard word to corrected word (<= 50 entries)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update (FieldValue.serverTimestamp())." }
       },
       "required": ["userId", "userName", "userCity", "assistantTone", "wakePhrase", "createdAt", "updatedAt"]
     },
     "CloudMemory": {
       "title": "CloudMemory",
-      "description": "A personal memory fact stored for J.A.R.V.I.S recall.",
+      "description": "A personal memory note stored for Z.I.O recall.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
@@ -45,12 +66,96 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
       },
       "required": ["userId", "title", "triggerPhrase", "actions", "enabled", "createdAt", "updatedAt"]
+    },
+    "CloudTask": {
+      "title": "CloudTask",
+      "description": "A user-scoped to-do task created via Z.I.O.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "title": { "type": "string", "description": "Task text (1..200 chars)." },
+        "completed": { "type": "boolean", "description": "Completion state." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "title", "completed", "createdAt", "updatedAt"]
+    },
+    "CloudShoppingItem": {
+      "title": "CloudShoppingItem",
+      "description": "A user-scoped shopping list item.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "title": { "type": "string", "description": "Shopping item label (1..120 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "title", "createdAt", "updatedAt"]
+    },
+    "CloudEpisodicMemory": {
+      "title": "CloudEpisodicMemory",
+      "description": "An auto-learned or manually added episodic fact for long-term context.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "fact": { "type": "string", "description": "Learned fact text (1..320 chars)." },
+        "category": { "type": "string", "enum": ["PREFERENCE", "FACT", "CONTEXT", "INTERACTION"] },
+        "keywords": { "type": "array", "description": "Bounded keyword list (0..20 strings)." },
+        "importance": { "type": "integer", "description": "Priority score (1..10)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "fact", "category", "keywords", "importance", "createdAt", "updatedAt"]
+    },
+    "CloudAppMacro": {
+      "title": "CloudAppMacro",
+      "description": "A user-defined multi-step app voice macro.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "title": { "type": "string", "description": "Macro title (1..60 chars)." },
+        "triggerPhrase": { "type": "string", "description": "Trigger phrase (1..80 chars)." },
+        "targetAppName": { "type": "string", "description": "Target app name (1..60 chars)." },
+        "steps": { "type": "array", "description": "Ordered list of 1..16 MacroStep maps." },
+        "enabled": { "type": "boolean", "description": "Whether the macro is active." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "title", "triggerPhrase", "targetAppName", "steps", "enabled", "createdAt", "updatedAt"]
+    },
+    "CloudConsoleBranch": {
+      "title": "CloudConsoleBranch",
+      "description": "A console archive conversation branch header.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "title": { "type": "string", "description": "Branch title (1..80 chars)." },
+        "liveSession": { "type": "boolean", "description": "Whether the branch originated from Live mode." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "title", "liveSession", "createdAt", "updatedAt"]
+    },
+    "CloudConsoleEntry": {
+      "title": "CloudConsoleEntry",
+      "description": "A single voice/chat/reply log inside a console branch.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "kind": { "type": "string", "enum": ["VOICE_INPUT", "TEXT_INPUT", "JARVIS_REPLY", "VISION", "SYSTEM"] },
+        "text": { "type": "string", "description": "Log text (1..8000 chars)." },
+        "routeLabel": { "type": "string", "description": "Optional routing badge (<= 24 chars)." },
+        "modelName": { "type": "string", "description": "Optional Gemini model name (<= 64 chars)." },
+        "sourcesCount": { "type": "integer", "description": "Grounding sources count (>= 0)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." }
+      },
+      "required": ["userId", "kind", "text", "sourcesCount", "createdAt"]
     }
   },
   "firestore": {
     "/users/{userId}/profile/settings": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Per-user J.A.R.V.I.S persona and wake phrase settings."
+      "description": "Per-user Z.I.O settings, persona, tone, wake phrase, and preferences."
     },
     "/users/{userId}/memories/{memoryId}": {
       "schema": { "$ref": "#/entities/CloudMemory" },
@@ -59,6 +164,30 @@
     "/users/{userId}/routines/{routineId}": {
       "schema": { "$ref": "#/entities/CloudRoutine" },
       "description": "User-scoped custom multi-step voice routines."
+    },
+    "/users/{userId}/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/CloudTask" },
+      "description": "User-scoped to-do tasks."
+    },
+    "/users/{userId}/shopping/{itemId}": {
+      "schema": { "$ref": "#/entities/CloudShoppingItem" },
+      "description": "User-scoped shopping list items."
+    },
+    "/users/{userId}/episodic/{memoryId}": {
+      "schema": { "$ref": "#/entities/CloudEpisodicMemory" },
+      "description": "User-scoped episodic memories."
+    },
+    "/users/{userId}/macros/{macroId}": {
+      "schema": { "$ref": "#/entities/CloudAppMacro" },
+      "description": "User-scoped custom app voice macros."
+    },
+    "/users/{userId}/console_branches/{branchId}": {
+      "schema": { "$ref": "#/entities/CloudConsoleBranch" },
+      "description": "User-scoped console conversation branches."
+    },
+    "/users/{userId}/console_branches/{branchId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/CloudConsoleEntry" },
+      "description": "User-scoped log entries inside a console branch."
     }
   }
 }

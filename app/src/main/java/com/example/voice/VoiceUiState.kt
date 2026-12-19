@@ -173,6 +173,12 @@ data class VoiceUiState(
     val hasCustomApiKey: Boolean = false,
     val maskedApiKeyPreview: String = "",
     val apiKeyTestStatus: ApiKeyTestStatus = ApiKeyTestStatus.Unset,
+    val cloudUserEmail: String = "",
+    val cloudUserName: String = "",
+    val cloudSyncActive: Boolean = false,
+    val cloudSyncBusy: Boolean = false,
+    val cloudSyncStatusMessage: String = "",
+    val cloudLastSyncedMillis: Long = 0L,
     val settings: JarvisSettings = JarvisSettings(),
 ) {
     val isSimulating: Boolean

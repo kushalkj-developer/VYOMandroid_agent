@@ -29,50 +29,115 @@ service cloud.firestore {
     function isValidUserProfile(data) {
       return data.userId is string &&
              data.userId == request.auth.uid &&
-             data.userName is string &&
-             data.userName.size() <= 40 &&
-             data.userCity is string &&
-             data.userCity.size() <= 60 &&
+             data.userName is string && data.userName.size() <= 40 &&
+             data.userCity is string && data.userCity.size() <= 60 &&
              data.assistantTone in ['CONCISE', 'TECHNICAL', 'WITTY'] &&
-             data.wakePhrase is string &&
-             data.wakePhrase.size() >= 1 &&
-             data.wakePhrase.size() <= 60 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             data.wakePhrase is string && data.wakePhrase.size() >= 1 && data.wakePhrase.size() <= 60 &&
+             (!('voiceStyle' in data) || (data.voiceStyle is string && data.voiceStyle.size() <= 40)) &&
+             (!('speechRate' in data) || (data.speechRate is number && data.speechRate >= 0.7 && data.speechRate <= 1.6)) &&
+             (!('orbTheme' in data) || (data.orbTheme is string && data.orbTheme.size() <= 32)) &&
+             (!('apiEngineMode' in data) || (data.apiEngineMode is string && data.apiEngineMode.size() <= 32)) &&
+             (!('commuteDestination' in data) || (data.commuteDestination is string && data.commuteDestination.size() <= 120)) &&
+             (!('busyModeEnabled' in data) || data.busyModeEnabled is bool) &&
+             (!('busyContext' in data) || (data.busyContext is string && data.busyContext.size() <= 120)) &&
+             (!('urgentKeywords' in data) || (data.urgentKeywords is string && data.urgentKeywords.size() <= 200)) &&
+             (!('ttsEnabled' in data) || data.ttsEnabled is bool) &&
+             (!('neuralVoiceEnabled' in data) || data.neuralVoiceEnabled is bool) &&
+             (!('autoListenAfterReply' in data) || data.autoListenAfterReply is bool) &&
+             (!('proModeEnabled' in data) || data.proModeEnabled is bool) &&
+             (!('lowLatencyLiveMode' in data) || data.lowLatencyLiveMode is bool) &&
+             (!('screenControlEnabled' in data) || data.screenControlEnabled is bool) &&
+             (!('confirmBeforeSending' in data) || data.confirmBeforeSending is bool) &&
+             (!('macroStepTimeout' in data) || (data.macroStepTimeout is string && data.macroStepTimeout.size() <= 24)) &&
+             (!('whatsappMacroEnabled' in data) || data.whatsappMacroEnabled is bool) &&
+             (!('youtubeMacroEnabled' in data) || data.youtubeMacroEnabled is bool) &&
+             (!('genericAppSearchMacroEnabled' in data) || data.genericAppSearchMacroEnabled is bool) &&
+             (!('relationships' in data) || (data.relationships is map && data.relationships.size() <= 40)) &&
+             (!('customWordFixes' in data) || (data.customWordFixes is map && data.customWordFixes.size() <= 50)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidCloudMemory(data) {
       return data.userId is string &&
              data.userId == request.auth.uid &&
-             data.content is string &&
-             data.content.size() >= 1 &&
-             data.content.size() <= 240 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 240 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidCloudRoutine(data) {
       return data.userId is string &&
              data.userId == request.auth.uid &&
-             data.title is string &&
-             data.title.size() >= 1 &&
-             data.title.size() <= 60 &&
-             data.triggerPhrase is string &&
-             data.triggerPhrase.size() >= 1 &&
-             data.triggerPhrase.size() <= 60 &&
-             data.actions is list &&
-             data.actions.size() >= 1 &&
-             data.actions.size() <= 8 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             data.triggerPhrase is string && data.triggerPhrase.size() >= 1 && data.triggerPhrase.size() <= 60 &&
+             data.actions is list && data.actions.size() >= 1 && data.actions.size() <= 8 &&
              (data.actions.size() == 0 || data.actions[0] is string) &&
              data.enabled is bool &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudTask(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             data.completed is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudShoppingItem(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudEpisodicMemory(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.fact is string && data.fact.size() >= 1 && data.fact.size() <= 320 &&
+             data.category in ['PREFERENCE', 'FACT', 'CONTEXT', 'INTERACTION'] &&
+             data.keywords is list && data.keywords.size() <= 20 &&
+             (data.keywords.size() == 0 || data.keywords[0] is string) &&
+             data.importance is int && data.importance >= 1 && data.importance <= 10 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudAppMacro(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             data.triggerPhrase is string && data.triggerPhrase.size() >= 1 && data.triggerPhrase.size() <= 80 &&
+             data.targetAppName is string && data.targetAppName.size() >= 1 && data.targetAppName.size() <= 60 &&
+             data.steps is list && data.steps.size() >= 1 && data.steps.size() <= 16 &&
+             (data.steps.size() == 0 || data.steps[0] is map) &&
+             data.enabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudConsoleBranch(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.liveSession is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudConsoleEntry(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.kind in ['VOICE_INPUT', 'TEXT_INPUT', 'JARVIS_REPLY', 'VISION', 'SYSTEM'] &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 8000 &&
+             (!('routeLabel' in data) || (data.routeLabel is string && data.routeLabel.size() <= 24)) &&
+             (!('modelName' in data) || (data.modelName is string && data.modelName.size() <= 64)) &&
+             data.sourcesCount is int && data.sourcesCount >= 0 && data.sourcesCount <= 50 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     match /users/{userId}/profile/{docId} {
@@ -80,14 +145,34 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
                        docId == 'settings' &&
                        incoming().keys().hasAll(['userId', 'userName', 'userCity', 'assistantTone', 'wakePhrase', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'userName', 'userCity', 'assistantTone', 'wakePhrase', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'userName', 'userCity', 'assistantTone', 'wakePhrase',
+                         'voiceStyle', 'speechRate', 'orbTheme', 'apiEngineMode',
+                         'commuteDestination', 'busyModeEnabled', 'busyContext', 'urgentKeywords',
+                         'ttsEnabled', 'neuralVoiceEnabled', 'autoListenAfterReply',
+                         'proModeEnabled', 'lowLatencyLiveMode',
+                         'screenControlEnabled', 'confirmBeforeSending',
+                         'macroStepTimeout', 'whatsappMacroEnabled', 'youtubeMacroEnabled',
+                         'genericAppSearchMacroEnabled', 'relationships', 'customWordFixes',
+                         'createdAt', 'updatedAt'
+                       ]) &&
                        isValidUserProfile(incoming());
       allow update: if isOwner(userId) &&
                        docId == 'settings' &&
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['userName', 'userCity', 'assistantTone', 'wakePhrase', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'userName', 'userCity', 'assistantTone', 'wakePhrase',
+                         'voiceStyle', 'speechRate', 'orbTheme', 'apiEngineMode',
+                         'commuteDestination', 'busyModeEnabled', 'busyContext', 'urgentKeywords',
+                         'ttsEnabled', 'neuralVoiceEnabled', 'autoListenAfterReply',
+                         'proModeEnabled', 'lowLatencyLiveMode',
+                         'screenControlEnabled', 'confirmBeforeSending',
+                         'macroStepTimeout', 'whatsappMacroEnabled', 'youtubeMacroEnabled',
+                         'genericAppSearchMacroEnabled', 'relationships', 'customWordFixes',
+                         'updatedAt'
+                       ]);
       allow delete: if isOwner(userId) && docId == 'settings';
     }
 
@@ -123,6 +208,103 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'triggerPhrase', 'actions', 'enabled', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(routineId);
+    }
+
+    match /users/{userId}/tasks/{taskId} {
+      allow get: if isOwner(userId) && isValidId(taskId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(taskId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'completed', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'completed', 'createdAt', 'updatedAt']) &&
+                       isValidCloudTask(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(taskId) &&
+                       isValidCloudTask(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'completed', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(taskId);
+    }
+
+    match /users/{userId}/shopping/{itemId} {
+      allow get: if isOwner(userId) && isValidId(itemId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'createdAt', 'updatedAt']) &&
+                       isValidCloudShoppingItem(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(itemId) &&
+                       isValidCloudShoppingItem(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(itemId);
+    }
+
+    match /users/{userId}/episodic/{memoryId} {
+      allow get: if isOwner(userId) && isValidId(memoryId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(memoryId) &&
+                       incoming().keys().hasAll(['userId', 'fact', 'category', 'keywords', 'importance', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'fact', 'category', 'keywords', 'importance', 'createdAt', 'updatedAt']) &&
+                       isValidCloudEpisodicMemory(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(memoryId) &&
+                       isValidCloudEpisodicMemory(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['fact', 'category', 'keywords', 'importance', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(memoryId);
+    }
+
+    match /users/{userId}/macros/{macroId} {
+      allow get: if isOwner(userId) && isValidId(macroId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(macroId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'triggerPhrase', 'targetAppName', 'steps', 'enabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'triggerPhrase', 'targetAppName', 'steps', 'enabled', 'createdAt', 'updatedAt']) &&
+                       isValidCloudAppMacro(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(macroId) &&
+                       isValidCloudAppMacro(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'triggerPhrase', 'targetAppName', 'steps', 'enabled', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(macroId);
+    }
+
+    match /users/{userId}/console_branches/{branchId} {
+      allow get: if isOwner(userId) && isValidId(branchId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(branchId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'liveSession', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'liveSession', 'createdAt', 'updatedAt']) &&
+                       isValidCloudConsoleBranch(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(branchId) &&
+                       isValidCloudConsoleBranch(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'liveSession', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(branchId);
+
+      match /entries/{entryId} {
+        allow get: if isOwner(userId) && isValidId(branchId) && isValidId(entryId);
+        allow list: if isOwner(userId) && isValidId(branchId);
+        allow create: if isOwner(userId) &&
+                         isValidId(branchId) &&
+                         isValidId(entryId) &&
+                         incoming().keys().hasAll(['userId', 'kind', 'text', 'sourcesCount', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'kind', 'text', 'routeLabel', 'modelName', 'sourcesCount', 'createdAt']) &&
+                         isValidCloudConsoleEntry(incoming());
+        allow delete: if isOwner(userId) && isValidId(branchId) && isValidId(entryId);
+      }
     }
   }
 }

@@ -94,8 +94,13 @@ import com.example.system.TravelSearchKind
 import com.example.system.WeatherNavigationClient
 import com.example.ui.theme.OrbThemeMode
 import com.example.ui.theme.toPalette
+import com.example.firebase.CloudProfilePayload
+import com.example.firebase.ZioCloudRepository
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -298,6 +303,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private var restartJob: Job? = null
     private var aiTurnJob: Job? = null
     private var proactiveSchedulerJob: Job? = null
+    private var cloudObserverJob: Job? = null
+    private var cloudProfileSyncJob: Job? = null
+    private val cloudRepo: ZioCloudRepository? by lazy {
+        if (isFirebaseInitialized()) ZioCloudRepository(getApplication()) else null
+    }
 
     @Volatile
     private var active = false
@@ -411,6 +421,315 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             } catch (_: Exception) {
                 // Will start once foregrounded or permission granted.
             }
+        }
+        val savedLastSync = prefs.getLong(KEY_CLOUD_LAST_SYNC, 0L)
+        if (savedLastSync > 0L) {
+            _uiState.update { it.copy(cloudLastSyncedMillis = savedLastSync) }
+        }
+    }
+
+    private fun isFirebaseInitialized(): Boolean = try {
+        FirebaseApp.getApps(getApplication()).isNotEmpty()
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun currentSignedInUid(): String? = try {
+        if (isFirebaseInitialized()) Firebase.auth.currentUser?.uid else null
+    } catch (_: Exception) {
+        null
+    }
+
+    fun attachCloudSyncSession() {
+        val user = try {
+            if (isFirebaseInitialized()) Firebase.auth.currentUser else null
+        } catch (_: Exception) {
+            null
+        }
+        if (user == null) {
+            detachCloudSyncListeners()
+            return
+        }
+        val repo = cloudRepo ?: return
+        val uid = user.uid
+        _uiState.update {
+            it.copy(
+                cloudUserEmail = user.email.orEmpty(),
+                cloudUserName = user.displayName.orEmpty(),
+                cloudSyncActive = true,
+                cloudSyncStatusMessage = "",
+            )
+        }
+        cloudObserverJob?.cancel()
+        cloudObserverJob = viewModelScope.launch {
+            try {
+                repo.observeMemories(uid).collect { remoteNotes ->
+                    if (remoteNotes.isNotEmpty()) {
+                        val merged = (_uiState.value.savedNotes + remoteNotes)
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase(Locale.US) }
+                            .takeLast(MAX_NOTES)
+                        if (merged != _uiState.value.savedNotes) {
+                            saveNotes(merged)
+                            _uiState.update { it.copy(savedNotes = merged) }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Structured error already logged inside ZioCloudRepository.
+            }
+        }
+        // Pull once when session attaches so cross-device updates appear automatically.
+        viewModelScope.launch {
+            val result = repo.fetchAllFromCloud()
+            result.onSuccess { snap ->
+                val hasCloudData = snap.profile != null ||
+                    snap.memories.isNotEmpty() ||
+                    snap.tasks.isNotEmpty() ||
+                    snap.routines.isNotEmpty() ||
+                    snap.episodicMemories.isNotEmpty() ||
+                    snap.customMacros.isNotEmpty() ||
+                    snap.consoleBranches.isNotEmpty()
+                if (hasCloudData) {
+                    applyCloudSnapshot(snap)
+                } else if (_uiState.value.savedNotes.isNotEmpty() ||
+                    _uiState.value.tasks.isNotEmpty() ||
+                    _uiState.value.routines.isNotEmpty() ||
+                    _uiState.value.settings.userName.isNotBlank()
+                ) {
+                    syncAllDataToCloud()
+                }
+            }
+        }
+    }
+
+    fun detachCloudSyncListeners() {
+        cloudObserverJob?.cancel()
+        cloudObserverJob = null
+        cloudProfileSyncJob?.cancel()
+        cloudProfileSyncJob = null
+        _uiState.update {
+            it.copy(
+                cloudUserEmail = "",
+                cloudUserName = "",
+                cloudSyncActive = false,
+                cloudSyncBusy = false,
+                cloudSyncStatusMessage = "",
+            )
+        }
+    }
+
+    fun syncAllDataToCloud() {
+        val repo = cloudRepo ?: return
+        if (currentSignedInUid().isNullOrBlank()) return
+        val snapshotState = _uiState.value
+        _uiState.update {
+            it.copy(
+                cloudSyncBusy = true,
+                cloudSyncStatusMessage = "Backing up vault to Cloud Firestore…",
+            )
+        }
+        viewModelScope.launch {
+            val result = repo.syncAllLocalToCloud(
+                settings = snapshotState.settings,
+                notes = snapshotState.savedNotes,
+                routines = snapshotState.routines,
+                tasks = snapshotState.tasks,
+                shoppingList = snapshotState.shoppingList,
+                episodicMemories = snapshotState.episodicMemories,
+                customMacros = snapshotState.settings.customAppMacros,
+                consoleBranches = snapshotState.consoleBranches,
+            )
+            result.onSuccess { count ->
+                val now = System.currentTimeMillis()
+                prefs.edit().putLong(KEY_CLOUD_LAST_SYNC, now).apply()
+                _uiState.update {
+                    it.copy(
+                        cloudSyncBusy = false,
+                        cloudLastSyncedMillis = now,
+                        cloudSyncStatusMessage = "Backup complete ($count items synced).",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        cloudSyncBusy = false,
+                        cloudSyncStatusMessage = "Backup failed: ${err.message ?: "check connection"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun pullLatestFromCloud() {
+        val repo = cloudRepo ?: return
+        if (currentSignedInUid().isNullOrBlank()) return
+        _uiState.update {
+            it.copy(
+                cloudSyncBusy = true,
+                cloudSyncStatusMessage = "Restoring vault from Cloud Firestore…",
+            )
+        }
+        viewModelScope.launch {
+            val result = repo.fetchAllFromCloud()
+            result.onSuccess { snap ->
+                applyCloudSnapshot(snap)
+                val now = System.currentTimeMillis()
+                prefs.edit().putLong(KEY_CLOUD_LAST_SYNC, now).apply()
+                val restoredCount = snap.memories.size + snap.tasks.size + snap.routines.size +
+                    snap.shopping.size + snap.episodicMemories.size + snap.customMacros.size +
+                    snap.consoleBranches.size + (if (snap.profile != null) 1 else 0)
+                _uiState.update {
+                    it.copy(
+                        cloudSyncBusy = false,
+                        cloudLastSyncedMillis = now,
+                        cloudSyncStatusMessage = "Restored $restoredCount items from cloud.",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        cloudSyncBusy = false,
+                        cloudSyncStatusMessage = "Restore failed: ${err.message ?: "check connection"}",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyCloudSnapshot(snap: com.example.firebase.CloudRestoreSnapshot) {
+        snap.profile?.let { applyCloudProfile(it) }
+        if (snap.memories.isNotEmpty()) {
+            val merged = (_uiState.value.savedNotes + snap.memories)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase(Locale.US) }
+                .takeLast(MAX_NOTES)
+            saveNotes(merged)
+            _uiState.update { it.copy(savedNotes = merged) }
+        }
+        if (snap.routines.isNotEmpty()) {
+            val merged = (_uiState.value.routines + snap.routines).distinctBy { it.id }.take(25)
+            saveRoutines(merged)
+            _uiState.update { it.copy(routines = merged) }
+        }
+        if (snap.tasks.isNotEmpty()) {
+            val merged = (_uiState.value.tasks + snap.tasks).distinctBy { it.id }.takeLast(MAX_TASKS)
+            saveTasks(merged)
+            _uiState.update { it.copy(tasks = merged) }
+        }
+        if (snap.shopping.isNotEmpty()) {
+            val merged = (_uiState.value.shoppingList + snap.shopping)
+                .distinctBy { it.lowercase(Locale.US) }
+                .take(50)
+            saveShoppingList(merged)
+            _uiState.update { it.copy(shoppingList = merged) }
+        }
+        if (snap.episodicMemories.isNotEmpty()) {
+            val merged = EpisodicMemoryEngine.mergeNewMemories(_uiState.value.episodicMemories, snap.episodicMemories)
+            episodicStore.save(merged)
+            _uiState.update { it.copy(episodicMemories = merged) }
+        }
+        if (snap.customMacros.isNotEmpty()) {
+            val merged = (_uiState.value.settings.customAppMacros + snap.customMacros)
+                .distinctBy { it.id }
+                .take(30)
+            prefs.edit().putString(KEY_CUSTOM_MACROS_JSON, CustomAppMacrosCodec.encodeJson(merged)).apply()
+            _uiState.update { it.copy(settings = it.settings.copy(customAppMacros = merged)) }
+        }
+        if (snap.consoleBranches.isNotEmpty()) {
+            val merged = (_uiState.value.consoleBranches + snap.consoleBranches)
+                .distinctBy { it.id }
+                .sortedByDescending { it.updatedAtMillis }
+                .take(60)
+            consoleStore.save(merged)
+            _uiState.update { it.copy(consoleBranches = merged) }
+        }
+    }
+
+    private fun applyCloudProfile(p: CloudProfilePayload) {
+        prefs.edit()
+            .putString(KEY_USER_NAME, p.userName)
+            .putString(KEY_USER_CITY, p.userCity)
+            .putString(KEY_ASSISTANT_TONE, p.assistantTone.name)
+            .putString(WakeWordContract.KEY_WAKE_PHRASE, p.wakePhrase)
+            .putString(KEY_VOICE_STYLE, p.voiceStyle.name)
+            .putFloat(KEY_SPEECH_RATE, p.speechRate)
+            .putString(KEY_ORB_THEME, p.orbTheme.name)
+            .putString(KEY_API_ENGINE_MODE, p.apiEngineMode.name)
+            .putString(KEY_COMMUTE_DESTINATION, p.commuteDestination)
+            .putBoolean(KEY_BUSY_MODE, p.busyModeEnabled)
+            .putString(KEY_BUSY_CONTEXT, p.busyContext)
+            .putString(KEY_URGENT_KEYWORDS, p.urgentKeywords)
+            .putBoolean(KEY_TTS_ENABLED, p.ttsEnabled)
+            .putBoolean(KEY_NEURAL_VOICE_ENABLED, p.neuralVoiceEnabled)
+            .putBoolean(KEY_AUTO_LISTEN, p.autoListenAfterReply)
+            .putBoolean(KEY_PRO_MODE_ENABLED, p.proModeEnabled)
+            .putBoolean(KEY_LOW_LATENCY_LIVE, p.lowLatencyLiveMode)
+            .putBoolean(KEY_SCREEN_CONTROL_ENABLED, p.screenControlEnabled)
+            .putBoolean(KEY_CONFIRM_BEFORE_SENDING, p.confirmBeforeSending)
+            .putString(KEY_MACRO_TIMEOUT_PRESET, p.macroStepTimeout.name)
+            .putBoolean(KEY_WA_MACRO_ENABLED, p.whatsappMacroEnabled)
+            .putBoolean(KEY_YT_MACRO_ENABLED, p.youtubeMacroEnabled)
+            .putBoolean(KEY_GENERIC_SEARCH_MACRO_ENABLED, p.genericAppSearchMacroEnabled)
+            .putString(KEY_RELATIONSHIPS_JSON, RelationshipCodec.encodeJson(p.relationships))
+            .putString(KEY_CUSTOM_WORD_FIXES, VoiceAutoCorrector.encodeCustomFixes(p.customWordFixes))
+            .apply()
+        ttsEngine.setSpeechRate(p.speechRate)
+        ttsEngine.setVoiceStyle(p.voiceStyle)
+        neuralTts.setSpeechRate(p.speechRate)
+        neuralTts.setVoiceStyle(p.voiceStyle)
+        _uiState.update { current ->
+            current.copy(
+                settings = current.settings.copy(
+                    userName = p.userName,
+                    userCity = p.userCity,
+                    assistantTone = p.assistantTone,
+                    wakePhrase = p.wakePhrase,
+                    voiceStyle = p.voiceStyle,
+                    speechRate = p.speechRate,
+                    orbTheme = p.orbTheme,
+                    apiEngineMode = p.apiEngineMode,
+                    commuteDestination = p.commuteDestination,
+                    busyModeEnabled = p.busyModeEnabled,
+                    busyContext = p.busyContext,
+                    urgentKeywords = p.urgentKeywords,
+                    ttsEnabled = p.ttsEnabled,
+                    neuralVoiceEnabled = p.neuralVoiceEnabled,
+                    autoListenAfterReply = p.autoListenAfterReply,
+                    proModeEnabled = p.proModeEnabled,
+                    lowLatencyLiveMode = p.lowLatencyLiveMode,
+                    screenControlEnabled = p.screenControlEnabled,
+                    confirmBeforeSending = p.confirmBeforeSending,
+                    macroStepTimeout = p.macroStepTimeout,
+                    whatsappMacroEnabled = p.whatsappMacroEnabled,
+                    youtubeMacroEnabled = p.youtubeMacroEnabled,
+                    genericAppSearchMacroEnabled = p.genericAppSearchMacroEnabled,
+                    relationships = p.relationships,
+                    customWordFixes = p.customWordFixes,
+                ),
+            )
+        }
+    }
+
+    private fun scheduleCloudProfileSync() {
+        val repo = cloudRepo ?: return
+        if (currentSignedInUid().isNullOrBlank()) return
+        cloudProfileSyncJob?.cancel()
+        cloudProfileSyncJob = viewModelScope.launch {
+            delay(800L)
+            repo.saveProfileSettings(_uiState.value.settings)
+        }
+    }
+
+    private fun syncCloudAsync(action: suspend (ZioCloudRepository) -> Unit) {
+        val repo = cloudRepo ?: return
+        if (currentSignedInUid().isNullOrBlank()) return
+        viewModelScope.launch {
+            action(repo)
         }
     }
 
@@ -529,6 +848,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setTtsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_TTS_ENABLED, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(ttsEnabled = enabled)) }
+        scheduleCloudProfileSync()
         if (!enabled && speakingNow) {
             stopAllVoiceOutput()
             speakingNow = false
@@ -539,6 +859,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setNeuralVoiceEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NEURAL_VOICE_ENABLED, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(neuralVoiceEnabled = enabled)) }
+        scheduleCloudProfileSync()
         if (!enabled) {
             neuralTts.stop()
         }
@@ -566,6 +887,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setAutoListenAfterReply(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_LISTEN, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(autoListenAfterReply = enabled)) }
+        scheduleCloudProfileSync()
     }
 
     fun setSpeechRate(rate: Float) {
@@ -574,6 +896,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         ttsEngine.setSpeechRate(clamped)
         neuralTts.setSpeechRate(clamped)
         _uiState.update { it.copy(settings = it.settings.copy(speechRate = clamped)) }
+        scheduleCloudProfileSync()
     }
 
     fun setVoiceStyle(preset: VoiceStylePreset) {
@@ -581,16 +904,19 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         ttsEngine.setVoiceStyle(preset)
         neuralTts.setVoiceStyle(preset)
         _uiState.update { it.copy(settings = it.settings.copy(voiceStyle = preset)) }
+        scheduleCloudProfileSync()
     }
 
     fun setLowLatencyLiveMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_LOW_LATENCY_LIVE, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(lowLatencyLiveMode = enabled)) }
+        scheduleCloudProfileSync()
     }
 
     fun setProModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_PRO_MODE_ENABLED, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(proModeEnabled = enabled)) }
+        scheduleCloudProfileSync()
     }
 
     fun toggleProMode() {
@@ -600,6 +926,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setApiEngineMode(mode: ApiEngineMode) {
         prefs.edit().putString(KEY_API_ENGINE_MODE, mode.name).apply()
         _uiState.update { it.copy(settings = it.settings.copy(apiEngineMode = mode)) }
+        scheduleCloudProfileSync()
     }
 
     fun saveGeminiApiKey(rawKey: String): Boolean {
@@ -679,6 +1006,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val capped = updated.entries.toList().takeLast(50).associate { it.key to it.value }
         prefs.edit().putString(KEY_CUSTOM_WORD_FIXES, VoiceAutoCorrector.encodeCustomFixes(capped)).apply()
         _uiState.update { it.copy(settings = it.settings.copy(customWordFixes = capped)) }
+        scheduleCloudProfileSync()
         return true
     }
 
@@ -686,6 +1014,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val updated = _uiState.value.settings.customWordFixes.filterKeys { !it.equals(misheard, ignoreCase = true) }
         prefs.edit().putString(KEY_CUSTOM_WORD_FIXES, VoiceAutoCorrector.encodeCustomFixes(updated)).apply()
         _uiState.update { it.copy(settings = it.settings.copy(customWordFixes = updated)) }
+        scheduleCloudProfileSync()
     }
 
     fun previewAutoCorrect(raw: String): AutoCorrectResult {
@@ -798,6 +1127,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setOrbTheme(theme: OrbThemeMode) {
         prefs.edit().putString(KEY_ORB_THEME, theme.name).apply()
         _uiState.update { it.copy(settings = it.settings.copy(orbTheme = theme)) }
+        scheduleCloudProfileSync()
     }
 
     fun setAutoLockdownAlert(enabled: Boolean) {
@@ -824,18 +1154,21 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setBusyModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_BUSY_MODE, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(busyModeEnabled = enabled)) }
+        scheduleCloudProfileSync()
     }
 
     fun setBusyContext(rawContext: String) {
         val clean = rawContext.trim().take(80)
         prefs.edit().putString(KEY_BUSY_CONTEXT, clean).apply()
         _uiState.update { it.copy(settings = it.settings.copy(busyContext = clean)) }
+        scheduleCloudProfileSync()
     }
 
     fun setUrgentKeywords(rawKeywords: String) {
         val clean = rawKeywords.trim().take(180)
         prefs.edit().putString(KEY_URGENT_KEYWORDS, clean).apply()
         _uiState.update { it.copy(settings = it.settings.copy(urgentKeywords = clean)) }
+        scheduleCloudProfileSync()
     }
 
     fun setManualOfflineMode(enabled: Boolean) {
@@ -873,6 +1206,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
         persistProactiveSnapshot(commuteDest = clean, commuteStatus = updatedStatus, briefing = updatedBriefing)
+        scheduleCloudProfileSync()
     }
 
     fun triggerProactivePrefetchNow() {
@@ -913,6 +1247,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val updated = EpisodicMemoryEngine.mergeNewMemories(_uiState.value.episodicMemories, listOf(created))
         episodicStore.save(updated)
         _uiState.update { it.copy(episodicMemories = updated) }
+        syncCloudAsync { it.upsertEpisodicMemory(created) }
         return true
     }
 
@@ -920,6 +1255,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val updated = _uiState.value.episodicMemories.filterNot { it.id == memoryId }
         episodicStore.save(updated)
         _uiState.update { it.copy(episodicMemories = updated) }
+        syncCloudAsync { it.deleteEpisodicMemory(memoryId) }
     }
 
     fun clearEpisodicMemories() {
@@ -983,6 +1319,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setScreenControlEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SCREEN_CONTROL_ENABLED, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(screenControlEnabled = enabled)) }
+        scheduleCloudProfileSync()
         if (!enabled) {
             ScreenControlBus.currentService()?.hideNumberBadges()
             dismissPendingSendConfirmation(speakNotice = false)
@@ -993,6 +1330,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setConfirmBeforeSending(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_CONFIRM_BEFORE_SENDING, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(confirmBeforeSending = enabled)) }
+        scheduleCloudProfileSync()
     }
 
     fun setShowTapHighlight(enabled: Boolean) {
@@ -1047,21 +1385,25 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setWhatsappMacroEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_WA_MACRO_ENABLED, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(whatsappMacroEnabled = enabled)) }
+        scheduleCloudProfileSync()
     }
 
     fun setYoutubeMacroEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_YT_MACRO_ENABLED, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(youtubeMacroEnabled = enabled)) }
+        scheduleCloudProfileSync()
     }
 
     fun setGenericAppSearchMacroEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_GENERIC_SEARCH_MACRO_ENABLED, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(genericAppSearchMacroEnabled = enabled)) }
+        scheduleCloudProfileSync()
     }
 
     fun setMacroStepTimeout(preset: MacroStepTimeoutPreset) {
         prefs.edit().putString(KEY_MACRO_TIMEOUT_PRESET, preset.name).apply()
         _uiState.update { it.copy(settings = it.settings.copy(macroStepTimeout = preset)) }
+        scheduleCloudProfileSync()
     }
 
     fun addCustomAppMacro(
@@ -1093,6 +1435,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val updated = (_uiState.value.settings.customAppMacros + created).take(30)
         prefs.edit().putString(KEY_CUSTOM_MACROS_JSON, CustomAppMacrosCodec.encodeJson(updated)).apply()
         _uiState.update { it.copy(settings = it.settings.copy(customAppMacros = updated)) }
+        syncCloudAsync { it.upsertAppMacro(created) }
         return created
     }
 
@@ -1102,12 +1445,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         prefs.edit().putString(KEY_CUSTOM_MACROS_JSON, CustomAppMacrosCodec.encodeJson(updated)).apply()
         _uiState.update { it.copy(settings = it.settings.copy(customAppMacros = updated)) }
+        updated.firstOrNull { it.id == macroId }?.let { macro ->
+            syncCloudAsync { it.upsertAppMacro(macro) }
+        }
     }
 
     fun deleteCustomAppMacro(macroId: String) {
         val updated = _uiState.value.settings.customAppMacros.filterNot { it.id == macroId }
         prefs.edit().putString(KEY_CUSTOM_MACROS_JSON, CustomAppMacrosCodec.encodeJson(updated)).apply()
         _uiState.update { it.copy(settings = it.settings.copy(customAppMacros = updated)) }
+        syncCloudAsync { it.deleteAppMacro(macroId) }
     }
 
     fun runCustomAppMacroById(macroId: String) {
@@ -1149,6 +1496,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         updated[key] = value
         prefs.edit().putString(KEY_RELATIONSHIPS_JSON, RelationshipCodec.encodeJson(updated)).apply()
         _uiState.update { it.copy(settings = it.settings.copy(relationships = updated)) }
+        scheduleCloudProfileSync()
         return true
     }
 
@@ -1158,6 +1506,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         if (updated.remove(key) != null) {
             prefs.edit().putString(KEY_RELATIONSHIPS_JSON, RelationshipCodec.encodeJson(updated)).apply()
             _uiState.update { it.copy(settings = it.settings.copy(relationships = updated)) }
+            scheduleCloudProfileSync()
         }
     }
 
@@ -1202,6 +1551,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val merged = (_uiState.value.shoppingList + cleanNew).distinctBy { it.lowercase(Locale.US) }.take(50)
         saveShoppingList(merged)
         _uiState.update { it.copy(shoppingList = merged) }
+        syncCloudAsync { repo ->
+            cleanNew.forEach { item ->
+                repo.upsertShoppingItem("shop_${item.lowercase(Locale.US).hashCode().toUInt()}", item)
+            }
+        }
     }
 
     fun clearShoppingList() {
@@ -1631,6 +1985,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val updated = (_uiState.value.routines + created).take(25)
         saveRoutines(updated)
         _uiState.update { it.copy(routines = updated) }
+        syncCloudAsync { it.upsertRoutine(created) }
         return created
     }
 
@@ -1640,12 +1995,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         saveRoutines(updated)
         _uiState.update { it.copy(routines = updated) }
+        updated.firstOrNull { it.id == routineId }?.let { routine ->
+            syncCloudAsync { it.upsertRoutine(routine) }
+        }
     }
 
     fun deleteRoutine(routineId: String) {
         val updated = _uiState.value.routines.filterNot { it.id == routineId }
         saveRoutines(updated)
         _uiState.update { it.copy(routines = updated) }
+        syncCloudAsync { it.deleteRoutine(routineId) }
     }
 
     fun runRoutineById(routineId: String) {
@@ -1658,12 +2017,14 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val clean = name.trim().take(40)
         prefs.edit().putString(KEY_USER_NAME, clean).apply()
         _uiState.update { it.copy(settings = it.settings.copy(userName = clean)) }
+        scheduleCloudProfileSync()
     }
 
     fun setUserCity(city: String) {
         val clean = city.trim().take(60)
         prefs.edit().putString(KEY_USER_CITY, clean).apply()
         _uiState.update { it.copy(settings = it.settings.copy(userCity = clean)) }
+        scheduleCloudProfileSync()
         if (clean.isNotEmpty() && _uiState.value.settings.weatherEnabled) {
             refreshWeather(clean, speakResult = false)
         }
@@ -1672,6 +2033,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setAssistantTone(tone: AssistantTone) {
         prefs.edit().putString(KEY_ASSISTANT_TONE, tone.name).apply()
         _uiState.update { it.copy(settings = it.settings.copy(assistantTone = tone)) }
+        scheduleCloudProfileSync()
     }
 
     fun addMemoryNote(rawNote: String): Boolean {
@@ -1680,6 +2042,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val updated = (_uiState.value.savedNotes + clean).takeLast(MAX_NOTES)
         saveNotes(updated)
         _uiState.update { it.copy(savedNotes = updated) }
+        syncCloudAsync { it.upsertMemory("note_${clean.lowercase(Locale.US).hashCode().toUInt()}", clean) }
         return true
     }
 
@@ -1706,6 +2069,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val updated = (_uiState.value.tasks + created).takeLast(MAX_TASKS)
         saveTasks(updated)
         _uiState.update { it.copy(tasks = updated) }
+        syncCloudAsync { it.upsertTask(created) }
         return created
     }
 
@@ -1714,6 +2078,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             if (task.id == taskId) task.copy(completed = !task.completed) else task
         }
         saveTasks(updated)
+        updated.firstOrNull { it.id == taskId }?.let { task ->
+            syncCloudAsync { it.upsertTask(task) }
+        }
         _uiState.update { current ->
             val nextMsgs = current.liveMessages.map { msg ->
                 val card = msg.card
@@ -1732,6 +2099,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val updated = _uiState.value.tasks.filterNot { it.id == taskId }
         saveTasks(updated)
         _uiState.update { it.copy(tasks = updated) }
+        syncCloudAsync { it.deleteTask(taskId) }
     }
 
     fun clearTasks() {
@@ -2291,6 +2659,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         if (sanitized.isEmpty()) return false
         prefs.edit().putString(WakeWordContract.KEY_WAKE_PHRASE, sanitized).apply()
         _uiState.update { it.copy(settings = it.settings.copy(wakePhrase = sanitized)) }
+        scheduleCloudProfileSync()
         JarvisWidgetProvider.refreshAllWidgets(getApplication())
         if (_uiState.value.settings.wakeWordEnabled && hasRecordAudioPermission()) {
             try {
@@ -4665,6 +5034,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
         consoleStore.save(updated)
+        syncCloudAsync { it.upsertConsoleBranch(newBranch) }
         return newBranch.id
     }
 
@@ -4686,6 +5056,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             sourcesCount = sourcesCount,
         )
         var savedBranches: List<ConsoleBranch> = emptyList()
+        var targetBranchId = ""
         _uiState.update { current ->
             val (nextBranches, nextActiveId) = ConsoleArchiveCodec.appendEntry(
                 branches = current.consoleBranches,
@@ -4694,12 +5065,20 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 isLiveSession = isLiveSession,
             )
             savedBranches = nextBranches
+            targetBranchId = nextActiveId.ifBlank { current.activeConsoleBranchId.orEmpty() }
             current.copy(
                 consoleBranches = nextBranches,
                 activeConsoleBranchId = nextActiveId.ifBlank { current.activeConsoleBranchId },
             )
         }
         consoleStore.save(savedBranches)
+        val branchToSync = savedBranches.firstOrNull { it.id == targetBranchId }
+        if (branchToSync != null) {
+            syncCloudAsync { repo ->
+                repo.upsertConsoleBranch(branchToSync)
+                repo.addConsoleEntry(branchToSync.id, entry)
+            }
+        }
     }
 
     fun deleteConsoleBranch(branchId: String) {
@@ -5190,6 +5569,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
+        cloudObserverJob?.cancel()
+        cloudProfileSyncJob?.cancel()
         activeMacroRunner?.abort()
         activeMacroJob?.cancel()
         macroBannerClearJob?.cancel()
@@ -5265,6 +5646,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         private const val KEY_MACRO_TIMEOUT_PRESET = "macro_step_timeout_preset"
         private const val KEY_CUSTOM_MACROS_JSON = "macro_custom_app_macros_json"
         private const val KEY_API_ENGINE_MODE = "ai_api_engine_mode"
+        private const val KEY_CLOUD_LAST_SYNC = "cloud_last_synced_millis"
         private const val KEY_SHOPPING_LIST = "jarvis_shopping_list"
         private const val KEY_SAVED_NOTES = "jarvis_memory_notes"
         private const val KEY_TASKS_JSON = "jarvis_tasks_json"
