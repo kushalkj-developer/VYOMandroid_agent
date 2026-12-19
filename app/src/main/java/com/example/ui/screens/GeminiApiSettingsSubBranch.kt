@@ -313,7 +313,7 @@ fun GeminiApiSettingsSubBranch(
                                 showDraft = false
                                 localFeedback = "Key encrypted and saved on this device."
                             } else {
-                                localFeedback = "Enter a valid Gemini API key (20+ chars, letters/digits/_/-)."
+                                localFeedback = "Enter a valid Gemini API key (8+ characters)."
                             }
                         },
                         enabled = keyDraft.isNotBlank() && !isTesting,

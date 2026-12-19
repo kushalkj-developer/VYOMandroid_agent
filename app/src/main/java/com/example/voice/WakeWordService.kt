@@ -1,5 +1,6 @@
 package com.example.voice
 
+import android.media.AudioManager
 import android.Manifest
 import android.app.ActivityOptions
 import android.app.KeyguardManager
@@ -173,12 +174,79 @@ class WakeWordService : Service() {
         return interactive && !locked
     }
 
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                stopStandbyRecognizer()
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (shouldListenNow()) {
+                    scheduleRecognizerStart(200L)
+                }
+            }
+        }
+    }
+
+    private fun requestAudioFocusForStandby() {
+        try {
+            val am = getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                    .build()
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(audioFocusChangeListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun abandonAudioFocusForStandby() {
+        try {
+            val am = getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                    .build()
+                am.abandonAudioFocusRequest(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(audioFocusChangeListener)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun isPluggedIn(): Boolean {
+        return try {
+            val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+            val batteryStatus = registerReceiver(null, filter)
+            val status = batteryStatus?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+            status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun shouldListenNow(): Boolean {
+        val prefs = getSharedPreferences(WakeWordContract.PREFS_NAME, MODE_PRIVATE)
+        val autoDockOnCharge = prefs.getBoolean("display_auto_dock_on_charge", true)
+        val pm = getSystemService(PowerManager::class.java)
+        val km = getSystemService(KeyguardManager::class.java)
+        val interactive = pm?.isInteractive ?: true
+        val locked = km?.isKeyguardLocked ?: false
+        val plugged = isPluggedIn()
+
+        val screenOk = if (locked) (autoDockOnCharge && plugged) else interactive
+
         return isWakeWordEnabled() &&
             !pausedForActiveListening &&
             !WakeWordBus.isActiveListeningInApp &&
             hasMicPermission() &&
-            isDeviceUnlocked() &&
+            screenOk &&
             SpeechRecognizer.isRecognitionAvailable(this)
     }
 
@@ -209,10 +277,12 @@ class WakeWordService : Service() {
             return
         }
         stopStandbyRecognizer()
+        requestAudioFocusForStandby()
 
         val recognizer = try {
             SpeechRecognizer.createSpeechRecognizer(this)
         } catch (_: Exception) {
+            abandonAudioFocusForStandby()
             return
         }
 
@@ -283,12 +353,14 @@ class WakeWordService : Service() {
         try {
             recognizer.startListening(intent)
         } catch (_: Exception) {
+            abandonAudioFocusForStandby()
             scheduleRecognizerStart(1200L)
         }
     }
 
     private fun stopStandbyRecognizer() {
         mainHandler.removeCallbacks(restartRunnable)
+        abandonAudioFocusForStandby()
         speechRecognizer?.let { rec ->
             try {
                 rec.cancel()

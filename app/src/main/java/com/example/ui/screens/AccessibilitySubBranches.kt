@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
@@ -599,6 +600,28 @@ fun WakeWordSubBranch(
                     Text(
                         text = stringResource(R.string.settings_wake_test_btn).uppercase(Locale.US),
                         style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.6.sp),
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        val intent = try {
+                            viewModel.buildDefaultAssistantSettingsIntent()
+                        } catch (_: Exception) {
+                            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+                        }
+                        context.startActivity(intent)
+                    },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, palette.accentBorderSoft),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("wake_default_assistant_button"),
+                ) {
+                    Icon(imageVector = Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.wake_default_assistant_btn).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
                     )
                 }
             }

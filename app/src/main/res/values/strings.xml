@@ -649,4 +649,12 @@
     <string name="cloud_backup_btn">Backup</string>
     <string name="cloud_restore_btn">Restore</string>
     <string name="cloud_synced_items_summary">Vault contents: %1$d notes · %2$d tasks · %3$d routines · %4$d episodic memories · %5$d custom macros · %6$d console sessions</string>
+
+    <string name="default_assistant_section_title">Default Digital Assistant App</string>
+    <string name="default_assistant_card_title">System Default Assistant</string>
+    <string name="default_assistant_card_desc">Make Z.I.O your default digital assistant app to summon via home button hold or voice trigger from any screen.</string>
+    <string name="default_assistant_btn">Open Assistant Settings</string>
+
+    <string name="wake_default_assistant_btn">Set as Default Assistant (Power Button Wake)</string>
+    <string name="wake_default_assistant_desc">Configure Z.I.O as your phone\'s default digital assistant to invoke via power button hold or assist gestures.</string>
 </resources>

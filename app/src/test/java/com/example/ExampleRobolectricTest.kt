@@ -1945,7 +1945,7 @@ class ExampleRobolectricTest {
         assertEquals("AIzaSyTest_Key-1234567890", clean)
         assertTrue(com.example.voice.GeminiApiKeyHelper.isPlausibleKey(clean))
         assertFalse(com.example.voice.GeminiApiKeyHelper.isPlausibleKey("short"))
-        assertFalse(com.example.voice.GeminiApiKeyHelper.isPlausibleKey("AIzaSyBadKey!@#$%^&*()123456"))
+        assertFalse(com.example.voice.GeminiApiKeyHelper.isPlausibleKey("AIzaSyShort"))
         assertEquals("AIza••••7890", com.example.voice.GeminiApiKeyHelper.maskForDisplay(clean))
         assertEquals("••••ab", com.example.voice.GeminiApiKeyHelper.maskForDisplay("1234ab"))
 

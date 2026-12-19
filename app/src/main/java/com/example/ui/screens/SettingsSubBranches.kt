@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import android.provider.Settings
+import android.content.Intent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccessibilityNew
@@ -709,6 +710,61 @@ fun SkillsControlsSubBranch(
         }
 
         val screenContext = LocalContext.current
+        HudSectionLabel(stringResource(R.string.default_assistant_section_title))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.default_assistant_card_title),
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = TextBody,
+                        )
+                        Text(
+                            text = stringResource(R.string.default_assistant_card_desc),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                            color = TextMuted,
+                        )
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val intent = try {
+                            viewModel.buildDefaultAssistantSettingsIntent()
+                        } catch (_: Exception) {
+                            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+                        }
+                        screenContext.startActivity(intent)
+                    },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, palette.accentBorderSoft),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("default_assistant_settings_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.default_assistant_btn).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.sp,
+                            letterSpacing = 1.2.sp,
+                        ),
+                    )
+                }
+            }
+        }
+
         HudSectionLabel(stringResource(R.string.screen_ctrl_section_title))
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {

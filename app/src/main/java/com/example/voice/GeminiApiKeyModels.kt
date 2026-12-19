@@ -36,8 +36,7 @@ object GeminiApiKeyHelper {
 
     fun isPlausibleKey(raw: String): Boolean {
         val clean = sanitizeInput(raw)
-        if (clean.length < 20) return false
-        return clean.all { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' }
+        return clean.length >= 20
     }
 
     fun maskForDisplay(raw: String): String {

@@ -42,6 +42,7 @@ import com.google.firebase.auth.auth
 class MainActivity : ComponentActivity() {
     private var pendingWakeQuery by mutableStateOf<String?>(null)
     private var pendingRunBriefing by mutableStateOf(false)
+    private var pendingAssistTrigger by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,7 +113,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(pendingWakeQuery, pendingRunBriefing, voiceViewModel) {
+        LaunchedEffect(pendingWakeQuery, pendingRunBriefing, pendingAssistTrigger, voiceViewModel) {
             val wake = pendingWakeQuery
             if (wake != null) {
                 pendingWakeQuery = null
@@ -120,6 +121,9 @@ class MainActivity : ComponentActivity() {
             } else if (pendingRunBriefing) {
                 pendingRunBriefing = false
                 voiceViewModel.runDailyBriefing()
+            } else if (pendingAssistTrigger) {
+                pendingAssistTrigger = false
+                voiceViewModel.onWakeWordTriggered("")
             }
         }
 
@@ -228,7 +232,9 @@ class MainActivity : ComponentActivity() {
 
     private fun captureLaunchIntent(launchIntent: Intent?) {
         if (launchIntent == null) return
-        if (launchIntent.getBooleanExtra(WakeWordContract.EXTRA_WAKE_TRIGGERED, false)) {
+        if (launchIntent.action == Intent.ACTION_ASSIST) {
+            pendingAssistTrigger = true
+        } else if (launchIntent.getBooleanExtra(WakeWordContract.EXTRA_WAKE_TRIGGERED, false)) {
             val followUpQuery = launchIntent.getStringExtra(WakeWordContract.EXTRA_WAKE_QUERY).orEmpty()
             launchIntent.removeExtra(WakeWordContract.EXTRA_WAKE_TRIGGERED)
             launchIntent.removeExtra(WakeWordContract.EXTRA_WAKE_QUERY)

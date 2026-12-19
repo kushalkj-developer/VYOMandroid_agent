@@ -1316,6 +1316,23 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
     fun buildAccessibilitySettingsIntent(): Intent = screenExecutor.openAccessibilitySettingsIntent()
 
+    fun buildDefaultAssistantSettingsIntent(): Intent {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val roleManager = getApplication<Application>().getSystemService(Context.ROLE_SERVICE) as? android.app.role.RoleManager
+                if (roleManager != null && roleManager.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
+                    roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT)
+                } else {
+                    Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+                }
+            } else {
+                Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+            }
+        } catch (_: Exception) {
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+        }
+    }
+
     fun setScreenControlEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SCREEN_CONTROL_ENABLED, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(screenControlEnabled = enabled)) }
