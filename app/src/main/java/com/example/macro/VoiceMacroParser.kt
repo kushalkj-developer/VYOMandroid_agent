@@ -120,16 +120,52 @@ object VoiceMacroParser {
     private fun parseYouTube(trimmed: String, lower: String): AppMacroRequest.YouTubePlay? {
         // Do not hijack "Play lo-fi beats on YouTube Music"
         if (lower.contains("youtube music") || lower.contains("yt music")) return null
+        val routed = MediaSearchPlayRouter.route(trimmed)
+        if (routed != null && routed.mode == MediaRouteMode.YOUTUBE_AUTO_PLAY) {
+            return AppMacroRequest.YouTubePlay(
+                query = routed.query,
+                allowShorts = routed.includeShorts,
+            )
+        }
         YOUTUBE_PLAY_REGEX.find(trimmed)?.let { m ->
             val query = m.groupValues[1].trim()
             if (query.isNotEmpty()) {
-                return AppMacroRequest.YouTubePlay(query = query)
+                return AppMacroRequest.YouTubePlay(
+                    query = query,
+                    allowShorts = Regex("""\bshorts?\b""", RegexOption.IGNORE_CASE).containsMatchIn(query),
+                )
             }
         }
         return null
     }
 
     private fun parseGenericSearch(trimmed: String): AppMacroRequest.GenericAppSearch? {
+        val routed = MediaSearchPlayRouter.route(trimmed)
+        if (routed != null) {
+            when (routed.mode) {
+                MediaRouteMode.UNIVERSAL_SEARCH_AND_PLAY -> {
+                    return AppMacroRequest.GenericAppSearch(
+                        appName = routed.appName,
+                        query = routed.query,
+                        autoPlay = true,
+                        allowShorts = routed.includeShorts,
+                    )
+                }
+
+                MediaRouteMode.SEARCH_ONLY -> {
+                    return AppMacroRequest.GenericAppSearch(
+                        appName = routed.appName,
+                        query = routed.query,
+                        autoPlay = false,
+                        allowShorts = routed.includeShorts,
+                    )
+                }
+
+                MediaRouteMode.AUDIO_NATIVE_PLAY,
+                MediaRouteMode.YOUTUBE_AUTO_PLAY,
+                -> return null
+            }
+        }
         GENERIC_APP_SEARCH_REGEX.find(trimmed)?.let { m ->
             val query = m.groupValues[1].trim()
             val appName = m.groupValues[2].trim()
@@ -149,7 +185,7 @@ object VoiceMacroParser {
             ) {
                 return null
             }
-            return AppMacroRequest.GenericAppSearch(appName = appName, query = query)
+            return AppMacroRequest.GenericAppSearch(appName = appName, query = query, autoPlay = false)
         }
         return null
     }

@@ -21,6 +21,7 @@ data class MacroPlan(
     val prefixTag: String,
     val steps: List<MacroStep>,
     val completionSpoken: String,
+    val showTapBadgesOnFailure: Boolean = false,
 )
 
 data class MacroExecutionOutcome(
@@ -50,6 +51,8 @@ interface MacroAccessibilityDriver {
     fun typeText(text: String, preferSearchBox: Boolean, showHighlight: Boolean): AccessibilityActionOutcome
     fun scroll(direction: ScrollDirection, distance: ScrollDistance, showHighlight: Boolean): AccessibilityActionOutcome
     fun submitOrSend(showHighlight: Boolean): AccessibilityActionOutcome
+    fun showNumberBadges(): AccessibilityActionOutcome =
+        AccessibilityActionOutcome(false, "Tap badges unavailable.")
 }
 
 class ServiceMacroAccessibilityDriver(
@@ -132,6 +135,11 @@ class ServiceMacroAccessibilityDriver(
 
     override fun submitOrSend(showHighlight: Boolean): AccessibilityActionOutcome {
         return service()?.submitOrSend(showHighlight)
+            ?: AccessibilityActionOutcome(false, "Accessibility service unavailable.")
+    }
+
+    override fun showNumberBadges(): AccessibilityActionOutcome {
+        return service()?.showNumberBadges()
             ?: AccessibilityActionOutcome(false, "Accessibility service unavailable.")
     }
 }
@@ -233,6 +241,18 @@ class VoiceMacroRunner(
 
                 if (stepOutcome == null) {
                     if (step.optional) continue
+                    val shouldShowBadges = plan.showTapBadgesOnFailure &&
+                        (currentStage.equals("PLAYING", ignoreCase = true) || step.type == MacroStepType.TAP_NODE)
+                    if (shouldShowBadges) {
+                        driver.showNumberBadges()
+                        val banner = "${plan.prefixTag}: CHOOSE TAP #"
+                        onProgressBanner(banner)
+                        return MacroExecutionOutcome(
+                            success = false,
+                            spokenMessage = "I couldn't auto-play the first result. Say Tap 1 or Tap 2 to choose.",
+                            finalBanner = banner,
+                        )
+                    }
                     val banner = "${plan.prefixTag}: TIMEOUT ($currentStage)"
                     onProgressBanner(banner)
                     return MacroExecutionOutcome(
@@ -246,6 +266,21 @@ class VoiceMacroRunner(
 
                 if (!stepOutcome.success) {
                     if (step.optional && stepOutcome.blockedReason != "aborted") continue
+                    val shouldShowBadges = plan.showTapBadgesOnFailure &&
+                        stepOutcome.blockedReason != "aborted" &&
+                        (currentStage.equals("PLAYING", ignoreCase = true) ||
+                            step.specialMatcher == MacroSpecialMatcher.YOUTUBE_FIRST_NON_AD ||
+                            step.specialMatcher == MacroSpecialMatcher.UNIVERSAL_FIRST_PLAYABLE)
+                    if (shouldShowBadges) {
+                        driver.showNumberBadges()
+                        val banner = "${plan.prefixTag}: CHOOSE TAP #"
+                        onProgressBanner(banner)
+                        return MacroExecutionOutcome(
+                            success = false,
+                            spokenMessage = "I couldn't auto-play the first result. Say Tap 1 or Tap 2 to choose.",
+                            finalBanner = banner,
+                        )
+                    }
                     val banner = if (stepOutcome.blockedReason == "aborted") {
                         "${plan.prefixTag}: CANCELLED"
                     } else {
@@ -393,8 +428,21 @@ class VoiceMacroRunner(
                     }
 
                     MacroSpecialMatcher.YOUTUBE_FIRST_NON_AD -> {
-                        val match = AppMacroNodeMatcher.findFirstNonAdYouTubeResult(nodes)
-                            ?: return AccessibilityActionOutcome(false, "Could not find a video result on YouTube.")
+                        val allowShorts = step.value.equals("shorts", ignoreCase = true)
+                        val match = AppMacroNodeMatcher.findFirstNonAdYouTubeResult(
+                            nodes = nodes,
+                            allowShorts = allowShorts,
+                        ) ?: return AccessibilityActionOutcome(false, "Could not find a video result on YouTube.")
+                        driver.tapSnapshot(match, showHighlight)
+                    }
+
+                    MacroSpecialMatcher.UNIVERSAL_FIRST_PLAYABLE -> {
+                        val allowShorts = step.value.equals("shorts", ignoreCase = true)
+                        val match = AppMacroNodeMatcher.findFirstPlayableAppResult(
+                            nodes = nodes,
+                            query = step.target,
+                            allowShorts = allowShorts,
+                        ) ?: return AccessibilityActionOutcome(false, "Could not find a playable result.")
                         driver.tapSnapshot(match, showHighlight)
                     }
 
@@ -519,12 +567,12 @@ class VoiceMacroRunner(
                         MacroStep(
                             type = MacroStepType.LAUNCH_APP,
                             target = "YouTube",
-                            value = "com.google.android.youtube",
+                            value = MediaSearchPlayRouter.YOUTUBE_PACKAGE,
                             stageLabel = "OPENING",
                         ),
                         MacroStep(
                             type = MacroStepType.WAIT_FOR_WINDOW,
-                            target = "com.google.android.youtube",
+                            target = MediaSearchPlayRouter.YOUTUBE_PACKAGE,
                             stageLabel = "OPENING",
                         ),
                         MacroStep(
@@ -551,6 +599,7 @@ class VoiceMacroRunner(
                         MacroStep(
                             type = MacroStepType.TAP_NODE,
                             target = request.query,
+                            value = if (request.allowShorts) "shorts" else "",
                             stageLabel = "PLAYING",
                             specialMatcher = MacroSpecialMatcher.YOUTUBE_FIRST_NON_AD,
                         ),
@@ -560,44 +609,84 @@ class VoiceMacroRunner(
                         prefixTag = "YOUTUBE",
                         steps = steps,
                         completionSpoken = "Playing ${request.query} on YouTube.",
+                        showTapBadgesOnFailure = true,
                     )
                 }
 
                 is AppMacroRequest.GenericAppSearch -> {
                     val prefix = request.appName.uppercase(Locale.US).take(16)
-                    val steps = listOf(
-                        MacroStep(
-                            type = MacroStepType.LAUNCH_APP,
-                            target = request.appName,
-                            stageLabel = "OPENING",
-                        ),
-                        MacroStep(
-                            type = MacroStepType.WAIT_FOR_WINDOW,
-                            target = "",
-                            stageLabel = "WAITING",
-                        ),
-                        MacroStep(
-                            type = MacroStepType.TAP_NODE,
-                            target = "search",
-                            stageLabel = "SEARCHING",
-                            specialMatcher = MacroSpecialMatcher.SEARCH_TRIGGER,
-                        ),
-                        MacroStep(
-                            type = MacroStepType.TYPE_TEXT,
-                            target = "search",
-                            value = request.query,
-                            stageLabel = "TYPING",
-                        ),
-                        MacroStep(
-                            type = MacroStepType.SUBMIT_OR_SEND,
-                            stageLabel = "SEARCHED",
-                        ),
-                    )
+                    val resolvedPkg = MediaSearchPlayRouter.resolvePackage(request.appName).orEmpty()
+                    val steps = buildList {
+                        add(
+                            MacroStep(
+                                type = MacroStepType.LAUNCH_APP,
+                                target = request.appName,
+                                value = resolvedPkg,
+                                stageLabel = "OPENING",
+                            ),
+                        )
+                        add(
+                            MacroStep(
+                                type = MacroStepType.WAIT_FOR_WINDOW,
+                                target = resolvedPkg,
+                                stageLabel = "WAITING",
+                            ),
+                        )
+                        add(
+                            MacroStep(
+                                type = MacroStepType.TAP_NODE,
+                                target = "search",
+                                stageLabel = "SEARCHING",
+                                specialMatcher = MacroSpecialMatcher.SEARCH_TRIGGER,
+                            ),
+                        )
+                        add(
+                            MacroStep(
+                                type = MacroStepType.TYPE_TEXT,
+                                target = "search",
+                                value = request.query,
+                                stageLabel = "TYPING",
+                            ),
+                        )
+                        add(
+                            MacroStep(
+                                type = MacroStepType.SUBMIT_OR_SEND,
+                                stageLabel = "SEARCHED",
+                            ),
+                        )
+                        if (request.autoPlay) {
+                            add(
+                                MacroStep(
+                                    type = MacroStepType.DELAY,
+                                    value = "550",
+                                    stageLabel = "LOADING",
+                                ),
+                            )
+                            add(
+                                MacroStep(
+                                    type = MacroStepType.TAP_NODE,
+                                    target = request.query,
+                                    value = if (request.allowShorts) "shorts" else "",
+                                    stageLabel = "PLAYING",
+                                    specialMatcher = MacroSpecialMatcher.UNIVERSAL_FIRST_PLAYABLE,
+                                ),
+                            )
+                        }
+                    }
                     MacroPlan(
-                        title = "${request.appName} Search Macro",
+                        title = if (request.autoPlay) {
+                            "${request.appName} Play Macro"
+                        } else {
+                            "${request.appName} Search Macro"
+                        },
                         prefixTag = prefix,
                         steps = steps,
-                        completionSpoken = "Searched for ${request.query} on ${request.appName}.",
+                        completionSpoken = if (request.autoPlay) {
+                            "Playing ${request.query} on ${request.appName}."
+                        } else {
+                            "Searched for ${request.query} on ${request.appName}."
+                        },
+                        showTapBadgesOnFailure = request.autoPlay,
                     )
                 }
 
@@ -635,6 +724,44 @@ class VoiceMacroRunner(
                     )
                 }
             }
+        }
+
+        /**
+         * Post-deep-link handoff plan used after launching
+         * `https://www.youtube.com/results?search_query=...` into YouTube.
+         * Waits for results, strictly skips ads/sponsored/filter chips/shorts shelf,
+         * and falls back to numbered tap badges on failure or timeout.
+         */
+        fun buildYouTubeAutoPlayAfterDeepLinkPlan(
+            query: String,
+            allowShorts: Boolean = false,
+        ): MacroPlan {
+            val steps = listOf(
+                MacroStep(
+                    type = MacroStepType.WAIT_FOR_WINDOW,
+                    target = MediaSearchPlayRouter.YOUTUBE_PACKAGE,
+                    stageLabel = "OPENING",
+                ),
+                MacroStep(
+                    type = MacroStepType.DELAY,
+                    value = "650",
+                    stageLabel = "LOADING",
+                ),
+                MacroStep(
+                    type = MacroStepType.TAP_NODE,
+                    target = query,
+                    value = if (allowShorts) "shorts" else "",
+                    stageLabel = "PLAYING",
+                    specialMatcher = MacroSpecialMatcher.YOUTUBE_FIRST_NON_AD,
+                ),
+            )
+            return MacroPlan(
+                title = "YouTube Auto-Play",
+                prefixTag = "YOUTUBE",
+                steps = steps,
+                completionSpoken = "Playing $query on YouTube.",
+                showTapBadgesOnFailure = true,
+            )
         }
     }
 }

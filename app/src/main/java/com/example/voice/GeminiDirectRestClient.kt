@@ -35,6 +35,14 @@ class GeminiDirectApiException(
     override val message: String,
 ) : Exception(message)
 
+data class ExtendedGeminiVoice(
+    val name: String,
+    val gender: String,
+    val accent: String,
+    val pitch: String,
+    val languageCode: String,
+)
+
 /**
  * Direct HTTPS REST client for user-supplied Gemini API keys.
  *
@@ -232,15 +240,18 @@ object GeminiDirectRestClient {
         useSearchGrounding: Boolean = false,
     ): String {
         val contentsArr = JSONArray()
+        val rawUsable = mutableListOf<Pair<String, JSONArray>>()
         history.forEach { msg ->
             val role = when (msg.role?.lowercase()) {
                 "model" -> "model"
                 else -> "user"
             }
             val partsArr = JSONArray()
+            val textBuf = StringBuilder()
             msg.parts.forEach { part ->
                 when (part) {
                     is TextPart -> if (part.text.isNotEmpty()) {
+                        textBuf.append(part.text)
                         partsArr.put(JSONObject().put("text", part.text))
                     }
                     is InlineDataPart -> if (part.inlineData.isNotEmpty() && part.mimeType.isNotBlank()) {
@@ -256,13 +267,40 @@ object GeminiDirectRestClient {
                     else -> Unit
                 }
             }
-            if (partsArr.length() > 0) {
-                contentsArr.put(
-                    JSONObject()
-                        .put("role", role)
-                        .put("parts", partsArr),
-                )
+            val hasInline = partsArr.length() > 0 && (0 until partsArr.length()).any { partsArr.optJSONObject(it)?.has("inlineData") == true }
+            if (!hasInline && !ChatHistoryNormalizer.isUsableTurn(role, textBuf.toString())) {
+                return@forEach
             }
+            if (partsArr.length() > 0) {
+                if (rawUsable.isNotEmpty() && rawUsable.last().first == role) {
+                    // Collapse consecutive same-role entries by keeping the latest turn.
+                    rawUsable[rawUsable.lastIndex] = role to partsArr
+                } else {
+                    rawUsable.add(role to partsArr)
+                }
+            }
+        }
+        while (rawUsable.isNotEmpty() && rawUsable.first().first != "user") {
+            rawUsable.removeAt(0)
+        }
+        if (rawUsable.isNotEmpty() && rawUsable.last().first != "model") {
+            rawUsable.removeAt(rawUsable.lastIndex)
+        }
+        val cappedHistory = if (rawUsable.size > ChatHistoryNormalizer.DEFAULT_MAX_TURNS) {
+            val sliced = rawUsable.takeLast(ChatHistoryNormalizer.DEFAULT_MAX_TURNS).toMutableList()
+            while (sliced.isNotEmpty() && sliced.first().first != "user") {
+                sliced.removeAt(0)
+            }
+            sliced
+        } else {
+            rawUsable
+        }
+        cappedHistory.forEach { (role, partsArr) ->
+            contentsArr.put(
+                JSONObject()
+                    .put("role", role)
+                    .put("parts", partsArr),
+            )
         }
 
         val currentParts = JSONArray()
@@ -423,6 +461,65 @@ object GeminiDirectRestClient {
             JSONObject(errBody).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    suspend fun fetchExtendedVoices(apiKey: String): List<ExtendedGeminiVoice> = withContext(Dispatchers.IO) {
+        val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
+        if (cleanKey.isEmpty()) return@withContext emptyList()
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/voices")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 12_000
+                setRequestProperty("x-goog-api-key", cleanKey)
+                setRequestProperty("Accept", "application/json")
+            }
+            if (conn.responseCode in 200..299) {
+                val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                parseExtendedVoicesJson(body)
+            } else {
+                emptyList()
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun parseExtendedVoicesJson(jsonBody: String): List<ExtendedGeminiVoice> {
+        return try {
+            val root = JSONObject(jsonBody)
+            val arr = root.optJSONArray("voices") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val rawName = obj.optString("name", "")
+                    val cleanName = if (rawName.startsWith("voices/")) rawName.removePrefix("voices/") else rawName
+                    val displayName = obj.optString("displayName", cleanName)
+                    val gender = obj.optString("gender", "neutral").lowercase(java.util.Locale.US)
+                    val accent = obj.optString("accent", obj.optString("naturalness", "standard"))
+                    val pitch = obj.optString("pitch", "balanced")
+                    val langArr = obj.optJSONArray("languageCodes")
+                    val lang = if (langArr != null && langArr.length() > 0) langArr.optString(0, "en-US") else "en-US"
+                    if (displayName.isNotBlank()) {
+                        add(
+                            ExtendedGeminiVoice(
+                                name = displayName,
+                                gender = gender,
+                                accent = accent,
+                                pitch = pitch,
+                                languageCode = lang,
+                            ),
+                        )
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 }

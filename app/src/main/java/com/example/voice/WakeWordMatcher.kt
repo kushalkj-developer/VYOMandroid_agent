@@ -24,8 +24,8 @@ data class WakeTriggerEvent(
 )
 
 /**
- * In-process event bus so WakeWordService immediately notifies MainActivity / ViewModel
- * if the app is already alive in memory, avoiding duplicate activity restarts.
+ * In-process event bus used for manual / OS-assist trigger handoff to MainActivity / ViewModel.
+ * No background microphone service runs while idle.
  */
 object WakeWordBus {
     private val _wakeEvents = MutableSharedFlow<WakeTriggerEvent>(extraBufferCapacity = 4)
@@ -40,24 +40,20 @@ object WakeWordBus {
 }
 
 /**
- * Normalizes ASR transcripts and detects custom wake phrases reliably
- * across capitalization, punctuation, and minor spacing differences.
+ * Normalizes ASR transcripts and delegates exit/switch-off detection to [SwitchOffWordMatcher].
  */
 object WakeWordMatcher {
     private val NON_ALNUM_SPACE = Regex("[^a-z0-9\\s]")
     private val MULTI_SPACE = Regex("\\s+")
 
-    private val EXIT_PHRASES = setOf(
+    private val EXTRA_EXIT_PHRASES = setOf(
         "stop",
-        "stop listening",
         "cancel",
         "goodbye",
-        "goodbye zio",
         "bye zio",
         "goodbye jarvis",
         "bye jarvis",
         "go to standby",
-        "standby",
         "that s all",
         "thats all",
     )
@@ -95,7 +91,8 @@ object WakeWordMatcher {
 
     fun isExitCommand(transcript: String): Boolean {
         val normalized = normalizeForMatch(transcript)
-        return normalized in EXIT_PHRASES
+        if (normalized in EXTRA_EXIT_PHRASES) return true
+        return SwitchOffWordMatcher.findMatchingSwitchOffWord(transcript) != null
     }
 
     /** Strips the leading/matched wake phrase so follow-up words stay clean in the transcript. */

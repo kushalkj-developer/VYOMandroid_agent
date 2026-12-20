@@ -59,6 +59,12 @@ data class AssistantRuntimeContext(
     val lowLatencyMode: Boolean = false,
     val proModeEnabled: Boolean = false,
     val rollingSummary: String = "",
+    val styleDirective: String = "",
+    val etiquetteDirective: String = "",
+    val memoryContextBlock: String = "",
+    val customMasterPrompt: String = "",
+    val activeRulesBlock: String = "",
+    val generativeHudCardsEnabled: Boolean = true,
 )
 
 data class StreamedAiResult(
@@ -100,15 +106,25 @@ class JarvisAssistantRepository(
             append(ctx.savedNotes.joinToString("; "))
             append(".")
         }
-        if (ctx.recalledMemories.isNotEmpty()) {
-            append(" Relevant past episodic memories about the user: ")
-            append(ctx.recalledMemories.joinToString("; "))
-            append(".")
+        if (ctx.customMasterPrompt.isNotBlank()) {
+            append(" [Custom Master Prompt: ${ctx.customMasterPrompt.trim()}]")
         }
-        if (ctx.rollingSummary.isNotBlank()) {
-            append(" Earlier conversation context summary: ")
-            append(ctx.rollingSummary)
-            append(".")
+        if (ctx.memoryContextBlock.isNotBlank()) {
+            append(" ${ctx.memoryContextBlock}")
+        } else {
+            if (ctx.recalledMemories.isNotEmpty()) {
+                append(" Relevant past episodic memories about the user: ")
+                append(ctx.recalledMemories.joinToString("; "))
+                append(".")
+            }
+            if (ctx.rollingSummary.isNotBlank()) {
+                append(" Earlier conversation context summary: ")
+                append(ctx.rollingSummary)
+                append(".")
+            }
+        }
+        if (ctx.activeRulesBlock.isNotBlank()) {
+            append(" ${ctx.activeRulesBlock}")
         }
     }
 
@@ -125,6 +141,15 @@ class JarvisAssistantRepository(
             append("You are Z.I.O. (Zero Input Operator), a fast Android voice assistant. ")
             append(toneDirective)
             append(" Use plain spoken text without markdown asterisks, bullet lists, or code blocks.")
+            if (ctx.etiquetteDirective.isNotBlank()) {
+                append(" [${ctx.etiquetteDirective}]")
+            }
+            if (ctx.styleDirective.isNotBlank()) {
+                append(" [Delivery Style Directive: ${ctx.styleDirective}]")
+            }
+            if (ctx.generativeHudCardsEnabled && !ctx.lowLatencyMode) {
+                append(" ${com.example.ui.a2ui.ZioA2uiSchema.systemPromptDirective()}")
+            }
             append(buildProfileSuffix(ctx))
         }
     }
@@ -145,6 +170,15 @@ class JarvisAssistantRepository(
             append("When coding, provide complete, ready-to-run snippets with brief rationale. ")
             append("When answering up-to-date or research questions, synthesize verified facts cleanly and note any uncertainty. ")
             append("Keep formatting readable inside a compact mobile console.")
+            if (ctx.etiquetteDirective.isNotBlank()) {
+                append(" [${ctx.etiquetteDirective}]")
+            }
+            if (ctx.styleDirective.isNotBlank()) {
+                append(" [Delivery Style Directive: ${ctx.styleDirective}]")
+            }
+            if (ctx.generativeHudCardsEnabled) {
+                append(" ${com.example.ui.a2ui.ZioA2uiSchema.systemPromptDirective()}")
+            }
             append(buildProfileSuffix(ctx))
         }
     }
@@ -153,7 +187,7 @@ class JarvisAssistantRepository(
         content { text(buildComplexSystemInstructionText(ctx)) }
 
     private fun ensureModels(ctx: AssistantRuntimeContext) {
-        val signature = "${ctx.userName}|${ctx.userCity}|${ctx.tone.name}|${ctx.savedNotes.joinToString("||")}|${ctx.recalledMemories.joinToString("||")}|${ctx.rollingSummary}"
+        val signature = "${ctx.userName}|${ctx.userCity}|${ctx.tone.name}|${ctx.savedNotes.joinToString("||")}|${ctx.recalledMemories.joinToString("||")}|${ctx.rollingSummary}|${ctx.customMasterPrompt}|${ctx.memoryContextBlock}|${ctx.activeRulesBlock}|${ctx.etiquetteDirective}|${ctx.styleDirective}|${ctx.generativeHudCardsEnabled}"
         if (cachedSignature == signature &&
             cachedFastModel != null &&
             cachedComplexGroundedModel != null &&
@@ -421,8 +455,9 @@ class JarvisAssistantRepository(
                 onChunk = onChunk,
             )
         }
+        val safeHistory = normalizeContentHistoryForFirebase(history)
         return executeRoutedStream(context, decision, onAttemptReset) { model, onMeta ->
-            val chat = model.startChat(history = history)
+            val chat = model.startChat(history = safeHistory)
             val accumulated = StringBuilder()
             chat.sendMessageStream(decision.cleanedPrompt).collect { chunk ->
                 onMeta(chunk)
@@ -433,6 +468,109 @@ class JarvisAssistantRepository(
                 }
             }
             accumulated.toString()
+        }
+    }
+
+    private fun normalizeContentHistoryForFirebase(history: List<Content>): List<Content> {
+        val cleaned = mutableListOf<Content>()
+        history.forEach { msg ->
+            val role = if (msg.role.equals("model", ignoreCase = true)) "model" else "user"
+            val text = msg.parts.filterIsInstance<com.google.firebase.ai.type.TextPart>()
+                .joinToString(" ") { it.text }.trim()
+            if (!ChatHistoryNormalizer.isUsableTurn(role, text)) return@forEach
+            val prevRole = cleaned.lastOrNull()?.role?.lowercase()
+            if (prevRole == role) {
+                cleaned[cleaned.lastIndex] = msg
+            } else {
+                cleaned.add(msg)
+            }
+        }
+        while (cleaned.isNotEmpty() && !cleaned.first().role.equals("user", ignoreCase = true)) {
+            cleaned.removeAt(0)
+        }
+        if (cleaned.isNotEmpty() && !cleaned.last().role.equals("model", ignoreCase = true)) {
+            cleaned.removeAt(cleaned.lastIndex)
+        }
+        val capped = if (cleaned.size > ChatHistoryNormalizer.DEFAULT_MAX_TURNS) {
+            cleaned.takeLast(ChatHistoryNormalizer.DEFAULT_MAX_TURNS).toMutableList()
+        } else {
+            cleaned
+        }
+        while (capped.isNotEmpty() && !capped.first().role.equals("user", ignoreCase = true)) {
+            capped.removeAt(0)
+        }
+        return capped
+    }
+
+    /**
+     * Low-cost background extraction of durable personal facts from a completed turn.
+     * Returns empty list on offline/errors or whenever sensitive secrets are detected.
+     */
+    suspend fun extractStructuredMemoryFacts(
+        userText: String,
+        replyText: String,
+    ): List<Pair<String, MemoryVaultCategory>> {
+        if (userText.isBlank() || SensitiveDataFilter.containsSensitiveSecret(userText)) {
+            return emptyList()
+        }
+        val prompt = buildString {
+            append("Extract 0 to 2 durable, non-sensitive personal facts or preferences about the user from this conversation turn. ")
+            append("Never extract passwords, OTPs, PINs, card numbers, SSNs, or API keys. ")
+            append("Reply strictly as a JSON array of objects with keys \"fact\" and \"category\" (one of: PROFILE, PREFERENCE, PEOPLE, PROJECT, NOTE). ")
+            append("If nothing durable should be saved, reply [].\n")
+            append("User: ").append(userText.take(280)).append("\n")
+            append("Assistant: ").append(replyText.take(240))
+        }
+        return try {
+            val res = streamReply(
+                userMessage = prompt,
+                history = emptyList(),
+                context = AssistantRuntimeContext(lowLatencyMode = true),
+                decision = RoutingDecision(
+                    route = QueryRoute.FAST,
+                    cleanedPrompt = prompt,
+                    useSearchGrounding = false,
+                    modelName = SmartPromptRouter.FAST_MODEL,
+                    forcedByUser = false,
+                    reason = "Memory extraction",
+                ),
+                onAttemptReset = {},
+                onChunk = { _, _ -> },
+            )
+            val raw = res.text.trim()
+            val start = raw.indexOf('[')
+            val end = raw.lastIndexOf(']')
+            if (start < 0 || end <= start) return emptyList()
+            val arr = org.json.JSONArray(raw.substring(start, end + 1))
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val fact = obj.optString("fact", "").trim().take(160)
+                    if (fact.length < 6 || SensitiveDataFilter.containsSensitiveSecret(fact)) continue
+                    val catRaw = obj.optString("category", "NOTE").uppercase(java.util.Locale.US)
+                    val cat = MemoryVaultCategory.entries.firstOrNull { it.name == catRaw } ?: MemoryVaultCategory.NOTE
+                    add(fact to cat)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun draftAutoReply(prompt: String): String? {
+        return try {
+            val result = streamReply(
+                userMessage = prompt,
+                history = emptyList(),
+                context = AssistantRuntimeContext(lowLatencyMode = true),
+                onAttemptReset = {},
+                onChunk = { _, _ -> },
+            )
+            result.text.trim().replace(Regex("^\"|\"$"), "").take(260).ifBlank { null }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -466,6 +604,7 @@ class JarvisAssistantRepository(
             )
         }
         val hasMultimodal = attachedBitmap != null || (fileBytes != null && !fileMimeType.isNullOrBlank())
+        val safeHistory = normalizeContentHistoryForFirebase(history)
         return executeRoutedStream(context, decision, onAttemptReset) { model, onMeta ->
             val accumulated = StringBuilder()
             val flow = if (hasMultimodal) {
@@ -478,9 +617,9 @@ class JarvisAssistantRepository(
                     }
                     text(decision.cleanedPrompt)
                 }
-                model.startChat(history = history).sendMessageStream(turnContent)
+                model.startChat(history = safeHistory).sendMessageStream(turnContent)
             } else {
-                model.startChat(history = history).sendMessageStream(decision.cleanedPrompt)
+                model.startChat(history = safeHistory).sendMessageStream(decision.cleanedPrompt)
             }
             flow.collect { chunk ->
                 onMeta(chunk)

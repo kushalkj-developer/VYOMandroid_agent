@@ -3,10 +3,12 @@ package com.example.voice
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.AudioFormat
@@ -14,8 +16,10 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.bluetooth.BluetoothDevice
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -30,25 +34,41 @@ import com.example.accessibility.ScreenAutomationCommand
 import com.example.accessibility.ScreenAutomationExecutor
 import com.example.accessibility.ScreenControlBus
 import com.example.accessibility.ScrollDistance
+import com.example.accessibility.ZioAccessibilityService
+import com.example.admin.BiometricCommandGuard
+import com.example.admin.BiometricGuardConfig
 import com.example.admin.DeviceAdminEvents
 import com.example.admin.EncryptionState
 import com.example.admin.JarvisDeviceAdminManager
 import com.example.admin.LocalDeviceCommand
 import com.example.admin.LockComplexityLevel
+import com.example.admin.ProtectedCommandAction
 import com.example.admin.VoiceDeviceCommandHandler
 import androidx.compose.ui.graphics.toArgb
+import com.example.live.ArCameraVisionEngine
+import com.example.live.ArVisionTargetBox
+import com.example.live.FloatingOrbSize
 import com.example.live.JarvisTask
 import com.example.live.JarvisTasksCodec
 import com.example.live.LiveChatMessage
 import com.example.live.LiveIntegrations
+import com.example.live.LiveInterpreterEngine
+import com.example.live.LiveInterpreterState
 import com.example.live.LiveMediaAttachment
 import com.example.live.LiveMediaResolver
 import com.example.live.LiveMessageSender
+import com.example.live.LiveOverlaySettings
+import com.example.live.LiveSessionController
+import com.example.live.LiveSessionHostBridge
+import com.example.live.LiveSessionPhase
 import com.example.live.LiveVisualCard
+import com.example.live.LiveVoiceForegroundService
 import com.example.live.MediaKind
 import com.example.live.ScreenShareBus
 import com.example.live.ScreenShareForegroundService
+import com.example.live.SpeakerSide
 import com.example.live.VoiceStylePreset
+import com.example.live.ZioBubbleHelper
 import com.example.macro.AppMacroRequest
 import com.example.macro.CustomAppMacro
 import com.example.macro.CustomAppMacrosCodec
@@ -58,27 +78,76 @@ import com.example.macro.MacroStepType
 import com.example.macro.ServiceMacroAccessibilityDriver
 import com.example.macro.VoiceMacroRunner
 import com.example.system.ActiveTimerSnapshot
+import com.example.system.AmbientContextTriggerRule
+import com.example.system.AmbientTriggerType
+import com.example.system.AppFunctionCallResult
+import com.example.system.BackgroundTaskKind
+import com.example.system.BackgroundTaskOrchestrator
+import com.example.system.BackgroundTaskStatus
 import com.example.system.CommunicationsManager
 import com.example.system.CommunicationsSafety
+import com.example.system.CompanionBridgeState
+import com.example.system.CompanionCommandPacket
+import com.example.system.CompanionCommandType
 import com.example.system.ConsoleArchiveCodec
 import com.example.system.ConsoleArchiveStore
 import com.example.system.ConsoleBranch
 import com.example.system.ConsoleEntry
 import com.example.system.ConsoleEntryKind
 import com.example.system.DesktopHandoffServer
+import com.example.system.DistractingAppOption
+import com.example.system.DocumentStudyEngine
 import com.example.system.EverydayDeviceActions
+import com.example.system.FocusGuardEngine
 import com.example.system.HandoffHudSnapshot
 import com.example.system.HandoffSnapshotCodec
+import com.example.system.HudSoundCue
+import com.example.system.HudSoundEngine
+import com.example.system.HudVisualPulse
 import com.example.system.JarvisDeviceCapabilities
 import com.example.system.JarvisRoutine
 import com.example.system.JarvisRoutinesCodec
 import com.example.system.JarvisSoundCue
 import com.example.system.JarvisSoundFx
 import com.example.system.JarvisWidgetProvider
+import com.example.system.NfcContextTriggerEngine
+import com.example.system.NotificationDigestEngine
+import com.example.system.PcRemoteCommandType
+import com.example.system.QuickCallContact
+import com.example.system.QuickCallContactsStore
+import com.example.system.SoundPack
+import com.example.system.TactileHapticEngine
+import com.example.system.TactilePattern
+import com.example.system.WebhookBridgeEngine
+import com.example.system.WebhookConfig
+import com.example.system.WhisperSfxBehavior
+import com.example.system.WidgetSyncBus
+import com.example.system.WidgetSyncCommand
+import com.example.system.ZioAppFunctionHost
+import com.example.system.ZioAppFunctionRegistry
+import com.example.system.ZioCompanionBridge
+import com.example.system.ZioControlDeckWidgetProvider
+import com.example.system.ZioHudSnapshotPacket
+import com.example.system.ZioNfcPayload
+import com.example.ui.a2ui.A2uiDocument
+import com.example.ui.a2ui.ZioA2uiSchema
+import org.json.JSONArray
+import org.json.JSONObject
 import com.example.system.MotionGestureConfig
 import com.example.system.MotionGestureEvent
 import com.example.system.MotionGestureSensorDriver
 import com.example.system.NetworkConnectivityMonitor
+import com.example.system.AudioOutputMonitor
+import com.example.system.AutoReplyApp
+import com.example.system.AutoReplyConfig
+import com.example.system.AutoReplyEngine
+import com.example.system.AutoReplyMode
+import com.example.system.EarbudReadoutConfig
+import com.example.system.EarbudReadoutCoordinator
+import com.example.system.EarbudReadoutMode
+import com.example.system.EarbudVoiceReplyIntent
+import com.example.system.IncomingMessageBus
+import com.example.system.IncomingReplyableMessage
 import com.example.system.NotificationContextFilter
 import com.example.system.NotificationFeedStore
 import com.example.system.OfflineFallbackResponder
@@ -88,6 +157,13 @@ import com.example.system.ProactiveCommuteHelper
 import com.example.system.ProactiveContextSnapshot
 import com.example.system.ProactiveContextStore
 import com.example.system.RelationshipCodec
+import com.example.system.RemoteInputDispatcher
+import com.example.system.ReplyHistoryEntry
+import com.example.system.ReplyHistoryStore
+import com.example.system.ReplySource
+import com.example.system.RespectEtiquetteConfig
+import com.example.system.RespectEtiquetteEngine
+import com.example.system.RespectLevel
 import com.example.system.RoutineAction
 import com.example.system.SettingsPanelTarget
 import com.example.system.TravelSearchKind
@@ -142,6 +218,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private val initialProactive = proactiveStore.load()
     private val episodicStore = EpisodicMemoryStore(application)
     private val initialEpisodicMemories = episodicStore.load()
+    private val chatHistoryStore = PersistentChatHistoryStore(application)
+    private var activeChatSession = ActiveChatSession()
+    private val standingRuleStore = StandingRuleStore(application)
+    private val initialStandingRules = standingRuleStore.load()
     private val apiKeyStore = EncryptedApiKeyStore(application)
     private val initialHasCustomKey = apiKeyStore.hasKey()
     private val initialMaskedKey = if (initialHasCustomKey) apiKeyStore.getMaskedPreview() else ""
@@ -154,6 +234,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private val capabilities = JarvisDeviceCapabilities(application)
     private val comms = CommunicationsManager(application)
     private val networkMonitor = NetworkConnectivityMonitor(application)
+    private val audioOutputMonitor = AudioOutputMonitor(application)
+    private var earbudReadoutJob: Job? = null
     private val handoffServer = DesktopHandoffServer(
         snapshotProvider = { buildHandoffSnapshot() },
         onRemoteCommand = { cmd ->
@@ -178,10 +260,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private var activeMacroRunner: VoiceMacroRunner? = null
     private var activeMacroJob: Job? = null
     private var macroBannerClearJob: Job? = null
+    private var ambientContextReceiver: BroadcastReceiver? = null
+    private var awaitingRambleSpeech: Boolean = false
+    private var lastCompanionSnapshotSignature: String = ""
 
     private val _uiState = MutableStateFlow(
         VoiceUiState(
-            status = if (initialSettings.wakeWordEnabled) VoiceEngineStatus.WAKE_STANDBY else VoiceEngineStatus.IDLE,
+            status = VoiceEngineStatus.IDLE,
             speechSupported = SpeechRecognizer.isRecognitionAvailable(application),
             securitySnapshot = adminManager.getSecuritySnapshot(),
             savedNotes = initialNotes,
@@ -227,6 +312,90 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _navigateLiveEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val navigateLiveEvents: SharedFlow<Unit> = _navigateLiveEvents.asSharedFlow()
+
+    private val _navigateFocusGuardEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val navigateFocusGuardEvents: SharedFlow<Unit> = _navigateFocusGuardEvents.asSharedFlow()
+
+    private val _navigateInterpreterEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val navigateInterpreterEvents: SharedFlow<Unit> = _navigateInterpreterEvents.asSharedFlow()
+
+    private val _navigateDocBuddyEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val navigateDocBuddyEvents: SharedFlow<Unit> = _navigateDocBuddyEvents.asSharedFlow()
+
+    private val _dismissToPreviousAppEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val dismissToPreviousAppEvents: SharedFlow<Unit> = _dismissToPreviousAppEvents.asSharedFlow()
+
+    private val liveInterpreterEngine = LiveInterpreterEngine(
+        context = application,
+        assistantRepository = assistantRepo,
+        etiquetteProvider = { _uiState.value.settings.etiquette },
+        isOnlineProvider = { !_uiState.value.isEffectivelyOffline },
+    )
+    val interpreterState: StateFlow<LiveInterpreterState>
+        get() = liveInterpreterEngine.state
+
+    private val appFunctionHost = object : ZioAppFunctionHost {
+        override fun onCreateNote(text: String): AppFunctionCallResult {
+            viewModelScope.launch(Dispatchers.Main.immediate) { addMemoryNote(text) }
+            return AppFunctionCallResult(true, "zio.createNote", "Saved note: $text")
+        }
+
+        override fun onAddTask(title: String, kind: String): AppFunctionCallResult {
+            val created = addTask(title)
+            return if (created != null) {
+                AppFunctionCallResult(
+                    true,
+                    "zio.addTask",
+                    "Added $kind: ${created.title}",
+                    JSONObject().put("id", created.id).put("title", created.title).toString(),
+                )
+            } else {
+                AppFunctionCallResult(false, "zio.addTask", "Task title was empty.")
+            }
+        }
+
+        override fun onListTasks(): AppFunctionCallResult {
+            val tasks = _uiState.value.tasks
+            val arr = JSONArray()
+            tasks.forEach { t ->
+                arr.put(JSONObject().put("id", t.id).put("title", t.title).put("completed", t.completed))
+            }
+            return AppFunctionCallResult(
+                true,
+                "zio.listTasks",
+                "${tasks.size} task(s) available.",
+                JSONObject().put("tasks", arr).toString(),
+            )
+        }
+
+        override fun onRunCustomRoutine(routineNameOrId: String): AppFunctionCallResult {
+            val match = _uiState.value.routines.firstOrNull {
+                it.id.equals(routineNameOrId, ignoreCase = true) ||
+                    it.title.equals(routineNameOrId, ignoreCase = true) ||
+                    it.triggerPhrase.equals(routineNameOrId, ignoreCase = true)
+            } ?: return AppFunctionCallResult(false, "zio.runCustomRoutine", "Routine '$routineNameOrId' not found.")
+            viewModelScope.launch(Dispatchers.Main.immediate) { executeRoutine(match) }
+            return AppFunctionCallResult(true, "zio.runCustomRoutine", "Running routine '${match.title}'.")
+        }
+
+        override fun onToggleWhisperMode(enabled: Boolean?): AppFunctionCallResult {
+            val curWhisper = _uiState.value.isWhisperModeActive
+            val target = enabled ?: !curWhisper
+            val presetId = if (target) "whisper_mode" else "british_butler"
+            viewModelScope.launch(Dispatchers.Main.immediate) { setActiveStylePreset(presetId) }
+            return AppFunctionCallResult(
+                true,
+                "zio.toggleWhisperMode",
+                if (target) "Whisper mode enabled." else "Whisper mode disabled.",
+                JSONObject().put("whisperEnabled", target).toString(),
+            )
+        }
+    }
+
+    private var idleAutoOffJob: Job? = null
+
+    @Volatile
+    private var dismissAfterSpeech: Boolean = false
 
     private val ttsEngine = JarvisTtsEngine(
         context = application,
@@ -339,11 +508,217 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private var notifiedMicDenied = false
     private var consecutiveSpeechErrors = 0
 
+    private val liveHostBridge = object : LiveSessionHostBridge {
+        override fun onHostRequestToggleMute() {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                toggleLiveMicMute()
+            }
+        }
+
+        override fun onHostRequestBargeIn() {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                bargeInLiveTurn()
+            }
+        }
+
+        override fun onHostRequestEndLive(reason: String) {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                performSwitchOff(reason = reason, speakSignOff = false)
+            }
+        }
+
+        override fun onHostRequestPauseForCall() {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                pauseLiveHardwareOnly()
+            }
+        }
+
+        override fun onHostRequestResumeFromCall() {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                resumeLiveHardwareIfEligible()
+            }
+        }
+
+        override fun onHostRequestPauseForScreenOff() {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                pauseLiveHardwareOnly()
+            }
+        }
+
+        override fun onHostRequestResumeFromScreenOff() {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                resumeLiveHardwareIfEligible()
+            }
+        }
+    }
+
     init {
+        LiveSessionController.setOverlaySettings(
+            LiveOverlaySettings(
+                showLowerScreenOrbInBackground = initialSettings.showLowerScreenOrbInBackground,
+                keepLiveRunningWhenScreenOff = initialSettings.keepLiveRunningWhenScreenOff,
+                showLiveSubtitlePill = initialSettings.showLiveSubtitlePill,
+                floatingOrbSize = initialSettings.floatingOrbSize,
+                floatingOrbBottomMarginDp = initialSettings.floatingOrbBottomMarginDp,
+            ),
+        )
+        LiveSessionController.attachHostBridge(liveHostBridge)
+        viewModelScope.launch {
+            _uiState.collect { st ->
+                if (!st.liveState.active) return@collect
+                val snap = LiveSessionController.snapshot.value
+                LiveSessionController.setWhisperMode(st.isWhisperModeActive)
+                if (snap.pausedForCall || snap.pausedForScreenOff) return@collect
+                val nextPhase = when {
+                    st.liveState.micMuted || st.liveState.paused -> LiveSessionPhase.MUTED
+                    st.status == VoiceEngineStatus.SPEAKING -> LiveSessionPhase.SPEAKING
+                    st.status == VoiceEngineStatus.THINKING -> LiveSessionPhase.THINKING
+                    st.isListening -> LiveSessionPhase.LISTENING
+                    else -> LiveSessionPhase.LISTENING
+                }
+                val caption = when {
+                    st.liveState.micMuted -> "Mic muted"
+                    st.liveState.paused -> "Paused"
+                    st.status == VoiceEngineStatus.SPEAKING -> st.assistantReply.ifBlank { "Speaking…" }
+                    st.status == VoiceEngineStatus.THINKING -> st.interim.ifBlank { st.lastUserCommand.ifBlank { "Thinking…" } }
+                    st.interim.isNotBlank() -> st.interim
+                    else -> "Listening…"
+                }
+                if (snap.phase != nextPhase || snap.liveCaptionText != caption.take(120)) {
+                    LiveSessionController.transitionTo(nextPhase, caption.take(120))
+                }
+            }
+        }
         ttsEngine.setSpeechRate(initialSettings.speechRate)
         ttsEngine.setVoiceStyle(initialSettings.voiceStyle)
         neuralTts.setSpeechRate(initialSettings.speechRate)
         neuralTts.setVoiceStyle(initialSettings.voiceStyle)
+        neuralTts.setVoiceName(initialSettings.activeVoiceName)
+        val initialPreset = VoiceStyleDeliveryEngine.findPreset(initialSettings.activePresetId)
+            ?: VoiceStyleDeliveryEngine.defaultPreset()
+        ttsEngine.setOfflineVoiceParams(
+            voiceId = initialSettings.selectedOfflineVoiceId,
+            pitch = initialPreset.offlinePitch,
+            speed = initialPreset.offlineSpeed,
+            volume = initialPreset.volumeScale,
+        )
+        val offlineList = ttsEngine.getAvailableOfflineVoices()
+        val cachedExtendedVoices = decodeExtendedVoices(prefs.getString(KEY_EXTENDED_GEMINI_VOICES_JSON, null))
+        _uiState.update {
+            it.copy(
+                availableOfflineVoices = offlineList,
+                extendedGeminiVoices = cachedExtendedVoices,
+                isWhisperModeActive = initialPreset.muteHudChimes,
+            )
+        }
+        checkNightAutoWhisperWindow()
+        if (initialSettings.continueLastChatOnOpen) {
+            restorePersistedChatSession()
+        }
+        ReplyHistoryStore.loadFromPrefs(prefs)
+        FocusGuardEngine.loadFromPrefs(prefs)
+        ZioAppFunctionRegistry.registerHost(appFunctionHost)
+        val initialOnDeviceAi = OnDeviceAiProvider.probeStatus(application)
+        val initialQuickCall = QuickCallContactsStore.load(application)
+        val initialBiometricConfig = BiometricCommandGuard.loadConfig(application)
+        val initialAmbientRules = NfcContextTriggerEngine.loadRules(prefs)
+        val spatialSupported = HudSoundEngine.isSpatialAudioActive(application)
+        val tactileSupported = TactileHapticEngine.supportsRichPrimitives(application)
+        _uiState.update {
+            it.copy(
+                replyHistory = ReplyHistoryStore.entries.value,
+                headsetState = audioOutputMonitor.headsetState.value,
+                standingRules = initialStandingRules,
+                onDeviceAiStatus = initialOnDeviceAi,
+                focusGuardState = FocusGuardEngine.state.value,
+                backgroundTasks = BackgroundTaskOrchestrator.tasks.value,
+                documentStudyState = DocumentStudyEngine.state.value,
+                quickCallContacts = initialQuickCall,
+                unreadDigestCount = NotificationDigestEngine.snapshotUnread().size,
+                ambientTriggerRules = initialAmbientRules,
+                companionBridgeState = ZioCompanionBridge.state.value,
+                spatialAudioSupported = spatialSupported,
+                tactilePrimitivesSupported = tactileSupported,
+                settings = it.settings.copy(biometricGuardConfig = initialBiometricConfig),
+            )
+        }
+        ZioCompanionBridge.setCommandHandler { pkt ->
+            viewModelScope.launch(Dispatchers.Main) {
+                handleCompanionCommand(pkt)
+            }
+        }
+        viewModelScope.launch {
+            ZioCompanionBridge.state.collect { cb ->
+                _uiState.update { it.copy(companionBridgeState = cb) }
+            }
+        }
+        viewModelScope.launch {
+            _uiState.collect { st ->
+                publishCompanionSnapshot(st)
+            }
+        }
+        registerAmbientContextReceiver(application)
+        viewModelScope.launch {
+            BackgroundTaskOrchestrator.tasks.collect { list ->
+                _uiState.update { it.copy(backgroundTasks = list) }
+            }
+        }
+        viewModelScope.launch {
+            FocusGuardEngine.state.collect { fg ->
+                _uiState.update { it.copy(focusGuardState = fg) }
+            }
+        }
+        viewModelScope.launch {
+            DocumentStudyEngine.state.collect { ds ->
+                _uiState.update { it.copy(documentStudyState = ds) }
+            }
+        }
+        viewModelScope.launch {
+            WebhookBridgeEngine.lastResult.collect { wr ->
+                _uiState.update { it.copy(lastWebhookResult = wr) }
+            }
+        }
+        viewModelScope.launch {
+            QuickCallContactsStore.contacts.collect { qc ->
+                _uiState.update { it.copy(quickCallContacts = qc) }
+            }
+        }
+        viewModelScope.launch {
+            WidgetSyncBus.events.collect { ev ->
+                when (ev) {
+                    WidgetSyncCommand.WHISPER_TOGGLED -> {
+                        val presetId = prefs.getString(KEY_ACTIVE_PRESET_ID, "british_butler").orEmpty()
+                        val preset = VoiceStyleDeliveryEngine.findPreset(presetId) ?: VoiceStyleDeliveryEngine.defaultPreset()
+                        _uiState.update {
+                            it.copy(
+                                isWhisperModeActive = preset.muteHudChimes,
+                                settings = it.settings.copy(activePresetId = preset.id),
+                            )
+                        }
+                    }
+                    WidgetSyncCommand.AUTO_REPLY_TOGGLED -> {
+                        val loaded = AutoReplyEngine.loadConfig(prefs)
+                        _uiState.update { it.copy(settings = it.settings.copy(autoReply = loaded)) }
+                    }
+                    WidgetSyncCommand.TORCH_TOGGLED -> refreshSecuritySnapshot()
+                }
+            }
+        }
+        viewModelScope.launch {
+            ReplyHistoryStore.entries.collect { history ->
+                _uiState.update { it.copy(replyHistory = history) }
+            }
+        }
+        viewModelScope.launch {
+            audioOutputMonitor.headsetState.collect { headset ->
+                _uiState.update { it.copy(headsetState = headset) }
+            }
+        }
+        viewModelScope.launch {
+            IncomingMessageBus.events.collect { incoming ->
+                handleIncomingEarbudMessage(incoming)
+            }
+        }
         viewModelScope.launch {
             ttsEngine.ttsAvailable.collect { available ->
                 _uiState.update { it.copy(ttsSupported = available) }
@@ -361,7 +736,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         viewModelScope.launch {
             NotificationFeedStore.items.collect { list ->
-                _uiState.update { it.copy(notifications = list) }
+                _uiState.update {
+                    it.copy(
+                        notifications = list,
+                        unreadDigestCount = NotificationDigestEngine.snapshotUnread().size,
+                    )
+                }
             }
         }
         viewModelScope.launch {
@@ -415,13 +795,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             startProactiveContextScheduler()
         }
         syncMotionDriver()
-        if (initialSettings.wakeWordEnabled && hasRecordAudioPermission()) {
-            try {
-                WakeWordService.startOrRefresh(application)
-            } catch (_: Exception) {
-                // Will start once foregrounded or permission granted.
-            }
-        }
         val savedLastSync = prefs.getLong(KEY_CLOUD_LAST_SYNC, 0L)
         if (savedLastSync > 0L) {
             _uiState.update { it.copy(cloudLastSyncedMillis = savedLastSync) }
@@ -751,7 +1124,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun lockDeviceManually(): Boolean {
-        JarvisSoundFx.play(JarvisSoundCue.LOCK, _uiState.value.settings.soundFxEnabled)
+        playHudSound(HudSoundCue.LOCKDOWN_ALERT)
         val locked = adminManager.lockDeviceNow()
         refreshSecuritySnapshot()
         return locked
@@ -764,7 +1137,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun previewSoundCue(cue: JarvisSoundCue) {
-        JarvisSoundFx.play(cue, enabled = true)
+        val mapped = when (cue) {
+            JarvisSoundCue.WAKE -> HudSoundCue.WAKE_CHIME
+            JarvisSoundCue.CONFIRM -> HudSoundCue.CONFIRM_TONE
+            JarvisSoundCue.LOCK -> HudSoundCue.LOCKDOWN_ALERT
+            JarvisSoundCue.ALERT -> HudSoundCue.LOCKDOWN_ALERT
+        }
+        playHudSound(mapped)
     }
 
     fun readClipboardText(): String {
@@ -884,6 +1263,30 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun speakTestVoice(voiceName: String, testLine: String = "Z.I.O online. Voice module calibrated.") {
+        neuralTts.setVoiceName(voiceName)
+        val muted = ttsEngine.isMediaVolumeMuted()
+        if (muted) {
+            setLiveNotice(getApplication<Application>().getString(R.string.voice_volume_muted_notice))
+        }
+        speakLocalReply(
+            replyText = testLine,
+            resumeListeningAfter = false,
+            skipLiveAppend = !_uiState.value.liveState.active,
+            forceSpeak = true,
+        )
+    }
+
+    fun stopVoicePreview() {
+        ttsEngine.stop()
+        neuralTts.stop()
+    }
+
+    fun refreshOfflineVoices() {
+        val list = ttsEngine.getAvailableOfflineVoices()
+        _uiState.update { it.copy(availableOfflineVoices = list) }
+    }
+
     fun setAutoListenAfterReply(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_LISTEN, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(autoListenAfterReply = enabled)) }
@@ -905,6 +1308,405 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         neuralTts.setVoiceStyle(preset)
         _uiState.update { it.copy(settings = it.settings.copy(voiceStyle = preset)) }
         scheduleCloudProfileSync()
+    }
+
+    fun setActiveVoiceName(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        prefs.edit().putString(KEY_ACTIVE_VOICE_NAME, clean).apply()
+        neuralTts.setVoiceName(clean)
+        _uiState.update { it.copy(settings = it.settings.copy(activeVoiceName = clean)) }
+        playHudSound(HudSoundCue.CONFIRM_TONE)
+        scheduleCloudProfileSync()
+    }
+
+    fun toggleFavoriteVoice(name: String) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        val currentFavs = _uiState.value.settings.favoriteVoices.toMutableSet()
+        if (currentFavs.contains(clean)) {
+            currentFavs.remove(clean)
+        } else {
+            currentFavs.add(clean)
+        }
+        prefs.edit().putStringSet(KEY_FAVORITE_VOICES, currentFavs).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(favoriteVoices = currentFavs)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setSelectedOfflineVoiceId(voiceId: String) {
+        prefs.edit().putString(KEY_OFFLINE_VOICE_ID, voiceId).apply()
+        val s = _uiState.value.settings
+        ttsEngine.setOfflineVoiceParams(
+            voiceId = voiceId,
+            pitch = s.offlinePitch,
+            speed = s.offlineSpeed,
+        )
+        _uiState.update { it.copy(settings = it.settings.copy(selectedOfflineVoiceId = voiceId)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setOfflinePitch(pitch: Float) {
+        val clamped = pitch.coerceIn(0.5f, 1.5f)
+        prefs.edit().putFloat(KEY_OFFLINE_PITCH, clamped).apply()
+        val s = _uiState.value.settings
+        ttsEngine.setOfflineVoiceParams(
+            voiceId = s.selectedOfflineVoiceId,
+            pitch = clamped,
+            speed = s.offlineSpeed,
+        )
+        _uiState.update { it.copy(settings = it.settings.copy(offlinePitch = clamped)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setOfflineSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        prefs.edit().putFloat(KEY_OFFLINE_SPEED, clamped).apply()
+        val s = _uiState.value.settings
+        ttsEngine.setOfflineVoiceParams(
+            voiceId = s.selectedOfflineVoiceId,
+            pitch = s.offlinePitch,
+            speed = clamped,
+        )
+        _uiState.update { it.copy(settings = it.settings.copy(offlineSpeed = clamped)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun syncExtendedGeminiVoices() {
+        val apiKey = apiKeyStore.loadKey()
+        _uiState.update {
+            it.copy(
+                extendedVoicesLoading = true,
+                extendedVoicesSyncStatus = "Querying Gemini voices catalog…",
+            )
+        }
+        viewModelScope.launch {
+            val voices = if (!apiKey.isNullOrBlank()) {
+                GeminiDirectRestClient.fetchExtendedVoices(apiKey)
+            } else {
+                emptyList()
+            }
+            if (voices.isNotEmpty()) {
+                prefs.edit().putString(KEY_EXTENDED_GEMINI_VOICES_JSON, encodeExtendedVoices(voices)).apply()
+            }
+            val effectiveVoices = if (voices.isNotEmpty()) voices else _uiState.value.extendedGeminiVoices
+            _uiState.update {
+                it.copy(
+                    extendedVoicesLoading = false,
+                    extendedGeminiVoices = effectiveVoices,
+                    extendedVoicesSyncStatus = if (voices.isNotEmpty()) {
+                        "Discovered ${voices.size} extended Gemini voices (cached locally)."
+                    } else if (apiKey.isNullOrBlank()) {
+                        "Configure a Gemini API key to sync extra live voices."
+                    } else {
+                        "All standard prebuilt voices are active and synchronized."
+                    },
+                )
+            }
+        }
+    }
+
+    fun previewVoice(voiceName: String, testLine: String = "Z.I.O online. Voice module calibrated.") {
+        speakTestVoice(voiceName, testLine)
+    }
+
+    fun previewPreset(preset: com.example.voice.VoiceStylePreset) {
+        val sample = when (preset.id) {
+            "british_butler" -> "Good day. All systems calibrated, sir."
+            "whisper_mode" -> "Systems silent. Standing by in stealth mode."
+            "excited_hype" -> "Systems primed! Ready to launch at maximum power!"
+            "calm_focus" -> "Deep focus initiated. Ready for instructions."
+            "indian_english" -> "Namaste. Voice calibrated and ready to help."
+            "sarcastic_scifi" -> "Oh wonderful. Another routine diagnostic passed."
+            else -> "Z.I.O online. Voice module calibrated."
+        }
+        neuralTts.setVoiceName(preset.recommendedGeminiVoice)
+        ttsEngine.setOfflineVoiceParams(
+            voiceId = _uiState.value.settings.selectedOfflineVoiceId,
+            pitch = preset.offlinePitch,
+            speed = preset.offlineSpeed,
+            volume = preset.volumeScale,
+        )
+        speakLocalReply(
+            replyText = sample,
+            resumeListeningAfter = false,
+            skipLiveAppend = !_uiState.value.liveState.active,
+            forceSpeak = true,
+        )
+    }
+
+    fun setActiveStylePreset(presetId: String) {
+        val clean = presetId.trim()
+        val preset = VoiceStyleDeliveryEngine.findPreset(clean) ?: VoiceStyleDeliveryEngine.defaultPreset()
+        prefs.edit()
+            .putString(KEY_ACTIVE_PRESET_ID, preset.id)
+            .putString(KEY_PRE_WHISPER_PRESET, "")
+            .apply()
+        val isWhisper = preset.muteHudChimes
+        neuralTts.setVoiceName(preset.recommendedGeminiVoice)
+        ttsEngine.setOfflineVoiceParams(
+            voiceId = _uiState.value.settings.selectedOfflineVoiceId,
+            pitch = preset.offlinePitch,
+            speed = preset.offlineSpeed,
+            volume = preset.volumeScale,
+        )
+        _uiState.update {
+            it.copy(
+                isWhisperModeActive = isWhisper,
+                settings = it.settings.copy(
+                    activePresetId = preset.id,
+                    activeVoiceName = preset.recommendedGeminiVoice,
+                    preWhisperPresetId = "",
+                ),
+            )
+        }
+        ZioControlDeckWidgetProvider.refreshAllWidgets(getApplication())
+        playHudSound(HudSoundCue.CONFIRM_TONE)
+        scheduleCloudProfileSync()
+    }
+
+    fun setCustomStyle(accent: String, emotion: String, intensity: String, freeform: String) {
+        prefs.edit()
+            .putString(KEY_CUSTOM_ACCENT, accent)
+            .putString(KEY_CUSTOM_EMOTION, emotion)
+            .putString(KEY_CUSTOM_INTENSITY, intensity)
+            .putString(KEY_CUSTOM_FREEFORM, freeform)
+            .apply()
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(
+                    customAccent = accent,
+                    customEmotion = emotion,
+                    customIntensity = intensity,
+                    customFreeformPrompt = freeform,
+                ),
+            )
+        }
+        scheduleCloudProfileSync()
+    }
+
+    fun setAutoWhisperAtNight(enabled: Boolean, startHour: Int = 22, endHour: Int = 7) {
+        prefs.edit()
+            .putBoolean(KEY_AUTO_WHISPER, enabled)
+            .putInt(KEY_AUTO_WHISPER_START, startHour)
+            .putInt(KEY_AUTO_WHISPER_END, endHour)
+            .apply()
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(
+                    autoWhisperAtNight = enabled,
+                    autoWhisperStartHour = startHour,
+                    autoWhisperEndHour = endHour,
+                ),
+            )
+        }
+        checkNightAutoWhisperWindow()
+        scheduleCloudProfileSync()
+    }
+
+    fun checkNightAutoWhisperWindow() {
+        val s = _uiState.value.settings
+        if (!s.autoWhisperAtNight) {
+            if (_uiState.value.isWhisperModeActive && s.activePresetId != "whisper_mode") {
+                _uiState.update { it.copy(isWhisperModeActive = false) }
+            }
+            return
+        }
+        val cal = java.util.Calendar.getInstance()
+        val h = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val m = cal.get(java.util.Calendar.MINUTE)
+        val inNight = VoiceStyleDeliveryEngine.isWithinNightWindow(
+            currentHour = h,
+            currentMinute = m,
+            startHour = s.autoWhisperStartHour,
+            endHour = s.autoWhisperEndHour,
+        )
+        if (inNight) {
+            if (s.activePresetId != "whisper_mode") {
+                prefs.edit().putString(KEY_PRE_WHISPER_PRESET, s.activePresetId).apply()
+                _uiState.update {
+                    it.copy(
+                        isWhisperModeActive = true,
+                        settings = it.settings.copy(preWhisperPresetId = s.activePresetId),
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(isWhisperModeActive = true) }
+            }
+        } else {
+            if (s.preWhisperPresetId.isNotBlank() && s.preWhisperPresetId != "whisper_mode" && _uiState.value.isWhisperModeActive) {
+                val restoreId = s.preWhisperPresetId
+                prefs.edit().putString(KEY_PRE_WHISPER_PRESET, "").apply()
+                _uiState.update {
+                    it.copy(
+                        isWhisperModeActive = false,
+                        settings = it.settings.copy(preWhisperPresetId = ""),
+                    )
+                }
+                setActiveStylePreset(restoreId)
+            } else {
+                val preset = VoiceStyleDeliveryEngine.findPreset(s.activePresetId)
+                _uiState.update { it.copy(isWhisperModeActive = preset?.muteHudChimes == true) }
+            }
+        }
+    }
+
+    fun resetVoiceStyleToDefault() {
+        setActiveStylePreset("british_butler")
+    }
+
+    fun setSoundPack(pack: SoundPack) {
+        prefs.edit().putString(KEY_SOUND_PACK, pack.name).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(soundPack = pack)) }
+        playHudSound(HudSoundCue.CONFIRM_TONE)
+        scheduleCloudProfileSync()
+    }
+
+    fun setSfxVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        prefs.edit().putFloat(KEY_SFX_VOLUME, clamped).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(sfxVolume = clamped)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setSyncOrbVisualPulses(sync: Boolean) {
+        prefs.edit().putBoolean(KEY_SYNC_PULSES, sync).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(syncOrbVisualPulses = sync)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setHapticFeedbackEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HAPTIC_FEEDBACK, enabled).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(hapticFeedbackEnabled = enabled)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setWhisperSfxBehavior(behavior: WhisperSfxBehavior) {
+        prefs.edit().putString(KEY_WHISPER_SFX_BEHAVIOR, behavior.name).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(whisperSfxBehavior = behavior)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setRespectPhoneSilentMode(respect: Boolean) {
+        prefs.edit().putBoolean(KEY_RESPECT_SILENT_MODE, respect).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(respectPhoneSilentMode = respect)) }
+        scheduleCloudProfileSync()
+    }
+
+    private fun currentLiveOverlaySettings(): LiveOverlaySettings {
+        val s = _uiState.value.settings
+        return LiveOverlaySettings(
+            showLowerScreenOrbInBackground = s.showLowerScreenOrbInBackground,
+            keepLiveRunningWhenScreenOff = s.keepLiveRunningWhenScreenOff,
+            showLiveSubtitlePill = s.showLiveSubtitlePill,
+            floatingOrbSize = s.floatingOrbSize,
+            floatingOrbBottomMarginDp = s.floatingOrbBottomMarginDp,
+        )
+    }
+
+    fun setShowLowerScreenOrbInBackground(enabled: Boolean) {
+        val next = currentLiveOverlaySettings().copy(showLowerScreenOrbInBackground = enabled)
+        LiveSessionController.saveOverlaySettings(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(showLowerScreenOrbInBackground = enabled)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setKeepLiveRunningWhenScreenOff(enabled: Boolean) {
+        val next = currentLiveOverlaySettings().copy(keepLiveRunningWhenScreenOff = enabled)
+        LiveSessionController.saveOverlaySettings(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(keepLiveRunningWhenScreenOff = enabled)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setShowLiveSubtitlePill(enabled: Boolean) {
+        val next = currentLiveOverlaySettings().copy(showLiveSubtitlePill = enabled)
+        LiveSessionController.saveOverlaySettings(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(showLiveSubtitlePill = enabled)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setFloatingOrbSize(size: FloatingOrbSize) {
+        val next = currentLiveOverlaySettings().copy(floatingOrbSize = size)
+        LiveSessionController.saveOverlaySettings(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(floatingOrbSize = size)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setFloatingOrbBottomMarginDp(marginDp: Int) {
+        val clamped = marginDp.coerceIn(0, 120)
+        val next = currentLiveOverlaySettings().copy(floatingOrbBottomMarginDp = clamped)
+        LiveSessionController.saveOverlaySettings(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(floatingOrbBottomMarginDp = clamped)) }
+        scheduleCloudProfileSync()
+    }
+
+    private fun pauseLiveHardwareOnly() {
+        restartJob?.cancel()
+        stopSpeechRecognizer()
+        stopAudioRecordCapture()
+        if (speakingNow) {
+            stopAllVoiceOutput()
+            speakingNow = false
+        }
+        targetLevel = 0f
+        _liveAudioLevel.value = 0f
+    }
+
+    private fun resumeLiveHardwareIfEligible() {
+        val st = _uiState.value
+        if (st.liveState.active && !st.liveState.micMuted && !st.liveState.paused &&
+            !speakingNow && !thinkingNow && hasRecordAudioPermission()
+        ) {
+            startListeningWithPermissionGranted()
+        }
+    }
+
+    fun setIndividualCueToggle(cue: HudSoundCue, enabled: Boolean) {
+        val updated = _uiState.value.settings.cueToggles.toMutableMap()
+        updated[cue] = enabled
+        prefs.edit().putString(KEY_CUE_TOGGLES_JSON, encodeCueToggles(updated)).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(cueToggles = updated)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun playHudSound(cue: HudSoundCue) {
+        val s = _uiState.value.settings
+        val preset = VoiceStyleDeliveryEngine.findPreset(s.activePresetId) ?: VoiceStyleDeliveryEngine.defaultPreset()
+        val isWhisper = preset.muteHudChimes || _uiState.value.isWhisperModeActive
+        val cueToggle = s.cueToggles[cue] ?: true
+
+        HudSoundEngine.play(
+            context = getApplication(),
+            cue = cue,
+            pack = s.soundPack,
+            masterVolume = s.sfxVolume,
+            globalFxEnabled = s.soundFxEnabled,
+            cueToggleEnabled = cueToggle,
+            isWhisperMode = isWhisper,
+            whisperBehavior = s.whisperSfxBehavior,
+            respectSilentMode = s.respectPhoneSilentMode,
+            hapticsEnabled = s.hapticFeedbackEnabled,
+            isInCallOrCapturing = _uiState.value.isListening,
+            onVisualPulse = { pulse ->
+                if (s.syncOrbVisualPulses) {
+                    triggerVisualPulse(pulse)
+                }
+            },
+        )
+    }
+
+    fun previewSoundCue(cue: HudSoundCue) {
+        playHudSound(cue)
+    }
+
+    fun triggerVisualPulse(pulse: HudVisualPulse) {
+        _uiState.update { it.copy(activeVisualPulse = pulse) }
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(650L)
+            if (_uiState.value.activeVisualPulse == pulse) {
+                _uiState.update { it.copy(activeVisualPulse = HudVisualPulse.NONE) }
+            }
+        }
     }
 
     fun setLowLatencyLiveMode(enabled: Boolean) {
@@ -985,7 +1787,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 aiError = err,
                 lastFailedPrompt = promptForRetry,
-                status = if (_uiState.value.settings.wakeWordEnabled) VoiceEngineStatus.WAKE_STANDBY else VoiceEngineStatus.IDLE,
+                status = VoiceEngineStatus.IDLE,
             )
         }
         speakLocalReply(err, resumeListeningAfter = false)
@@ -1171,6 +1973,267 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         scheduleCloudProfileSync()
     }
 
+    // --- Respect & Etiquette ---
+
+    fun setEtiquetteHonorific(rawHonorific: String) {
+        val clean = RespectEtiquetteEngine.sanitizeHonorific(rawHonorific)
+        val next = _uiState.value.settings.etiquette.copy(honorific = clean)
+        RespectEtiquetteEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(etiquette = next)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setEtiquetteRespectLevel(level: RespectLevel) {
+        val next = _uiState.value.settings.etiquette.copy(respectLevel = level)
+        RespectEtiquetteEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(etiquette = next)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setEtiquetteTimeAwareGreetings(enabled: Boolean) {
+        val next = _uiState.value.settings.etiquette.copy(timeAwareGreetings = enabled)
+        RespectEtiquetteEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(etiquette = next)) }
+    }
+
+    fun setEtiquetteNeverRudeOrSlang(enabled: Boolean) {
+        val next = _uiState.value.settings.etiquette.copy(neverRudeOrSlang = enabled)
+        RespectEtiquetteEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(etiquette = next)) }
+    }
+
+    fun setEtiquetteRespectfulSignOffs(enabled: Boolean) {
+        val next = _uiState.value.settings.etiquette.copy(respectfulSignOffs = enabled)
+        RespectEtiquetteEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(etiquette = next)) }
+    }
+
+    // --- Smart Silent Auto-Reply ---
+
+    fun setAutoReplyMode(mode: AutoReplyMode) {
+        val next = _uiState.value.settings.autoReply.copy(mode = mode)
+        AutoReplyEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(autoReply = next)) }
+        ZioControlDeckWidgetProvider.refreshAllWidgets(getApplication())
+    }
+
+    fun setAutoReplyTemplate(template: String) {
+        val clean = template.trim().ifBlank { AutoReplyConfig.DEFAULT_TEMPLATE }.take(280)
+        val next = _uiState.value.settings.autoReply.copy(customTemplate = clean)
+        AutoReplyEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(autoReply = next)) }
+    }
+
+    fun setAutoReplyCooldownMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(1, 240)
+        val next = _uiState.value.settings.autoReply.copy(cooldownMinutes = clamped)
+        AutoReplyEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(autoReply = next)) }
+    }
+
+    fun setAutoReplyIgnoreGroupChats(ignore: Boolean) {
+        val next = _uiState.value.settings.autoReply.copy(ignoreGroupChats = ignore)
+        AutoReplyEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(autoReply = next)) }
+    }
+
+    fun setAutoReplyOnlyWhenBusyMode(onlyBusy: Boolean) {
+        val next = _uiState.value.settings.autoReply.copy(onlyWhenBusyMode = onlyBusy)
+        AutoReplyEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(autoReply = next)) }
+    }
+
+    fun toggleAutoReplyApp(app: AutoReplyApp) {
+        val current = _uiState.value.settings.autoReply.allowedApps
+        val nextSet = if (app in current) current - app else current + app
+        val next = _uiState.value.settings.autoReply.copy(allowedApps = nextSet)
+        AutoReplyEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(autoReply = next)) }
+    }
+
+    fun addExcludedAutoReplyContact(rawName: String): Boolean {
+        val clean = rawName.trim().take(60)
+        if (clean.isEmpty()) return false
+        val current = _uiState.value.settings.autoReply.excludedContacts
+        if (current.any { it.equals(clean, ignoreCase = true) }) return false
+        val next = _uiState.value.settings.autoReply.copy(excludedContacts = current + clean)
+        AutoReplyEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(autoReply = next)) }
+        return true
+    }
+
+    fun removeExcludedAutoReplyContact(name: String) {
+        val nextSet = _uiState.value.settings.autoReply.excludedContacts.filterNot { it.equals(name, ignoreCase = true) }.toSet()
+        val next = _uiState.value.settings.autoReply.copy(excludedContacts = nextSet)
+        AutoReplyEngine.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(autoReply = next)) }
+    }
+
+    fun clearReplyHistory() {
+        ReplyHistoryStore.clear(prefs)
+    }
+
+    // --- Earbud Hands-Free Message Readout ---
+
+    fun setEarbudReadoutEnabled(enabled: Boolean) {
+        val next = _uiState.value.settings.earbudReadout.copy(enabled = enabled)
+        EarbudReadoutCoordinator.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(earbudReadout = next)) }
+    }
+
+    fun setEarbudReadoutMode(mode: EarbudReadoutMode) {
+        val next = _uiState.value.settings.earbudReadout.copy(mode = mode)
+        EarbudReadoutCoordinator.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(earbudReadout = next)) }
+    }
+
+    fun setEarbudConfirmBeforeSend(enabled: Boolean) {
+        val next = _uiState.value.settings.earbudReadout.copy(confirmBeforeSend = enabled)
+        EarbudReadoutCoordinator.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(earbudReadout = next)) }
+    }
+
+    fun setEarbudAllowInWhisperMode(enabled: Boolean) {
+        val next = _uiState.value.settings.earbudReadout.copy(allowInWhisperMode = enabled)
+        EarbudReadoutCoordinator.saveConfig(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(earbudReadout = next)) }
+    }
+
+    private fun handleIncomingEarbudMessage(incoming: IncomingReplyableMessage) {
+        val st = _uiState.value
+        val earbudCfg = st.settings.earbudReadout
+        if (!earbudCfg.enabled || earbudCfg.mode == EarbudReadoutMode.SILENT_AUTO_REPLY_ONLY) return
+        if (st.isWhisperModeActive && !earbudCfg.allowInWhisperMode) return
+        if (active || speakingNow || thinkingNow) return
+
+        val askToReply = earbudCfg.mode == EarbudReadoutMode.ASK_TO_REPLY
+        val announcement = EarbudReadoutCoordinator.buildAnnouncement(
+            etiquette = st.settings.etiquette,
+            appLabel = incoming.appLabel,
+            sender = incoming.sender,
+            messageText = incoming.text,
+            askToReply = askToReply,
+        )
+
+        earbudReadoutJob?.cancel()
+        earbudReadoutJob = viewModelScope.launch {
+            val app = getApplication<Application>()
+            val focusReq = EarbudReadoutCoordinator.requestDuckFocus(app)
+            try {
+                speakLocalReply(announcement, resumeListeningAfter = false, skipLiveAppend = true, forceSpeak = true)
+                if (!askToReply || !hasRecordAudioPermission() || !SpeechRecognizer.isRecognitionAvailable(app)) {
+                    delay(2600L)
+                    return@launch
+                }
+                delay(2400L)
+                val spoken = listenBrieflyForEarbudReply(EarbudReadoutCoordinator.REPLY_LISTEN_TIMEOUT_MS)
+                when (val intent = EarbudReadoutCoordinator.parseSpokenReplyResponse(spoken)) {
+                    is EarbudVoiceReplyIntent.SendReply -> {
+                        val sent = RemoteInputDispatcher.sendReply(app, incoming.key, intent.text)
+                        if (sent) {
+                            ReplyHistoryStore.record(
+                                prefs = prefs,
+                                entry = ReplyHistoryEntry(
+                                    sender = incoming.sender,
+                                    appLabel = incoming.appLabel,
+                                    incomingPreview = incoming.text.take(90),
+                                    replyText = intent.text,
+                                    source = ReplySource.EARBUD_VOICE_REPLY,
+                                ),
+                                cooldownKey = AutoReplyEngine.senderCooldownKey(incoming.packageName, incoming.sender),
+                            )
+                            speakLocalReply(
+                                EarbudReadoutCoordinator.buildReplySentConfirmation(st.settings.etiquette),
+                                resumeListeningAfter = false,
+                                skipLiveAppend = true,
+                                forceSpeak = true,
+                            )
+                        }
+                    }
+                    EarbudVoiceReplyIntent.SendAutoReply -> {
+                        val tier = AutoReplyEngine.classifyRelationship(incoming.sender, st.settings.relationships)
+                        val replyText = AutoReplyEngine.buildSmartTemplateReply(
+                            userName = st.settings.userName,
+                            busyContext = st.settings.busyContext,
+                            config = st.settings.autoReply,
+                            tier = tier,
+                            etiquette = st.settings.etiquette,
+                        )
+                        val sent = RemoteInputDispatcher.sendReply(app, incoming.key, replyText)
+                        if (sent) {
+                            ReplyHistoryStore.record(
+                                prefs = prefs,
+                                entry = ReplyHistoryEntry(
+                                    sender = incoming.sender,
+                                    appLabel = incoming.appLabel,
+                                    incomingPreview = incoming.text.take(90),
+                                    replyText = replyText,
+                                    source = ReplySource.SILENT_AUTO_REPLY,
+                                ),
+                                cooldownKey = AutoReplyEngine.senderCooldownKey(incoming.packageName, incoming.sender),
+                            )
+                            speakLocalReply(
+                                EarbudReadoutCoordinator.buildReplySentConfirmation(st.settings.etiquette),
+                                resumeListeningAfter = false,
+                                skipLiveAppend = true,
+                                forceSpeak = true,
+                            )
+                        }
+                    }
+                    EarbudVoiceReplyIntent.Dismiss -> Unit
+                }
+            } finally {
+                EarbudReadoutCoordinator.abandonFocus(app, focusReq)
+            }
+        }
+    }
+
+    private suspend fun listenBrieflyForEarbudReply(timeoutMs: Long): String {
+        val app = getApplication<Application>()
+        return kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            kotlinx.coroutines.suspendCancellableCoroutine<String> { cont ->
+                val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                handler.post {
+                    val rec = try {
+                        SpeechRecognizer.createSpeechRecognizer(app)
+                    } catch (_: Exception) {
+                        if (cont.isActive) cont.resumeWith(Result.success(""))
+                        return@post
+                    }
+                    rec.setRecognitionListener(object : RecognitionListener {
+                        override fun onReadyForSpeech(params: Bundle?) = Unit
+                        override fun onBeginningOfSpeech() = Unit
+                        override fun onRmsChanged(rmsdB: Float) = Unit
+                        override fun onBufferReceived(buffer: ByteArray?) = Unit
+                        override fun onEndOfSpeech() = Unit
+                        override fun onError(error: Int) {
+                            try { rec.destroy() } catch (_: Exception) {}
+                            if (cont.isActive) cont.resumeWith(Result.success(""))
+                        }
+                        override fun onResults(results: Bundle?) {
+                            val heard = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                            try { rec.destroy() } catch (_: Exception) {}
+                            if (cont.isActive) cont.resumeWith(Result.success(heard))
+                        }
+                        override fun onPartialResults(partialResults: Bundle?) = Unit
+                        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                    })
+                    cont.invokeOnCancellation {
+                        handler.post {
+                            try { rec.cancel(); rec.destroy() } catch (_: Exception) {}
+                        }
+                    }
+                    try {
+                        rec.startListening(createRecognizerIntent())
+                    } catch (_: Exception) {
+                        try { rec.destroy() } catch (_: Exception) {}
+                        if (cont.isActive) cont.resumeWith(Result.success(""))
+                    }
+                }
+            }
+        }.orEmpty()
+    }
+
     fun setManualOfflineMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_MANUAL_OFFLINE, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(manualOfflineMode = enabled)) }
@@ -1228,13 +2291,169 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setEpisodicMemoryEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_EPISODIC_MEMORY_ENABLED, enabled).apply()
-        _uiState.update { it.copy(settings = it.settings.copy(episodicMemoryEnabled = enabled)) }
+        prefs.edit()
+            .putBoolean(KEY_EPISODIC_MEMORY_ENABLED, enabled)
+            .putBoolean(KEY_USE_PREV_CHATS_MEMORY, enabled)
+            .apply()
+        _uiState.update {
+            it.copy(
+                memoryRecalledBadge = if (enabled) it.memoryRecalledBadge else "",
+                settings = it.settings.copy(
+                    episodicMemoryEnabled = enabled,
+                    usePreviousChatsAndMemory = enabled,
+                ),
+            )
+        }
     }
 
-    fun addManualEpisodicMemory(rawFact: String, category: EpisodicCategory = EpisodicCategory.FACT): Boolean {
+    fun setUsePreviousChatsAndMemory(enabled: Boolean) {
+        setEpisodicMemoryEnabled(enabled)
+    }
+
+    fun setAutoLearnFactsFromChats(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_LEARN_FACTS, enabled).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(autoLearnFactsFromChats = enabled)) }
+    }
+
+    fun setContinueLastChatOnOpen(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CONTINUE_LAST_CHAT, enabled).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(continueLastChatOnOpen = enabled)) }
+    }
+
+    fun setCrossChatMemoryEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CROSS_CHAT_MEMORY, enabled).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(crossChatMemoryEnabled = enabled)) }
+    }
+
+    fun setCustomMasterPrompt(rawPrompt: String) {
+        val clean = CustomMasterPromptHelper.sanitize(rawPrompt)
+        prefs.edit().putString(KEY_CUSTOM_MASTER_PROMPT, clean).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(customMasterPrompt = clean)) }
+    }
+
+    fun resetCustomMasterPrompt() {
+        prefs.edit().remove(KEY_CUSTOM_MASTER_PROMPT).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(customMasterPrompt = "")) }
+    }
+
+    fun setApplyCustomPromptEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_APPLY_CUSTOM_PROMPT, enabled).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(applyCustomPromptEnabled = enabled)) }
+    }
+
+    fun setShowPipelineTrace(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_PIPELINE_TRACE, enabled).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(showPipelineTrace = enabled)) }
+    }
+
+    fun addStandingRule(
+        trigger: String,
+        actionOrReply: String,
+        webhookConfig: WebhookConfig? = null,
+    ): StandingRule? {
+        val cleanTrigger = trigger.trim().trim('"', '\'')
+        val cleanAction = actionOrReply.trim().trim('"', '\'')
+        if (cleanTrigger.length < 2 || (cleanAction.length < 2 && webhookConfig == null)) return null
+        if (SensitiveDataFilter.containsSensitiveSecret(cleanAction)) return null
+        val newRule = ZioRequestPipeline.buildStandingRule(
+            cleanTrigger,
+            cleanAction.ifBlank { "Trigger webhook ${webhookConfig?.url.orEmpty()}" },
+        ).copy(
+            isDeviceAction = VoiceDeviceCommandHandler.parse(cleanAction) != null || webhookConfig != null,
+            webhookConfig = webhookConfig,
+        )
+        val normNew = ZioRequestPipeline.normalizeTrigger(newRule.trigger)
+        val current = _uiState.value.standingRules
+        val updated = buildList {
+            add(newRule)
+            current.forEach { existing ->
+                if (ZioRequestPipeline.normalizeTrigger(existing.trigger) != normNew) {
+                    add(existing)
+                }
+            }
+        }
+        standingRuleStore.save(updated)
+        _uiState.update { it.copy(standingRules = updated) }
+        return newRule
+    }
+
+    fun toggleStandingRule(ruleId: String) {
+        val updated = _uiState.value.standingRules.map { r ->
+            if (r.id == ruleId) r.copy(enabled = !r.enabled) else r
+        }
+        standingRuleStore.save(updated)
+        _uiState.update { it.copy(standingRules = updated) }
+    }
+
+    fun editStandingRule(
+        ruleId: String,
+        newTrigger: String,
+        newActionOrReply: String,
+        webhookConfig: WebhookConfig? = null,
+    ): Boolean {
+        val cleanTrigger = newTrigger.trim().trim('"', '\'')
+        val cleanAction = newActionOrReply.trim().trim('"', '\'')
+        if (cleanTrigger.length < 2 || (cleanAction.length < 2 && webhookConfig == null)) return false
+        if (SensitiveDataFilter.containsSensitiveSecret(cleanAction)) return false
+        val isDevice = VoiceDeviceCommandHandler.parse(cleanAction) != null || webhookConfig != null
+        var changed = false
+        val updated = _uiState.value.standingRules.map { r ->
+            if (r.id == ruleId) {
+                changed = true
+                r.copy(
+                    trigger = cleanTrigger,
+                    actionOrReply = cleanAction.ifBlank { r.actionOrReply },
+                    isDeviceAction = isDevice,
+                    webhookConfig = webhookConfig ?: r.webhookConfig,
+                )
+            } else {
+                r
+            }
+        }
+        if (changed) {
+            standingRuleStore.save(updated)
+            _uiState.update { it.copy(standingRules = updated) }
+        }
+        return changed
+    }
+
+    fun deleteStandingRule(ruleId: String) {
+        val updated = _uiState.value.standingRules.filterNot { it.id == ruleId }
+        standingRuleStore.save(updated)
+        _uiState.update { it.copy(standingRules = updated) }
+    }
+
+    fun deleteStandingRuleByTrigger(triggerQuery: String): Int {
+        val normQuery = ZioRequestPipeline.normalizeTrigger(triggerQuery)
+        if (normQuery.isEmpty()) return 0
+        val current = _uiState.value.standingRules
+        val remaining = current.filterNot { r ->
+            val normTrig = ZioRequestPipeline.normalizeTrigger(r.trigger)
+            normTrig == normQuery || normQuery in normTrig || normTrig in normQuery
+        }
+        val removed = current.size - remaining.size
+        if (removed > 0) {
+            standingRuleStore.save(remaining)
+            _uiState.update { it.copy(standingRules = remaining) }
+        }
+        return removed
+    }
+
+    /**
+     * Clears only chat history and rolling summary while keeping Custom Master Prompt,
+     * Saved Memories, and Standing Rules completely intact.
+     */
+    fun clearChatHistoryKeepMemory() {
+        startFreshChat()
+    }
+
+    fun addManualEpisodicMemory(
+        rawFact: String,
+        category: EpisodicCategory = EpisodicCategory.FACT,
+        vaultCategory: MemoryVaultCategory? = null,
+    ): Boolean {
         val clean = rawFact.trim().take(180)
-        if (clean.isEmpty()) return false
+        if (clean.isEmpty() || SensitiveDataFilter.containsSensitiveSecret(clean)) return false
         val tokens = EpisodicMemoryEngine.tokenize(clean)
         val created = EpisodicMemory(
             id = java.util.UUID.randomUUID().toString(),
@@ -1243,12 +2462,68 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             keywords = tokens.ifEmpty { listOf(clean.lowercase(Locale.US)) },
             createdAtMillis = System.currentTimeMillis(),
             importance = 3,
+            vaultCategory = vaultCategory?.name.orEmpty(),
         )
         val updated = EpisodicMemoryEngine.mergeNewMemories(_uiState.value.episodicMemories, listOf(created))
         episodicStore.save(updated)
         _uiState.update { it.copy(episodicMemories = updated) }
         syncCloudAsync { it.upsertEpisodicMemory(created) }
         return true
+    }
+
+    fun togglePinEpisodicMemory(memoryId: String) {
+        var changed: EpisodicMemory? = null
+        val updated = _uiState.value.episodicMemories.map { mem ->
+            if (mem.id == memoryId) {
+                mem.copy(pinned = !mem.pinned).also { changed = it }
+            } else {
+                mem
+            }
+        }
+        if (changed != null) {
+            episodicStore.save(updated)
+            _uiState.update { it.copy(episodicMemories = updated) }
+            syncCloudAsync { it.upsertEpisodicMemory(changed!!) }
+        }
+    }
+
+    fun editEpisodicMemory(
+        memoryId: String,
+        newFact: String,
+        vaultCategory: MemoryVaultCategory? = null,
+    ): Boolean {
+        val clean = newFact.trim().take(180)
+        if (clean.isEmpty() || SensitiveDataFilter.containsSensitiveSecret(clean)) return false
+        var changed: EpisodicMemory? = null
+        val updated = _uiState.value.episodicMemories.map { mem ->
+            if (mem.id == memoryId) {
+                mem.copy(
+                    fact = clean,
+                    keywords = EpisodicMemoryEngine.tokenize(clean).ifEmpty { listOf(clean.lowercase(Locale.US)) },
+                    vaultCategory = vaultCategory?.name ?: mem.vaultCategory,
+                    lastRecalledAtMillis = System.currentTimeMillis(),
+                ).also { changed = it }
+            } else {
+                mem
+            }
+        }
+        if (changed == null) return false
+        episodicStore.save(updated)
+        _uiState.update { it.copy(episodicMemories = updated) }
+        syncCloudAsync { it.upsertEpisodicMemory(changed!!) }
+        return true
+    }
+
+    fun forgetMemoriesMatching(topic: String): Int {
+        val current = _uiState.value.episodicMemories
+        val (remaining, removedCount) = MemoryContradictionEngine.forgetMatching(current, topic)
+        if (removedCount > 0) {
+            val removedIds = current.map { it.id }.toSet() - remaining.map { it.id }.toSet()
+            episodicStore.save(remaining)
+            _uiState.update { it.copy(episodicMemories = remaining) }
+            removedIds.forEach { id -> syncCloudAsync { it.deleteEpisodicMemory(id) } }
+        }
+        return removedCount
     }
 
     fun deleteEpisodicMemory(memoryId: String) {
@@ -1260,7 +2535,121 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearEpisodicMemories() {
         episodicStore.clear()
-        _uiState.update { it.copy(episodicMemories = emptyList()) }
+        _uiState.update { it.copy(episodicMemories = emptyList(), memoryRecalledBadge = "") }
+    }
+
+    private fun restorePersistedChatSession() {
+        val loaded = chatHistoryStore.load()
+        if (loaded.turns.isEmpty() && loaded.rollingSummary.isBlank()) return
+        activeChatSession = loaded
+        conversationHistory.clear()
+        conversationHistory.addAll(
+            ChatHistoryNormalizer.toContentList(
+                loaded.turns,
+                maxTurns = ChatHistoryNormalizer.DEFAULT_MAX_TURNS,
+            ),
+        )
+        rollingSummary.setLength(0)
+        rollingSummary.append(loaded.rollingSummary)
+        val restoredMessages = loaded.turns.takeLast(MAX_LIVE_MESSAGES_UI).map { turn ->
+            LiveChatMessage(
+                id = turn.id,
+                sender = if (turn.role == "user") LiveMessageSender.USER else LiveMessageSender.JARVIS,
+                text = turn.text,
+                timestampMillis = turn.timestampMillis,
+                isStreaming = false,
+            )
+        }
+        _uiState.update { st ->
+            st.copy(
+                liveMessages = if (st.liveMessages.isEmpty()) restoredMessages else st.liveMessages,
+                liveState = st.liveState.copy(
+                    rollingSummaryActive = loaded.rollingSummary.isNotBlank(),
+                    turnCount = loaded.turns.size / 2,
+                ),
+            )
+        }
+    }
+
+    fun startFreshChat() {
+        activeChatSession = ActiveChatSession()
+        conversationHistory.clear()
+        rollingSummary.setLength(0)
+        chatHistoryStore.clear()
+        prepareNewConsoleBranch()
+        _uiState.update {
+            it.copy(
+                transcript = "",
+                interim = "",
+                lastUserCommand = "",
+                assistantReply = "",
+                aiError = null,
+                liveMessages = emptyList(),
+                memoryRecalledBadge = "",
+                liveState = it.liveState.copy(rollingSummaryActive = false, turnCount = 0),
+            )
+        }
+    }
+
+    fun continueLastArchivedChat(): Boolean {
+        val current = _uiState.value
+        val candidate = current.consoleBranches
+            .filter { it.entries.any { e -> e.kind != ConsoleEntryKind.SYSTEM } }
+            .maxByOrNull { it.updatedAtMillis }
+            ?: return false
+        return loadConsoleBranchIntoActiveContext(candidate.id)
+    }
+
+    fun loadConsoleBranchIntoActiveContext(branchId: String): Boolean {
+        val branch = _uiState.value.consoleBranches.firstOrNull { it.id == branchId } ?: return false
+        val turns = ChatHistoryNormalizer.fromConsoleBranch(branch)
+        val trimmed = RollingSummaryEngine.trimIfNeeded(
+            turns = turns,
+            existingSummary = "",
+            maxRawTurns = RollingSummaryEngine.MAX_RAW_TURNS_BEFORE_SUMMARIZE,
+            maxSummaryChars = RollingSummaryEngine.MAX_ROLLING_SUMMARY_CHARS,
+        )
+        activeChatSession = ActiveChatSession(
+            sessionId = branch.id,
+            rollingSummary = trimmed.rollingSummary,
+            turns = trimmed.keptTurns,
+            updatedAtMillis = System.currentTimeMillis(),
+        )
+        chatHistoryStore.save(activeChatSession)
+        conversationHistory.clear()
+        conversationHistory.addAll(
+            ChatHistoryNormalizer.toContentList(
+                activeChatSession.turns,
+                maxTurns = ChatHistoryNormalizer.DEFAULT_MAX_TURNS,
+            ),
+        )
+        rollingSummary.setLength(0)
+        rollingSummary.append(activeChatSession.rollingSummary)
+        val loadedMessages = activeChatSession.turns.map { turn ->
+            LiveChatMessage(
+                id = turn.id,
+                sender = if (turn.role == "user") LiveMessageSender.USER else LiveMessageSender.JARVIS,
+                text = turn.text,
+                timestampMillis = turn.timestampMillis,
+                isStreaming = false,
+            )
+        }
+        val transcriptLines = activeChatSession.turns.takeLast(12).joinToString("\n") { t ->
+            if (t.role == "user") "You: ${t.text}" else "Z.I.O: ${t.text}"
+        }
+        _uiState.update { st ->
+            st.copy(
+                activeConsoleBranchId = branch.id,
+                liveMessages = loadedMessages,
+                transcript = capTranscript(transcriptLines),
+                memoryRecalledBadge = "MEMORY RECALLED",
+                liveState = st.liveState.copy(
+                    rollingSummaryActive = activeChatSession.rollingSummary.isNotBlank(),
+                    turnCount = activeChatSession.turns.size / 2,
+                ),
+            )
+        }
+        return true
     }
 
     fun setMotionFlipStandbyEnabled(enabled: Boolean) {
@@ -1316,22 +2705,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
     fun buildAccessibilitySettingsIntent(): Intent = screenExecutor.openAccessibilitySettingsIntent()
 
-    fun buildDefaultAssistantSettingsIntent(): Intent {
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val roleManager = getApplication<Application>().getSystemService(Context.ROLE_SERVICE) as? android.app.role.RoleManager
-                if (roleManager != null && roleManager.isRoleAvailable(android.app.role.RoleManager.ROLE_ASSISTANT)) {
-                    roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_ASSISTANT)
-                } else {
-                    Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-                }
-            } else {
-                Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-            }
-        } catch (_: Exception) {
-            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-        }
-    }
+    fun buildDefaultAssistantSettingsIntent(): Intent =
+        AssistSettingsHelper.buildDefaultAssistantSettingsIntent()
 
     fun setScreenControlEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SCREEN_CONTROL_ENABLED, enabled).apply()
@@ -1988,7 +3363,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         return WeatherNavigationClient.launchMapsNavigation(getApplication(), destination)
     }
 
-    fun addRoutine(title: String, triggerPhrase: String, actions: List<RoutineAction>): JarvisRoutine? {
+    fun addRoutine(
+        title: String,
+        triggerPhrase: String,
+        actions: List<RoutineAction>,
+        webhookConfig: WebhookConfig? = null,
+    ): JarvisRoutine? {
         val cleanTitle = title.trim().take(60)
         val cleanTrigger = triggerPhrase.trim().take(60)
         if (cleanTitle.isEmpty() || cleanTrigger.isEmpty() || actions.isEmpty()) return null
@@ -1998,6 +3378,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             triggerPhrase = cleanTrigger,
             actions = actions.take(8),
             enabled = true,
+            webhookConfig = webhookConfig,
         )
         val updated = (_uiState.value.routines + created).take(25)
         saveRoutines(updated)
@@ -2138,16 +3519,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val pausedList = mutableListOf<String>()
 
         if (!current.liveState.active) {
-            prepareNewConsoleBranch()
-            pausedWakeWordForLive = current.settings.wakeWordEnabled && hasRecordAudioPermission()
-            if (pausedWakeWordForLive) {
-                try {
-                    WakeWordService.pauseForActiveListening(app)
-                } catch (_: Exception) {
-                    // Service may not be active.
-                }
-                pausedList.add("Wake Word")
+            if (current.settings.continueLastChatOnOpen && conversationHistory.isEmpty()) {
+                restorePersistedChatSession()
             }
+            if (!current.settings.continueLastChatOnOpen || current.activeConsoleBranchId == null) {
+                prepareNewConsoleBranch()
+            }
+            pausedWakeWordForLive = false
 
             pausedHandoffForLive = current.handoffState.running
             if (pausedHandoffForLive) {
@@ -2173,10 +3551,23 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
         _navigateLiveEvents.tryEmit(Unit)
-        JarvisSoundFx.play(JarvisSoundCue.WAKE, _uiState.value.settings.soundFxEnabled)
+        playHudSound(HudSoundCue.WAKE_CHIME)
 
-        if (!_uiState.value.liveState.micMuted && hasRecordAudioPermission()) {
-            startListeningWithPermissionGranted()
+        val overlayGranted = try {
+            Settings.canDrawOverlays(app)
+        } catch (_: Exception) {
+            false
+        }
+        LiveSessionController.setOverlaySettings(currentLiveOverlaySettings())
+        LiveSessionController.startSession(
+            hasOverlayPermission = overlayGranted,
+            isWhisperMode = _uiState.value.isWhisperModeActive,
+        )
+        if (hasRecordAudioPermission()) {
+            LiveVoiceForegroundService.start(app, fromAssist = false)
+            if (!_uiState.value.liveState.micMuted) {
+                startListeningWithPermissionGranted()
+            }
         }
     }
 
@@ -2185,6 +3576,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         stop()
         latestCameraFrame = null
         ScreenShareForegroundService.stop(app)
+        LiveSessionController.endSession("Live session ended")
+        LiveVoiceForegroundService.stop(app)
 
         val shouldRestoreWake = pausedWakeWordForLive && _uiState.value.settings.wakeWordEnabled && hasRecordAudioPermission()
         val shouldRestoreHandoff = pausedHandoffForLive
@@ -2206,16 +3599,28 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
 
-        if (shouldRestoreWake) {
-            try {
-                WakeWordService.resumeStandby(app)
-            } catch (_: Exception) {
-                // Ignored.
-            }
-        }
         if (shouldRestoreHandoff) {
             startDesktopHandoff()
         }
+    }
+
+    /**
+     * One-tap unified switch from Live Voice Mode back to Home/Text Chat preserving the exact
+     * same activeChatSession.sessionId, activeConsoleBranchId, and liveMessages history.
+     */
+    fun switchFromLiveVoiceToText() {
+        if (_uiState.value.liveState.active) {
+            exitLiveMode()
+        }
+        _navigateHomeEvents.tryEmit(Unit)
+    }
+
+    /**
+     * One-tap unified switch from Home/Console Text Chat into Live Voice Mode preserving the exact
+     * activeChatSession.sessionId, activeConsoleBranchId, and message timeline.
+     */
+    fun switchFromTextToLiveVoice() {
+        enterLiveMode()
     }
 
     fun toggleLiveMicMute() {
@@ -2603,11 +4008,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         lastFailedPrompt = null,
                     )
                 }
-                conversationHistory.add(content("user") { text("[Analyzed an image] $prompt") })
-                conversationHistory.add(content("model") { text(reply) })
-                while (conversationHistory.size > MAX_HISTORY_MESSAGES) {
-                    conversationHistory.removeAt(0)
-                }
+                appendHistoryWithRetention("[Analyzed an image] $prompt", reply)
                 val cleanReply = SpeechTextChunker.cleanForSpeech(reply)
                 appendTranscriptLine("Z.I.O: $cleanReply")
                 recordConsoleEntry(
@@ -2641,33 +4042,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(WakeWordContract.KEY_WAKE_ENABLED, enabled).apply()
+        // Continuous background wake-word listening is disabled; standby never holds the mic open.
+        prefs.edit().putBoolean(WakeWordContract.KEY_WAKE_ENABLED, false).apply()
         _uiState.update { current ->
-            val nextStatus = if (!current.isSessionActive) {
-                if (enabled) VoiceEngineStatus.WAKE_STANDBY else VoiceEngineStatus.IDLE
-            } else {
-                current.status
-            }
             current.copy(
-                status = nextStatus,
-                settings = current.settings.copy(wakeWordEnabled = enabled),
+                status = if (!current.isSessionActive) VoiceEngineStatus.IDLE else current.status,
+                settings = current.settings.copy(wakeWordEnabled = false),
             )
-        }
-        val app = getApplication<Application>()
-        if (enabled) {
-            if (hasRecordAudioPermission()) {
-                try {
-                    WakeWordService.startOrRefresh(app)
-                } catch (_: Exception) {
-                    // Ignored when unable to start in restricted context.
-                }
-            }
-        } else {
-            try {
-                WakeWordService.stopService(app)
-            } catch (_: Exception) {
-                // Already stopped.
-            }
         }
     }
 
@@ -2678,13 +4059,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(settings = it.settings.copy(wakePhrase = sanitized)) }
         scheduleCloudProfileSync()
         JarvisWidgetProvider.refreshAllWidgets(getApplication())
-        if (_uiState.value.settings.wakeWordEnabled && hasRecordAudioPermission()) {
-            try {
-                WakeWordService.startOrRefresh(getApplication())
-            } catch (_: Exception) {
-                // Service will read latest prefs on next start.
-            }
-        }
         return true
     }
 
@@ -2692,12 +4066,175 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         setWakePhrase(WakeWordContract.DEFAULT_WAKE_PHRASE)
     }
 
+    fun addCustomSwitchOffWord(rawPhrase: String): Boolean {
+        val clean = SwitchOffWordMatcher.sanitizePhrase(rawPhrase)
+        if (clean.isEmpty()) return false
+        val norm = SwitchOffWordMatcher.normalize(clean)
+        val current = _uiState.value.settings.customSwitchOffWords
+        if (current.any { SwitchOffWordMatcher.normalize(it.phrase) == norm }) return false
+        if (SwitchOffWordContract.DEFAULT_PHRASES.any { SwitchOffWordMatcher.normalize(it) == norm }) return false
+        val updated = current + CustomSwitchOffWord(phrase = clean, enabled = true)
+        prefs.edit().putString(
+            SwitchOffWordContract.KEY_CUSTOM_SWITCH_OFF_JSON,
+            SwitchOffWordMatcher.encodeCustomWords(updated),
+        ).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(customSwitchOffWords = updated)) }
+        scheduleCloudProfileSync()
+        return true
+    }
+
+    fun toggleCustomSwitchOffWord(id: String) {
+        val updated = _uiState.value.settings.customSwitchOffWords.map { word ->
+            if (word.id == id) word.copy(enabled = !word.enabled) else word
+        }
+        prefs.edit().putString(
+            SwitchOffWordContract.KEY_CUSTOM_SWITCH_OFF_JSON,
+            SwitchOffWordMatcher.encodeCustomWords(updated),
+        ).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(customSwitchOffWords = updated)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun deleteCustomSwitchOffWord(id: String) {
+        val updated = _uiState.value.settings.customSwitchOffWords.filterNot { it.id == id }
+        prefs.edit().putString(
+            SwitchOffWordContract.KEY_CUSTOM_SWITCH_OFF_JSON,
+            SwitchOffWordMatcher.encodeCustomWords(updated),
+        ).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(customSwitchOffWords = updated)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun toggleDefaultSwitchOffWord(phrase: String) {
+        val norm = SwitchOffWordMatcher.normalize(phrase)
+        val currentDisabled = _uiState.value.settings.disabledDefaultSwitchOffWords.toMutableSet()
+        if (currentDisabled.any { SwitchOffWordMatcher.normalize(it) == norm }) {
+            currentDisabled.removeAll { SwitchOffWordMatcher.normalize(it) == norm }
+        } else {
+            currentDisabled.add(phrase)
+        }
+        prefs.edit().putStringSet(SwitchOffWordContract.KEY_DISABLED_DEFAULT_SWITCH_OFF, currentDisabled).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(disabledDefaultSwitchOffWords = currentDisabled)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setIdleAutoOffOption(option: IdleAutoOffOption) {
+        prefs.edit().putInt(SwitchOffWordContract.KEY_IDLE_AUTO_OFF_SECONDS, option.seconds).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(idleAutoOffSeconds = option.seconds)) }
+        if (active && !thinkingNow && !speakingNow) {
+            resetIdleAutoOffTimer()
+        } else {
+            cancelIdleAutoOffTimer()
+        }
+        scheduleCloudProfileSync()
+    }
+
+    fun setSpeakSwitchOffSignOff(enabled: Boolean) {
+        prefs.edit().putBoolean(SwitchOffWordContract.KEY_SPEAK_SIGN_OFF, enabled).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(speakSwitchOffSignOff = enabled)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun matchesActiveSwitchOffWord(transcript: String): String? {
+        val s = _uiState.value.settings
+        return SwitchOffWordMatcher.findMatchingSwitchOffWord(
+            transcript = transcript,
+            disabledDefaults = s.disabledDefaultSwitchOffWords,
+            customWords = s.customSwitchOffWords,
+        )
+    }
+
+    fun resetIdleAutoOffTimer() {
+        cancelIdleAutoOffTimer()
+        val seconds = _uiState.value.settings.idleAutoOffSeconds
+        if (seconds <= 0) return
+        idleAutoOffJob = viewModelScope.launch {
+            delay(seconds * 1000L)
+            if (active && !thinkingNow && !speakingNow) {
+                performSwitchOff(
+                    reason = "Idle auto-switch-off (${seconds}s)",
+                    speakSignOff = false,
+                )
+            }
+        }
+    }
+
+    fun cancelIdleAutoOffTimer() {
+        idleAutoOffJob?.cancel()
+        idleAutoOffJob = null
+    }
+
+    fun performSwitchOff(
+        reason: String = "Switch-off word detected",
+        speakSignOff: Boolean = _uiState.value.settings.speakSwitchOffSignOff,
+    ) {
+        cancelIdleAutoOffTimer()
+        val wasLive = _uiState.value.liveState.active
+        // Immediately stop active recognition & live session and release mic hardware.
+        restartJob?.cancel()
+        restartJob = null
+        stopSpeechRecognizer()
+        stopAudioRecordCapture()
+        if (wasLive) {
+            latestCameraFrame = null
+            ScreenShareForegroundService.stop(getApplication())
+            LiveSessionController.endSession(reason)
+            LiveVoiceForegroundService.stop(getApplication())
+            _uiState.update { st ->
+                st.copy(
+                    liveState = st.liveState.copy(
+                        active = false,
+                        paused = false,
+                        cameraSharing = false,
+                        screenSharing = false,
+                        pendingAttachment = null,
+                    ),
+                )
+            }
+        }
+        // Soft power-down cue (respects Whisper Mode / Silent Mode via HudSoundEngine).
+        playHudSound(HudSoundCue.ERROR_ABORT)
+        recordConsoleEntry(ConsoleEntryKind.SYSTEM, reason)
+
+        val shouldSpeak = speakSignOff &&
+            _uiState.value.settings.speakSwitchOffSignOff &&
+            _uiState.value.settings.ttsEnabled &&
+            _uiState.value.ttsSupported
+
+        if (shouldSpeak) {
+            dismissAfterSpeech = true
+            speakClosingPhraseAndStop()
+        } else {
+            dismissAfterSpeech = false
+            stop()
+            releaseAllAudioFocus()
+            _dismissToPreviousAppEvents.tryEmit(Unit)
+        }
+    }
+
+    private fun releaseAllAudioFocus() {
+        try {
+            val am = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            @Suppress("DEPRECATION")
+            am?.abandonAudioFocus(null)
+        } catch (_: Exception) {
+            // AudioManager unavailable in some test environments.
+        }
+    }
+
+    fun onAssistTriggered(followUpQuery: String = "") {
+        onWakeWordTriggered(followUpQuery)
+    }
+
     fun onWakeWordTriggered(followUpQuery: String = "") {
         _navigateHomeEvents.tryEmit(Unit)
         refreshSecuritySnapshot()
+        if (_uiState.value.settings.continueLastChatOnOpen && conversationHistory.isEmpty()) {
+            restorePersistedChatSession()
+        }
 
         val trimmedQuery = followUpQuery.trim()
-        if (trimmedQuery.isNotEmpty() && !WakeWordMatcher.isExitCommand(trimmedQuery)) {
+        if (trimmedQuery.isNotEmpty() && matchesActiveSwitchOffWord(trimmedQuery) == null && !WakeWordMatcher.isExitCommand(trimmedQuery)) {
             if (active) stop()
             submitTextQuery(trimmedQuery)
             return
@@ -2705,7 +4242,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
         val snap = _uiState.value.securitySnapshot
         if (snap.pendingIntrusionAlert && _uiState.value.settings.intrusionBriefingEnabled && snap.failedUnlockCount > 0) {
-            JarvisSoundFx.play(JarvisSoundCue.ALERT, _uiState.value.settings.soundFxEnabled)
+            playHudSound(HudSoundCue.LOCKDOWN_ALERT)
             adminManager.acknowledgeIntrusionAlert()
             refreshSecuritySnapshot()
             val alertText = "Security notice: ${snap.failedUnlockCount} failed unlock " +
@@ -2715,10 +4252,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
-        JarvisSoundFx.play(JarvisSoundCue.WAKE, _uiState.value.settings.soundFxEnabled)
-        recordConsoleEntry(ConsoleEntryKind.SYSTEM, "Wake word triggered")
+        playHudSound(HudSoundCue.WAKE_CHIME)
+        recordConsoleEntry(ConsoleEntryKind.SYSTEM, "Power-button assistant triggered")
 
-        if (active && !simulating && !thinkingNow && !speakingNow) return
+        if (active && !simulating && !thinkingNow && !speakingNow) {
+            resetIdleAutoOffTimer()
+            return
+        }
         if (active && (simulating || speakingNow)) {
             interruptToListen()
             return
@@ -2771,13 +4311,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         val app = getApplication<Application>()
-        if (_uiState.value.settings.wakeWordEnabled) {
-            try {
-                WakeWordService.pauseForActiveListening(app)
-            } catch (_: Exception) {
-                // Service not running yet.
-            }
-        }
 
         val speechAvailable = SpeechRecognizer.isRecognitionAvailable(app)
         if (speechAvailable) {
@@ -2798,6 +4331,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
         startSmoothingLoop()
+        resetIdleAutoOffTimer()
     }
 
     fun onMicPermissionDenied() {
@@ -2827,14 +4361,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 aiError = null,
             )
         }
-        if (_uiState.value.settings.wakeWordEnabled) {
-            try {
-                WakeWordService.pauseForActiveListening(getApplication())
-            } catch (_: Exception) {
-                // Ignored.
-            }
-        }
         startSmoothingLoop()
+        resetIdleAutoOffTimer()
     }
 
     fun submitTextQuery(rawQuery: String) {
@@ -2866,33 +4394,29 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         restartJob?.cancel()
         restartJob = null
 
+        cancelIdleAutoOffTimer()
         stopAllVoiceOutput()
         stopSpeechRecognizer()
         stopAudioRecordCapture()
+        releaseAllAudioFocus()
 
         targetLevel = 0f
         smoothedLevel = 0f
         _liveAudioLevel.value = 0f
-        val wakeEnabled = _uiState.value.settings.wakeWordEnabled
         _uiState.update {
             it.copy(
                 isListening = false,
-                status = if (wakeEnabled) VoiceEngineStatus.WAKE_STANDBY else VoiceEngineStatus.IDLE,
+                status = VoiceEngineStatus.IDLE,
                 interim = "",
             )
-        }
-        if (wakeEnabled && hasRecordAudioPermission()) {
-            try {
-                WakeWordService.resumeStandby(getApplication())
-            } catch (_: Exception) {
-                // Ignored.
-            }
         }
     }
 
     fun clearTranscript() {
         conversationHistory.clear()
         rollingSummary.setLength(0)
+        activeChatSession = ActiveChatSession()
+        chatHistoryStore.clear()
         _uiState.update {
             it.copy(
                 transcript = "",
@@ -2904,37 +4428,103 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 assistantReply = "",
                 aiError = null,
                 liveMessages = emptyList(),
+                memoryRecalledBadge = "",
                 liveState = it.liveState.copy(rollingSummaryActive = false, turnCount = 0),
             )
         }
     }
 
-    private fun currentRuntimeContext(queryForRecall: String = ""): AssistantRuntimeContext {
+    private fun currentRuntimeContext(
+        queryForRecall: String = "",
+        matchedRule: StandingRule? = null,
+    ): AssistantRuntimeContext {
         val state = _uiState.value
-        val recalled = if (state.settings.episodicMemoryEnabled) {
-            EpisodicMemoryEngine.retrieveRelevant(
-                query = queryForRecall,
-                memories = state.episodicMemories,
-                limit = 4,
-            ).map { "[${it.category.label}] ${it.fact}" }
+        val useMemory = state.settings.usePreviousChatsAndMemory && state.settings.episodicMemoryEnabled
+        val engineLabel = when {
+            state.isEffectivelyOffline -> "Offline"
+            state.hasCustomApiKey && state.settings.apiEngineMode != ApiEngineMode.BUILTIN_ONLY -> "Gemini REST (Key)"
+            else -> "Firebase AI Logic"
+        }
+        val activePreset = VoiceStyleDeliveryEngine.findPreset(state.settings.activePresetId)
+            ?: VoiceStyleDeliveryEngine.defaultPreset()
+        val effectiveDirective = if (state.settings.customFreeformPrompt.isNotBlank() ||
+            state.settings.customAccent != "Neutral" ||
+            state.settings.customEmotion != "Normal"
+        ) {
+            VoiceStyleDeliveryEngine.buildCustomDirective(
+                accent = state.settings.customAccent,
+                emotion = state.settings.customEmotion,
+                intensity = state.settings.customIntensity,
+                freeformPrompt = state.settings.customFreeformPrompt,
+            )
         } else {
-            emptyList()
+            activePreset.geminiStyleDirective
+        }
+        val etiquetteDirective = RespectEtiquetteEngine.buildPromptDirective(state.settings.etiquette)
+        val prepared = ZioRequestPipeline.prepareRequest(
+            userInput = queryForRecall,
+            respectAndPersonaBlock = etiquetteDirective,
+            customMasterPrompt = state.settings.customMasterPrompt,
+            applyCustomPrompt = state.settings.applyCustomPromptEnabled,
+            usePreviousChatsAndMemory = useMemory,
+            crossChatEnabled = state.settings.crossChatMemoryEnabled,
+            memories = state.episodicMemories,
+            standingRules = state.standingRules,
+            chatTurns = activeChatSession.turns,
+            rollingSummary = rollingSummary.toString(),
+            consoleBranches = state.consoleBranches,
+            activeBranchId = state.activeConsoleBranchId,
+            engineLabel = engineLabel,
+            intentOverride = matchedRule?.let { PipelineIntent.MatchedStandingRule(rule = it) },
+        )
+        val badge = if (useMemory && (prepared.recalledMemoryFacts.isNotEmpty() || prepared.rollingSummaryActive || prepared.assembledMemoryContext.isNotBlank())) {
+            "MEMORY RECALLED"
+        } else {
+            ""
+        }
+        _uiState.update {
+            it.copy(
+                memoryRecalledBadge = badge,
+                lastPipelineTrace = prepared.trace,
+            )
+        }
+        val activeCustomPrompt = if (state.settings.applyCustomPromptEnabled) {
+            CustomMasterPromptHelper.sanitize(state.settings.customMasterPrompt)
+        } else {
+            ""
+        }
+        val docBlock = DocumentStudyEngine.buildActiveContextBlock(queryForRecall)
+        val mergedMemoryBlock = buildString {
+            if (prepared.assembledMemoryContext.isNotBlank()) append(prepared.assembledMemoryContext)
+            if (docBlock.isNotBlank()) {
+                if (isNotEmpty()) append("\n")
+                append(docBlock)
+            }
         }
         return AssistantRuntimeContext(
             userName = state.settings.userName,
             userCity = state.settings.userCity,
             tone = state.settings.assistantTone,
             savedNotes = state.savedNotes,
-            recalledMemories = recalled,
             lowLatencyMode = state.liveState.active && state.settings.lowLatencyLiveMode,
             proModeEnabled = state.settings.proModeEnabled,
             rollingSummary = rollingSummary.toString(),
+            styleDirective = effectiveDirective,
+            etiquetteDirective = etiquetteDirective,
+            memoryContextBlock = mergedMemoryBlock,
+            customMasterPrompt = activeCustomPrompt,
+            activeRulesBlock = prepared.assembledRulesContext,
+            generativeHudCardsEnabled = state.settings.generativeHudCardsEnabled,
         )
     }
 
     private fun captureEpisodicFromTurn(userText: String, replyText: String) {
-        if (!_uiState.value.settings.episodicMemoryEnabled) return
-        val current = _uiState.value.episodicMemories
+        val state = _uiState.value
+        if (!state.settings.usePreviousChatsAndMemory || !state.settings.episodicMemoryEnabled || !state.settings.autoLearnFactsFromChats) {
+            return
+        }
+        if (SensitiveDataFilter.containsSensitiveSecret(userText)) return
+        val current = state.episodicMemories
         val extracted = EpisodicMemoryEngine.extractFromTurn(
             userText = userText,
             replyText = replyText,
@@ -2944,6 +4534,42 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             val merged = EpisodicMemoryEngine.mergeNewMemories(current, extracted)
             episodicStore.save(merged)
             _uiState.update { it.copy(episodicMemories = merged) }
+            extracted.forEach { mem -> syncCloudAsync { it.upsertEpisodicMemory(mem) } }
+        }
+        // Optional low-cost Gemini structured memory extraction pass when online.
+        if (!state.isEffectivelyOffline && userText.length >= 16) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val aiFacts = assistantRepo.extractStructuredMemoryFacts(userText, replyText)
+                if (aiFacts.isEmpty()) return@launch
+                val incoming = aiFacts.mapNotNull { (fact, vaultCat) ->
+                    if (SensitiveDataFilter.containsSensitiveSecret(fact)) return@mapNotNull null
+                    val cat = when (vaultCat) {
+                        MemoryVaultCategory.PREFERENCE -> EpisodicCategory.PREFERENCE
+                        MemoryVaultCategory.PROFILE, MemoryVaultCategory.PEOPLE -> EpisodicCategory.FACT
+                        MemoryVaultCategory.PROJECT -> EpisodicCategory.CONTEXT
+                        MemoryVaultCategory.NOTE -> EpisodicCategory.INTERACTION
+                    }
+                    val tokens = EpisodicMemoryEngine.tokenize(fact)
+                    if (tokens.isEmpty()) return@mapNotNull null
+                    EpisodicMemory(
+                        id = java.util.UUID.randomUUID().toString(),
+                        fact = fact,
+                        category = cat,
+                        keywords = tokens,
+                        createdAtMillis = System.currentTimeMillis(),
+                        importance = 2,
+                        vaultCategory = vaultCat.name,
+                    )
+                }
+                if (incoming.isEmpty()) return@launch
+                val merged = MemoryContradictionEngine.upsertWithDeduplication(
+                    existing = _uiState.value.episodicMemories,
+                    incoming = incoming,
+                )
+                episodicStore.save(merged)
+                _uiState.update { it.copy(episodicMemories = merged) }
+                incoming.forEach { mem -> syncCloudAsync { it.upsertEpisodicMemory(mem) } }
+            }
         }
     }
 
@@ -2970,15 +4596,22 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
 
+        if (awaitingRambleSpeech) {
+            awaitingRambleSpeech = false
+            processRambleText(cleaned)
+            return
+        }
+
         val inputKind = if (isVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT
-        if (WakeWordMatcher.isExitCommand(cleaned)) {
+        val matchedSwitchOff = matchesActiveSwitchOffWord(cleaned)
+        if (matchedSwitchOff != null || WakeWordMatcher.isExitCommand(cleaned)) {
             appendTranscriptLine("You: $cleaned")
             recordConsoleEntry(inputKind, cleaned)
-            if (_uiState.value.settings.ttsEnabled && _uiState.value.ttsSupported) {
-                speakClosingPhraseAndStop()
-            } else {
-                stop()
-            }
+            val label = matchedSwitchOff ?: cleaned
+            performSwitchOff(
+                reason = "Switch-off word: \"$label\"",
+                speakSignOff = _uiState.value.settings.speakSwitchOffSignOff,
+            )
             return
         }
 
@@ -3045,6 +4678,128 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
 
+        // Document Study Quiz voice answer check when quiz is actively waiting for answer
+        if (DocumentStudyEngine.state.value.quizQuestions.isNotEmpty()) {
+            DocumentStudyEngine.tryEvaluateVoiceQuizAnswer(cleaned)?.let { quizFeedback ->
+                appendTranscriptLine("You: $cleaned")
+                recordConsoleEntry(inputKind, cleaned)
+                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+                speakLocalReply(quizFeedback, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                return
+            }
+        }
+
+        // Stage 1 — Strict Pipeline Input Intent Check (explicit saves & "Whenever I say..." rules)
+        val pipelineIntent = ZioRequestPipeline.parseInputIntent(cleaned, _uiState.value.standingRules)
+        val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+        when (pipelineIntent) {
+            is PipelineIntent.ExplicitRuleSave -> {
+                appendTranscriptLine("You: $cleaned")
+                recordConsoleEntry(inputKind, cleaned)
+                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+                val saved = addStandingRule(pipelineIntent.trigger, pipelineIntent.actionOrReply)
+                val confirm = if (saved != null) {
+                    "Rule saved, $title. Whenever you say ${saved.trigger}, I will ${saved.actionOrReply}."
+                } else {
+                    "I couldn't save that rule because it looked empty or sensitive, $title."
+                }
+                _uiState.update {
+                    it.copy(
+                        lastPipelineTrace = PipelineTrace(
+                            stagesExecuted = listOf(PipelineStage.INPUT, PipelineStage.MEMORY, PipelineStage.OUTPUT),
+                            userInputPreview = cleaned.take(100),
+                            intentLabel = "SAVE RULE",
+                            customPromptApplied = false,
+                            customPromptPreview = "",
+                            recalledMemories = emptyList(),
+                            matchedRuleLabel = saved?.let { r -> "${r.trigger} -> ${r.actionOrReply}" }.orEmpty(),
+                            activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
+                            chatHistoryTurnsSent = 0,
+                            rollingSummaryUsed = false,
+                            engineLabel = "Local Pipeline",
+                            outputSummary = confirm,
+                        ),
+                    )
+                }
+                speakLocalReply(confirm, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                return
+            }
+
+            is PipelineIntent.ExplicitMemorySave -> {
+                appendTranscriptLine("You: $cleaned")
+                recordConsoleEntry(inputKind, cleaned)
+                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+                val savedOk = addManualEpisodicMemory(pipelineIntent.fact, category = EpisodicCategory.FACT)
+                val confirm = if (savedOk) {
+                    "Got it, $title. I'll remember that ${pipelineIntent.fact}."
+                } else {
+                    "For your security, I won't store sensitive credentials or secrets, $title."
+                }
+                _uiState.update {
+                    it.copy(
+                        lastPipelineTrace = PipelineTrace(
+                            stagesExecuted = listOf(PipelineStage.INPUT, PipelineStage.MEMORY, PipelineStage.OUTPUT),
+                            userInputPreview = cleaned.take(100),
+                            intentLabel = "SAVE MEMORY",
+                            customPromptApplied = false,
+                            customPromptPreview = "",
+                            recalledMemories = if (savedOk) listOf(pipelineIntent.fact) else emptyList(),
+                            matchedRuleLabel = "",
+                            activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
+                            chatHistoryTurnsSent = 0,
+                            rollingSummaryUsed = false,
+                            engineLabel = "Local Pipeline",
+                            outputSummary = confirm,
+                        ),
+                    )
+                }
+                speakLocalReply(confirm, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                return
+            }
+
+            is PipelineIntent.MatchedStandingRule -> {
+                val webhook = pipelineIntent.rule.webhookConfig
+                if (webhook != null) {
+                    appendTranscriptLine("You: $cleaned")
+                    recordConsoleEntry(inputKind, cleaned)
+                    appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+                    triggerRuleWebhook(pipelineIntent.rule, cleaned, webhook)
+                    return
+                }
+                val cmd = pipelineIntent.deviceCommand
+                if (cmd != null && isSkillEnabledForCommand(cmd)) {
+                    appendTranscriptLine("You: $cleaned")
+                    recordConsoleEntry(inputKind, cleaned)
+                    appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+                    _uiState.update {
+                        it.copy(
+                            lastPipelineTrace = PipelineTrace(
+                                stagesExecuted = PipelineStage.entries,
+                                userInputPreview = cleaned.take(100),
+                                intentLabel = "RULE ACTION",
+                                customPromptApplied = _uiState.value.settings.applyCustomPromptEnabled && _uiState.value.settings.customMasterPrompt.isNotBlank(),
+                                customPromptPreview = _uiState.value.settings.customMasterPrompt.take(120),
+                                recalledMemories = emptyList(),
+                                matchedRuleLabel = "${pipelineIntent.rule.trigger} -> ${pipelineIntent.rule.actionOrReply}",
+                                activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
+                                chatHistoryTurnsSent = 0,
+                                rollingSummaryUsed = false,
+                                engineLabel = "Local Device Action",
+                                outputSummary = "Executed rule action: ${pipelineIntent.rule.actionOrReply}",
+                            ),
+                        )
+                    }
+                    executeLocalDeviceCommand(cmd)
+                    return
+                }
+                // Response/instruction rule continues through Stages 2 -> 3 -> 4 -> 5 via Gemini.
+                sendQueryToAi(transcriptDisplay = cleaned, aiPrompt = cleaned, matchedRule = pipelineIntent.rule)
+                return
+            }
+
+            PipelineIntent.StandardQuery -> Unit
+        }
+
         val sNow = _uiState.value.settings
         val localCmd = VoiceDeviceCommandHandler.parse(
             rawUtterance = cleaned,
@@ -3055,9 +4810,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         if (localCmd != null && isSkillEnabledForCommand(localCmd)) {
             appendTranscriptLine("You: $cleaned")
             recordConsoleEntry(inputKind, cleaned)
-            if (_uiState.value.liveState.active) {
-                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
-            }
+            appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
             executeLocalDeviceCommand(localCmd)
             return
         }
@@ -3132,6 +4885,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         startSmoothingLoop()
 
+        val isArTurn = attachedBitmap != null && ArCameraVisionEngine.isArScanPrompt(aiPrompt)
+        val effectiveAiPrompt = if (isArTurn) {
+            ArCameraVisionEngine.buildArVisionPrompt(aiPrompt)
+        } else {
+            aiPrompt
+        }
+        if (isArTurn) {
+            _uiState.update { it.copy(isArScanning = true, arVisionBoxes = emptyList(), selectedArBoxId = null) }
+        }
+
         aiTurnJob?.cancel()
         aiTurnJob = viewModelScope.launch {
             val useTts = canUseVoiceOutput()
@@ -3141,7 +4904,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
             try {
                 val result = assistantRepo.streamLiveTurn(
-                    prompt = aiPrompt,
+                    prompt = effectiveAiPrompt,
                     history = conversationHistory.toList(),
                     context = currentRuntimeContext(),
                     attachedBitmap = attachedBitmap,
@@ -3174,12 +4937,26 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         }
                     },
                 )
-                val reply = result.text
+                val rawReply = result.text
 
                 thinkingNow = false
-                finalizeStreamingLiveMessage(streamingId, SpeechTextChunker.cleanForSpeech(reply))
+                val arExtracted = if (isArTurn) ArCameraVisionEngine.extractFromResponse(rawReply) else null
+                val afterArText = arExtracted?.spokenText ?: rawReply
+                val a2uiExtracted = if (_uiState.value.settings.generativeHudCardsEnabled) {
+                    ZioA2uiSchema.extractFromResponse(afterArText)
+                } else {
+                    null
+                }
+                val reply = a2uiExtracted?.spokenText ?: afterArText
+                val a2uiDoc = a2uiExtracted?.document
+                finalizeStreamingLiveMessage(
+                    messageId = streamingId,
+                    finalText = SpeechTextChunker.cleanForSpeech(reply),
+                    card = a2uiDoc?.let { LiveVisualCard.DynamicHudCard(it) },
+                )
                 activeLiveStreamingMsgId = null
-                if (reply.isBlank()) {
+                if (rawReply.isBlank()) {
+                    _uiState.update { it.copy(isArScanning = false) }
                     if (useTts) completeVoiceStream()
                     handleAiFailure("No response received from Z.I.O.", aiPrompt)
                     return@launch
@@ -3189,6 +4966,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         activeQueryRoute = result.route,
                         lastGroundingSources = result.sources,
                         lastFailedPrompt = null,
+                        latestA2uiCard = a2uiDoc ?: it.latestA2uiCard,
+                        isArScanning = false,
+                        arVisionBoxes = arExtracted?.boxes ?: it.arVisionBoxes,
+                        selectedArBoxId = arExtracted?.boxes?.firstOrNull()?.id ?: it.selectedArBoxId,
                     )
                 }
                 appendHistoryWithRetention(displayText, reply)
@@ -3202,7 +4983,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     sourcesCount = result.sources.size,
                     isLiveSession = true,
                 )
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
 
                 if (useTts) {
                     val tail = SpeechTextChunker.flushRemaining(speechBuffer)
@@ -3228,7 +5009,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun sendQueryToAi(transcriptDisplay: String, aiPrompt: String) {
+    private fun sendQueryToAi(
+        transcriptDisplay: String,
+        aiPrompt: String,
+        matchedRule: StandingRule? = null,
+    ) {
         if (_uiState.value.isEffectivelyOffline) {
             val s = _uiState.value
             val (pct, charging) = adminManager.getBatteryReport()
@@ -3240,6 +5025,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 failedUnlockCount = s.securitySnapshot.failedUnlockCount,
                 cachedWeatherSummary = s.weatherSnapshot?.toSpokenSummary(),
                 manualOfflineForced = s.settings.manualOfflineMode,
+                etiquetteConfig = s.settings.etiquette,
             )
             appendTranscriptLine("You: $transcriptDisplay")
             recordConsoleEntry(
@@ -3261,28 +5047,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         lockAfterSpeech = false
         autoResumeAfterSpeech = _uiState.value.settings.autoListenAfterReply
         WakeWordBus.isActiveListeningInApp = true
-
-        if (_uiState.value.settings.wakeWordEnabled) {
-            try {
-                WakeWordService.pauseForActiveListening(getApplication())
-            } catch (_: Exception) {
-                // Ignored.
-            }
-        }
+        cancelIdleAutoOffTimer()
 
         appendTranscriptLine("You: $transcriptDisplay")
         recordConsoleEntry(
             kind = if (lastTurnWasVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT,
             text = transcriptDisplay,
         )
-        val inLive = _uiState.value.liveState.active
-        val liveStreamingId = if (inLive) {
-            appendLiveMessage(sender = LiveMessageSender.USER, text = transcriptDisplay, viaVoice = lastTurnWasVoice)
-            appendLiveMessage(sender = LiveMessageSender.JARVIS, text = "", isStreaming = true).also {
-                activeLiveStreamingMsgId = it
-            }
-        } else {
-            null
+        appendLiveMessage(sender = LiveMessageSender.USER, text = transcriptDisplay, viaVoice = lastTurnWasVoice)
+        val liveStreamingId = appendLiveMessage(sender = LiveMessageSender.JARVIS, text = "", isStreaming = true).also {
+            activeLiveStreamingMsgId = it
         }
         val decision = SmartPromptRouter.route(
             rawPrompt = aiPrompt,
@@ -3340,7 +5114,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 val result = relayedResult ?: assistantRepo.streamReply(
                     userMessage = aiPrompt,
                     history = conversationHistory.toList(),
-                    context = currentRuntimeContext(aiPrompt),
+                    context = currentRuntimeContext(aiPrompt, matchedRule = matchedRule),
                     decision = decision,
                     onAttemptReset = {
                         speechBuffer.setLength(0)
@@ -3368,14 +5142,25 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         }
                     },
                 )
-                val reply = result.text
+                val rawReply = result.text
+                val a2uiExtracted = if (_uiState.value.settings.generativeHudCardsEnabled) {
+                    ZioA2uiSchema.extractFromResponse(rawReply)
+                } else {
+                    null
+                }
+                val reply = a2uiExtracted?.spokenText ?: rawReply
+                val a2uiDoc = a2uiExtracted?.document
 
                 thinkingNow = false
                 if (liveStreamingId != null) {
-                    finalizeStreamingLiveMessage(liveStreamingId, SpeechTextChunker.cleanForSpeech(reply))
+                    finalizeStreamingLiveMessage(
+                        messageId = liveStreamingId,
+                        finalText = SpeechTextChunker.cleanForSpeech(reply),
+                        card = a2uiDoc?.let { LiveVisualCard.DynamicHudCard(it) },
+                    )
                     activeLiveStreamingMsgId = null
                 }
-                if (reply.isBlank()) {
+                if (rawReply.isBlank()) {
                     if (useTts) completeVoiceStream()
                     handleAiFailure("No response received from Z.I.O.", aiPrompt)
                     return@launch
@@ -3387,6 +5172,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         activeQueryRoute = result.route,
                         lastGroundingSources = result.sources,
                         lastFailedPrompt = null,
+                        latestA2uiCard = a2uiDoc ?: it.latestA2uiCard,
                         lastMentionedPlaceOrNumber = mentionedNumber
                             ?: if (decision.cleanedPrompt.contains("restaurant", ignoreCase = true) ||
                                 decision.cleanedPrompt.contains("near", ignoreCase = true) ||
@@ -3414,7 +5200,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     modelName = result.modelName,
                     sourcesCount = result.sources.size,
                 )
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
 
                 if (useTts) {
                     val tail = SpeechTextChunker.flushRemaining(speechBuffer)
@@ -3454,7 +5240,14 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             LocalDeviceCommand.MediaPlayPause,
             LocalDeviceCommand.MediaNext,
             LocalDeviceCommand.MediaPrevious,
+            LocalDeviceCommand.VideoPause,
+            LocalDeviceCommand.VideoResume,
+            LocalDeviceCommand.VideoNext,
+            is LocalDeviceCommand.PlayNativeAudio,
             -> s.mediaControlsEnabled
+            LocalDeviceCommand.SkipAd,
+            LocalDeviceCommand.ToggleFullscreen,
+            -> s.screenControlEnabled || s.mediaControlsEnabled
             LocalDeviceCommand.MorningBriefing -> s.dailyBriefingEnabled
             is LocalDeviceCommand.CheckWeather -> s.weatherEnabled
             LocalDeviceCommand.ReadNotifications, LocalDeviceCommand.ClearNotifications -> s.notificationReaderEnabled
@@ -3491,9 +5284,21 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         resumeListeningAfter = false,
                     )
                 } else {
-                    JarvisSoundFx.play(JarvisSoundCue.LOCK, _uiState.value.settings.soundFxEnabled)
-                    lockAfterSpeech = true
-                    speakLocalReply("Locking your device now.", resumeListeningAfter = false)
+                    BiometricCommandGuard.authenticate(
+                        context = getApplication(),
+                        action = ProtectedCommandAction.DEVICE_ADMIN_LOCKDOWN,
+                        config = _uiState.value.settings.biometricGuardConfig,
+                        reasonTitle = "Verify to Lock Device",
+                        subtitle = "Biometric Command Guard",
+                        onAuthorized = {
+                            playHudSound(HudSoundCue.LOCKDOWN_ALERT)
+                            lockAfterSpeech = true
+                            speakLocalReply("Locking your device now.", resumeListeningAfter = false)
+                        },
+                        onDenied = { msg ->
+                            speakLocalReply(msg, resumeListeningAfter = false)
+                        },
+                    )
                 }
             }
 
@@ -3558,6 +5363,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             is LocalDeviceCommand.SetTorch -> {
                 val res = adminManager.setTorchEnabled(command.enabled)
                 refreshSecuritySnapshot()
+                prefs.edit().putBoolean(QuickCallContactsStore.KEY_WIDGET_TORCH_ON, command.enabled).apply()
+                ZioControlDeckWidgetProvider.refreshAllWidgets(getApplication())
                 val text = if (res.isSuccess) {
                     if (command.enabled) "Flashlight activated." else "Flashlight deactivated."
                 } else {
@@ -3570,6 +5377,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 val next = !_uiState.value.securitySnapshot.torchOn
                 val res = adminManager.setTorchEnabled(next)
                 refreshSecuritySnapshot()
+                prefs.edit().putBoolean(QuickCallContactsStore.KEY_WIDGET_TORCH_ON, next).apply()
+                ZioControlDeckWidgetProvider.refreshAllWidgets(getApplication())
                 val text = if (res.isSuccess) {
                     if (next) "Flashlight activated." else "Flashlight deactivated."
                 } else {
@@ -3675,6 +5484,65 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 speakLocalReply("Returning to previous track.", resumeListeningAfter = false)
             }
 
+            LocalDeviceCommand.VideoPause -> {
+                capabilities.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                speakLocalReply("Pausing video.", resumeListeningAfter = false)
+            }
+
+            LocalDeviceCommand.VideoResume -> {
+                capabilities.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                speakLocalReply("Resuming playback.", resumeListeningAfter = false)
+            }
+
+            LocalDeviceCommand.VideoNext -> {
+                capabilities.dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                speakLocalReply("Skipping to next video.", resumeListeningAfter = false)
+            }
+
+            LocalDeviceCommand.SkipAd -> {
+                val service = ScreenControlBus.currentService()
+                if (service == null) {
+                    speakLocalReply(
+                        "Enable Z.I.O Screen Control in Accessibility Settings to skip ads automatically.",
+                        resumeListeningAfter = autoResume,
+                    )
+                } else {
+                    val outcome = service.tapSkipAd(_uiState.value.settings.showTapHighlight)
+                    speakLocalReply(
+                        if (outcome.success) "Skipped the ad." else outcome.message,
+                        resumeListeningAfter = false,
+                    )
+                }
+            }
+
+            LocalDeviceCommand.ToggleFullscreen -> {
+                val service = ScreenControlBus.currentService()
+                if (service == null) {
+                    speakLocalReply(
+                        "Enable Z.I.O Screen Control in Accessibility Settings to toggle fullscreen.",
+                        resumeListeningAfter = autoResume,
+                    )
+                } else {
+                    val outcome = service.tapFullscreen(_uiState.value.settings.showTapHighlight)
+                    speakLocalReply(
+                        if (outcome.success) "Toggling fullscreen." else outcome.message,
+                        resumeListeningAfter = false,
+                    )
+                }
+            }
+
+            is LocalDeviceCommand.PlayNativeAudio -> {
+                val ok = EverydayDeviceActions.playNativeAudioOnApp(
+                    context = getApplication(),
+                    query = command.query,
+                    targetPackage = command.targetPackage,
+                )
+                speakLocalReply(
+                    if (ok) "Playing ${command.query} on ${command.appName}." else "Unable to start ${command.appName}.",
+                    resumeListeningAfter = false,
+                )
+            }
+
             LocalDeviceCommand.OpenWifiSettings -> {
                 val ok = capabilities.openWifiPanel()
                 speakLocalReply(
@@ -3707,7 +5575,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
             is LocalDeviceCommand.RememberNote -> {
                 addMemoryNote(command.note)
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
                 val msg = "Saved to memory: ${command.note}"
                 if (_uiState.value.liveState.active) {
                     appendLiveMessage(
@@ -3732,8 +5600,20 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             LocalDeviceCommand.ClearNotes -> {
-                clearMemoryNotes()
-                speakLocalReply("All personal memory notes have been cleared.", resumeListeningAfter = autoResume)
+                BiometricCommandGuard.authenticate(
+                    context = getApplication(),
+                    action = ProtectedCommandAction.WIPE_MEMORY_VAULT,
+                    config = _uiState.value.settings.biometricGuardConfig,
+                    reasonTitle = "Verify to Wipe Memory Notes",
+                    subtitle = "Clears saved notes vault",
+                    onAuthorized = {
+                        clearMemoryNotes()
+                        speakLocalReply("All personal memory notes have been cleared.", resumeListeningAfter = autoResume)
+                    },
+                    onDenied = { msg ->
+                        speakLocalReply(msg, resumeListeningAfter = false)
+                    },
+                )
             }
 
             is LocalDeviceCommand.CheckWeather -> {
@@ -3775,7 +5655,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             LocalDeviceCommand.OpenDeskDock -> {
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
                 openDeskDock()
                 speakLocalReply("Entering Desk Dock nightstand mode.", resumeListeningAfter = false)
             }
@@ -3785,7 +5665,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 val ctx = command.context?.trim().orEmpty()
                 if (ctx.isNotEmpty()) setBusyContext(ctx)
                 val activeCtx = ctx.ifEmpty { _uiState.value.settings.busyContext }
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
                 val reply = if (activeCtx.isNotBlank()) {
                     "Busy focus filter enabled for $activeCtx. Non-urgent alerts will be silenced in summaries."
                 } else {
@@ -3796,19 +5676,19 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
             LocalDeviceCommand.DisableBusyMode -> {
                 setBusyModeEnabled(false)
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
                 speakLocalReply("Busy focus filter disabled. All notifications will be included in catch-up summaries.", resumeListeningAfter = autoResume)
             }
 
             LocalDeviceCommand.EnableOfflineMode -> {
                 setManualOfflineMode(true)
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
                 speakLocalReply("Offline fallback mode enabled. Core device commands remain active locally.", resumeListeningAfter = autoResume)
             }
 
             LocalDeviceCommand.DisableOfflineMode -> {
                 setManualOfflineMode(false)
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
                 val statusMsg = if (_uiState.value.isNetworkOnline) {
                     "Online mode restored. Cloud AI responses are active again."
                 } else {
@@ -3821,7 +5701,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 val ok = startDesktopHandoff()
                 val info = _uiState.value.handoffState
                 val reply = if (ok) {
-                    JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                    playHudSound(HudSoundCue.CONFIRM_TONE)
                     "Desktop handoff server is live. Open Desktop Handoff in Settings to copy the companion link for port ${info.port}."
                 } else {
                     "Unable to start the desktop handoff server: ${info.error ?: "port unavailable"}."
@@ -3831,7 +5711,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
             LocalDeviceCommand.StopDesktopHandoff -> {
                 stopDesktopHandoff()
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
                 speakLocalReply("Desktop handoff server stopped.", resumeListeningAfter = autoResume)
             }
 
@@ -3865,7 +5745,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             is LocalDeviceCommand.AddTask -> {
                 val created = addTask(command.title)
                 val msg = if (created != null) {
-                    JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                    playHudSound(HudSoundCue.CONFIRM_TONE)
                     "Task added: ${created.title}."
                 } else {
                     "Unable to add an empty task."
@@ -3904,7 +5784,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 val msg = if (target != null) {
                     toggleTaskDone(target.id)
-                    JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                    playHudSound(HudSoundCue.CONFIRM_TONE)
                     "Marked done: ${target.title}."
                 } else {
                     "I could not find an open task matching ${command.query}."
@@ -3941,11 +5821,37 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             is LocalDeviceCommand.SendMessage -> {
-                handleSendMessageCommand(command.recipient, command.body, command.appHint)
+                val isVip = isVipRecipient(command.recipient)
+                if (isVip) {
+                    BiometricCommandGuard.authenticate(
+                        context = getApplication(),
+                        action = ProtectedCommandAction.MESSAGE_VIP_CONTACT,
+                        config = _uiState.value.settings.biometricGuardConfig,
+                        reasonTitle = "Verify VIP Message",
+                        subtitle = "Sending to ${command.recipient}",
+                        onAuthorized = { handleSendMessageCommand(command.recipient, command.body, command.appHint) },
+                        onDenied = { msg -> speakLocalReply(msg, resumeListeningAfter = false) },
+                    )
+                } else {
+                    handleSendMessageCommand(command.recipient, command.body, command.appHint)
+                }
             }
 
             is LocalDeviceCommand.DraftAndSendMessage -> {
-                handleDraftAndSendMessageCommand(command.recipient, command.instruction, command.appHint)
+                val isVip = isVipRecipient(command.recipient)
+                if (isVip) {
+                    BiometricCommandGuard.authenticate(
+                        context = getApplication(),
+                        action = ProtectedCommandAction.MESSAGE_VIP_CONTACT,
+                        config = _uiState.value.settings.biometricGuardConfig,
+                        reasonTitle = "Verify VIP Message Draft",
+                        subtitle = "Composing to ${command.recipient}",
+                        onAuthorized = { handleDraftAndSendMessageCommand(command.recipient, command.instruction, command.appHint) },
+                        onDenied = { msg -> speakLocalReply(msg, resumeListeningAfter = false) },
+                    )
+                } else {
+                    handleDraftAndSendMessageCommand(command.recipient, command.instruction, command.appHint)
+                }
             }
 
             is LocalDeviceCommand.OpenAndroidSettings -> {
@@ -3973,7 +5879,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             is LocalDeviceCommand.AddReminder -> {
                 val created = addTask(command.title)
                 if (created != null) {
-                    JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                    playHudSound(HudSoundCue.CONFIRM_TONE)
                     if (_uiState.value.liveState.active) {
                         appendLiveMessage(
                             sender = LiveMessageSender.JARVIS,
@@ -4063,7 +5969,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
             is LocalDeviceCommand.AddShoppingItems -> {
                 addShoppingItems(command.items)
-                JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
                 speakLocalReply(
                     "Added ${command.items.joinToString(", ")} to your shopping list.",
                     resumeListeningAfter = autoResume,
@@ -4141,6 +6047,334 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             is LocalDeviceCommand.RunAppMacro -> {
                 executeAppMacro(command.request)
             }
+
+            is LocalDeviceCommand.ChangeVoiceTo -> {
+                val matched = GeminiVoiceCatalog.findVoice(command.voiceName)
+                val voiceToSet = matched?.name ?: command.voiceName
+                setActiveVoiceName(voiceToSet)
+                val reply = if (matched != null) {
+                    "Voice changed to ${matched.name}, ${matched.styleTag} delivery."
+                } else {
+                    "Voice set to $voiceToSet."
+                }
+                speakLocalReply(reply, resumeListeningAfter = autoResume)
+            }
+
+            LocalDeviceCommand.SwitchToMaleVoice -> {
+                val male = GeminiVoiceCatalog.randomVoice(VoiceGender.MALE)
+                setActiveVoiceName(male.name)
+                speakLocalReply(
+                    "Switched to male voice: ${male.name}, ${male.styleTag}.",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            LocalDeviceCommand.SwitchToFemaleVoice -> {
+                val female = GeminiVoiceCatalog.randomVoice(VoiceGender.FEMALE)
+                setActiveVoiceName(female.name)
+                speakLocalReply(
+                    "Switched to female voice: ${female.name}, ${female.styleTag}.",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            LocalDeviceCommand.SwitchToRandomVoice -> {
+                val rand = GeminiVoiceCatalog.randomVoice()
+                setActiveVoiceName(rand.name)
+                speakLocalReply(
+                    "Switched to ${rand.name} (${rand.gender.label}, ${rand.styleTag}).",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            is LocalDeviceCommand.SwitchVoiceStyleTo -> {
+                val preset = VoiceStyleDeliveryEngine.findPreset(command.styleNameOrPreset)
+                    ?: VoiceStyleDeliveryEngine.defaultPreset()
+                setActiveStylePreset(preset.id)
+                speakLocalReply(
+                    "Switched to ${preset.name} mode.",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            LocalDeviceCommand.ResetVoiceStyle -> {
+                resetVoiceStyleToDefault()
+                speakLocalReply(
+                    "Voice style reset to default British Butler mode.",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            is LocalDeviceCommand.SetAutoReplyEnabled -> {
+                val targetMode = if (command.enabled) {
+                    val cur = _uiState.value.settings.autoReply.mode
+                    if (cur == AutoReplyMode.OFF) AutoReplyMode.SMART_TEMPLATE else cur
+                } else {
+                    AutoReplyMode.OFF
+                }
+                setAutoReplyMode(targetMode)
+                val ack = RespectEtiquetteEngine.acknowledgment(_uiState.value.settings.etiquette)
+                speakLocalReply(
+                    if (command.enabled) "$ack Smart auto-reply is now active." else "$ack Smart auto-reply is turned off.",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            is LocalDeviceCommand.SetAutoReplyTemplate -> {
+                setAutoReplyTemplate(command.template)
+                val ack = RespectEtiquetteEngine.acknowledgment(_uiState.value.settings.etiquette)
+                speakLocalReply(
+                    "$ack Auto-reply message updated to: ${command.template}",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            is LocalDeviceCommand.SetEarbudReadoutEnabled -> {
+                setEarbudReadoutEnabled(command.enabled)
+                val ack = RespectEtiquetteEngine.acknowledgment(_uiState.value.settings.etiquette)
+                speakLocalReply(
+                    if (command.enabled) "$ack Earbud message readout is now enabled." else "$ack Earbud message readout is turned off.",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            is LocalDeviceCommand.SetUserHonorific -> {
+                setEtiquetteHonorific(command.honorific)
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                speakLocalReply(
+                    "Right away. I will address you as $title from now on.",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            LocalDeviceCommand.SetRespectfulMode -> {
+                setEtiquetteRespectLevel(RespectLevel.ULTRA_RESPECTFUL)
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                speakLocalReply(
+                    "At your service, $title. Ultra-respectful loyal butler mode is now engaged.",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            LocalDeviceCommand.ReadAutoReplyHistory -> {
+                val summary = AutoReplyEngine.formatReplyHistorySpeech(
+                    entries = _uiState.value.replyHistory,
+                    etiquette = _uiState.value.settings.etiquette,
+                )
+                speakLocalReply(summary, resumeListeningAfter = autoResume)
+            }
+
+            LocalDeviceCommand.WhatDoYouRemember -> {
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                val facts = _uiState.value.episodicMemories
+                    .sortedWith(compareByDescending<EpisodicMemory> { it.pinned }.thenByDescending { it.importance })
+                    .take(5)
+                val reply = if (facts.isEmpty()) {
+                    "I haven't saved any long-term memories about you yet, $title."
+                } else {
+                    "Here is what I remember about you, $title: " + facts.joinToString(". ") { it.fact } + "."
+                }
+                speakLocalReply(reply, resumeListeningAfter = autoResume)
+            }
+
+            is LocalDeviceCommand.ForgetMemory -> {
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                val normTopic = command.topic.trim().lowercase(Locale.US)
+                val runForget = {
+                    val removed = forgetMemoriesMatching(command.topic)
+                    val reply = if (removed > 0) {
+                        "Done, $title. I forgot $removed saved ${if (removed == 1) "fact" else "facts"} about ${command.topic}."
+                    } else {
+                        "I couldn't find any saved memory about ${command.topic}, $title."
+                    }
+                    speakLocalReply(reply, resumeListeningAfter = autoResume)
+                }
+                if (normTopic in setOf("all", "everything", "all memories", "memory vault")) {
+                    BiometricCommandGuard.authenticate(
+                        context = getApplication(),
+                        action = ProtectedCommandAction.WIPE_MEMORY_VAULT,
+                        config = _uiState.value.settings.biometricGuardConfig,
+                        reasonTitle = "Verify Memory Wipe",
+                        subtitle = "Clears saved Z.I.O memories",
+                        onAuthorized = runForget,
+                        onDenied = { msg -> speakLocalReply(msg, resumeListeningAfter = false) },
+                    )
+                } else {
+                    runForget()
+                }
+            }
+
+            LocalDeviceCommand.StartFreshChat -> {
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                startFreshChat()
+                speakLocalReply("Fresh conversation started, $title. Your long-term memory remains intact.", resumeListeningAfter = autoResume)
+            }
+
+            LocalDeviceCommand.ContinueLastChat -> {
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                val loaded = continueLastArchivedChat()
+                val reply = if (loaded) {
+                    "Resuming our last conversation now, $title."
+                } else {
+                    "There is no previous conversation to continue yet, $title."
+                }
+                speakLocalReply(reply, resumeListeningAfter = autoResume)
+            }
+
+            LocalDeviceCommand.ReadCustomPrompt -> {
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                val custom = _uiState.value.settings.customMasterPrompt.trim()
+                val enabled = _uiState.value.settings.applyCustomPromptEnabled
+                val reply = when {
+                    custom.isEmpty() -> "You haven't set a Custom Master Prompt yet, $title."
+                    !enabled -> "Your Custom Master Prompt is saved but currently paused, $title. It says: $custom"
+                    else -> "Your active Custom Master Prompt says, $title: $custom"
+                }
+                speakLocalReply(reply, resumeListeningAfter = autoResume)
+            }
+
+            LocalDeviceCommand.ListSavedRules -> {
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                val rules = _uiState.value.standingRules
+                val reply = if (rules.isEmpty()) {
+                    "You don't have any standing rules saved yet, $title."
+                } else {
+                    val activeRules = rules.filter { it.enabled }.take(6)
+                    if (activeRules.isEmpty()) {
+                        "You have ${rules.size} saved rules, all currently turned off, $title."
+                    } else {
+                        "Your active rules, $title: " + activeRules.joinToString(". ") { r ->
+                            "Whenever you say ${r.trigger}, I will ${r.actionOrReply}"
+                        } + "."
+                    }
+                }
+                speakLocalReply(reply, resumeListeningAfter = autoResume)
+            }
+
+            is LocalDeviceCommand.DeleteRule -> {
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                val removed = deleteStandingRuleByTrigger(command.trigger)
+                val reply = if (removed > 0) {
+                    "Done, $title. I removed the rule for ${command.trigger}."
+                } else {
+                    "I couldn't find a saved rule matching ${command.trigger}, $title."
+                }
+                speakLocalReply(reply, resumeListeningAfter = autoResume)
+            }
+
+            LocalDeviceCommand.ClearChatHistoryKeepMemory -> {
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                clearChatHistoryKeepMemory()
+                speakLocalReply(
+                    "Chat history cleared, $title. Your Custom Master Prompt, saved memories, and standing rules are all safe.",
+                    resumeListeningAfter = autoResume,
+                )
+            }
+
+            is LocalDeviceCommand.SummarizeUnreadNotifications -> {
+                runNotificationDigest(appFilter = command.appFilter, speakAloud = true)
+            }
+
+            is LocalDeviceCommand.StartFocusGuard -> {
+                startFocusGuardSession(minutes = command.minutes)
+                _navigateFocusGuardEvents.tryEmit(Unit)
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                speakLocalReply(
+                    "Study Guard active for ${command.minutes} minutes, $title. Distracting apps will be paused.",
+                    resumeListeningAfter = false,
+                )
+            }
+
+            LocalDeviceCommand.StopFocusGuard -> {
+                stopFocusGuardSession()
+                val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+                speakLocalReply("Study Guard stopped, $title.", resumeListeningAfter = autoResume)
+            }
+
+            is LocalDeviceCommand.StartInterpreterMode -> {
+                liveInterpreterEngine.configureLanguages(command.sourceLanguage, command.targetLanguage)
+                _navigateInterpreterEvents.tryEmit(Unit)
+                val st = liveInterpreterEngine.state.value
+                speakLocalReply(
+                    "Live Interpreter ready: ${st.userLanguage.displayName} and ${st.partnerLanguage.displayName}.",
+                    resumeListeningAfter = false,
+                )
+            }
+
+            LocalDeviceCommand.OpenDocumentStudyBuddy -> {
+                _navigateDocBuddyEvents.tryEmit(Unit)
+                speakLocalReply("Opening Document Study Buddy.", resumeListeningAfter = false)
+            }
+
+            LocalDeviceCommand.SummarizeDocument -> {
+                if (!DocumentStudyEngine.state.value.loaded) {
+                    _navigateDocBuddyEvents.tryEmit(Unit)
+                    speakLocalReply("Please select a PDF or text file in Document Study Buddy first.", resumeListeningAfter = false)
+                } else {
+                    summarizeActiveDocument(speakResult = true)
+                }
+            }
+
+            is LocalDeviceCommand.ExplainDocumentPage -> {
+                if (!DocumentStudyEngine.state.value.loaded) {
+                    _navigateDocBuddyEvents.tryEmit(Unit)
+                    speakLocalReply("Please open a document first so I can explain page ${command.pageNumber}.", resumeListeningAfter = false)
+                } else {
+                    explainDocumentPage(command.pageNumber, speakResult = true)
+                }
+            }
+
+            is LocalDeviceCommand.ReadDocumentAloud -> {
+                if (!DocumentStudyEngine.state.value.loaded) {
+                    _navigateDocBuddyEvents.tryEmit(Unit)
+                    speakLocalReply("No document loaded yet.", resumeListeningAfter = false)
+                } else {
+                    val passage = DocumentStudyEngine.getReadAloudText(command.pageNumber)
+                    speakLocalReply(passage, resumeListeningAfter = autoResume)
+                }
+            }
+
+            LocalDeviceCommand.QuizDocument -> {
+                if (!DocumentStudyEngine.state.value.loaded) {
+                    _navigateDocBuddyEvents.tryEmit(Unit)
+                    speakLocalReply("Open a study document first to begin a quiz.", resumeListeningAfter = false)
+                } else {
+                    _navigateDocBuddyEvents.tryEmit(Unit)
+                    startDocumentQuiz(speakFirstQuestion = true)
+                }
+            }
+
+            is LocalDeviceCommand.SendPcRemote -> {
+                if (command.type == PcRemoteCommandType.LOCK_PC) {
+                    BiometricCommandGuard.authenticate(
+                        context = getApplication(),
+                        action = ProtectedCommandAction.LOCK_PC_HANDOFF,
+                        config = _uiState.value.settings.biometricGuardConfig,
+                        reasonTitle = "Verify to Lock Remote PC",
+                        subtitle = "Biometric Command Guard",
+                        onAuthorized = {
+                            val msg = dispatchPcRemoteCommand(command.type, command.payload)
+                            speakLocalReply(msg, resumeListeningAfter = autoResume)
+                        },
+                        onDenied = { msg -> speakLocalReply(msg, resumeListeningAfter = false) },
+                    )
+                } else {
+                    val msg = dispatchPcRemoteCommand(command.type, command.payload)
+                    speakLocalReply(msg, resumeListeningAfter = autoResume)
+                }
+            }
+
+            is LocalDeviceCommand.StartRambleDictation -> {
+                startRambleDictation(command.style)
+            }
+
+            is LocalDeviceCommand.ScanCameraAr -> {
+                startArCameraScan(command.prompt)
+            }
+
+            LocalDeviceCommand.OpenFloatingBubble -> {
+                dockAsFloatingBubble()
+            }
         }
     }
 
@@ -4159,10 +6393,28 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
         val runner = VoiceMacroRunner(macroDriver)
         activeMacroRunner = runner
-        val plan = VoiceMacroRunner.buildPlan(
-            request = request,
-            confirmBeforeSending = settings.confirmBeforeSending,
-        )
+        val plan = if (request is AppMacroRequest.YouTubePlay) {
+            val deepLinkLaunched = EverydayDeviceActions.openYouTubeSearchDeepLink(
+                context = getApplication(),
+                query = request.query,
+            )
+            if (deepLinkLaunched) {
+                VoiceMacroRunner.buildYouTubeAutoPlayAfterDeepLinkPlan(
+                    query = request.query,
+                    allowShorts = request.allowShorts,
+                )
+            } else {
+                VoiceMacroRunner.buildPlan(
+                    request = request,
+                    confirmBeforeSending = settings.confirmBeforeSending,
+                )
+            }
+        } else {
+            VoiceMacroRunner.buildPlan(
+                request = request,
+                confirmBeforeSending = settings.confirmBeforeSending,
+            )
+        }
         _uiState.update {
             it.copy(
                 macroRunning = true,
@@ -4171,14 +6423,36 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
 
+        val macroTaskId = "macro_${System.currentTimeMillis()}"
+        BackgroundTaskOrchestrator.upsertExternalProgress(
+            taskId = macroTaskId,
+            title = plan.title,
+            kind = BackgroundTaskKind.APP_MACRO,
+            completedSteps = 0,
+            totalSteps = plan.steps.size.coerceAtLeast(1),
+            stepLabel = "Starting...",
+            status = BackgroundTaskStatus.RUNNING,
+        )
+
         activeMacroJob = viewModelScope.launch {
             try {
+                var stepCounter = 0
                 val outcome = runner.run(
                     plan = plan,
                     stepTimeoutMs = settings.macroStepTimeout.timeoutMs,
                     showHighlight = settings.showTapHighlight,
                     scrollDistance = settings.scrollSpeedDistance,
                     onProgressBanner = { banner ->
+                        stepCounter = (stepCounter + 1).coerceAtMost(plan.steps.size.coerceAtLeast(1))
+                        BackgroundTaskOrchestrator.upsertExternalProgress(
+                            taskId = macroTaskId,
+                            title = plan.title,
+                            kind = BackgroundTaskKind.APP_MACRO,
+                            completedSteps = stepCounter,
+                            totalSteps = plan.steps.size.coerceAtLeast(1),
+                            stepLabel = banner,
+                            status = BackgroundTaskStatus.RUNNING,
+                        )
                         _uiState.update { it.copy(macroProgressBanner = banner) }
                     },
                     onRequestConfirmation = { prompt ->
@@ -4187,6 +6461,20 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     },
                 )
                 activeMacroRunner = null
+                BackgroundTaskOrchestrator.upsertExternalProgress(
+                    taskId = macroTaskId,
+                    title = plan.title,
+                    kind = BackgroundTaskKind.APP_MACRO,
+                    completedSteps = plan.steps.size.coerceAtLeast(1),
+                    totalSteps = plan.steps.size.coerceAtLeast(1),
+                    stepLabel = outcome.finalBanner,
+                    status = when {
+                        outcome.aborted -> BackgroundTaskStatus.CANCELLED
+                        outcome.success -> BackgroundTaskStatus.COMPLETED
+                        else -> BackgroundTaskStatus.FAILED
+                    },
+                    summary = outcome.spokenMessage,
+                )
                 _uiState.update {
                     it.copy(
                         macroRunning = false,
@@ -4199,7 +6487,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     _uiState.update { if (!it.macroRunning) it.copy(macroProgressBanner = "") else it }
                 }
                 if (outcome.success) {
-                    JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+                    playHudSound(HudSoundCue.CONFIRM_TONE)
                 }
                 speakLocalReply(
                     outcome.spokenMessage,
@@ -4207,6 +6495,15 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 )
             } catch (e: CancellationException) {
                 activeMacroRunner = null
+                BackgroundTaskOrchestrator.upsertExternalProgress(
+                    taskId = macroTaskId,
+                    title = plan.title,
+                    kind = BackgroundTaskKind.APP_MACRO,
+                    completedSteps = 0,
+                    totalSteps = plan.steps.size.coerceAtLeast(1),
+                    stepLabel = "Cancelled",
+                    status = BackgroundTaskStatus.CANCELLED,
+                )
                 _uiState.update {
                     it.copy(
                         macroRunning = false,
@@ -4581,7 +6878,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         val saved = addMemoryNote(text.take(220))
         if (saved) {
-            JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+            playHudSound(HudSoundCue.CONFIRM_TONE)
             speakLocalReply("Saved your clipboard to memory notes.", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
         } else {
             speakLocalReply("Unable to save clipboard content to memory.", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
@@ -4635,17 +6932,738 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         reports.add("Screen lock skipped because Device Admin is inactive.")
                     }
                 }
+                RoutineAction.HTTP_WEBHOOK -> {
+                    val cfg = routine.webhookConfig
+                    if (cfg != null && cfg.url.isNotBlank()) {
+                        BackgroundTaskOrchestrator.launchTask(
+                            appContext = getApplication(),
+                            title = "Webhook: ${routine.title}",
+                            kind = BackgroundTaskKind.WEBHOOK,
+                            totalSteps = 1,
+                            initialStepLabel = cfg.url.take(40),
+                        ) { ctx ->
+                            val res = WebhookBridgeEngine.execute(cfg, routine.triggerPhrase, routine.triggerPhrase)
+                            ctx.updateProgress(1, res.message)
+                            res.message
+                        }
+                        reports.add("Triggered webhook.")
+                    } else {
+                        reports.add("Webhook skipped (no URL configured).")
+                    }
+                }
             }
         }
         if (shouldLock) {
             lockAfterSpeech = true
-            JarvisSoundFx.play(JarvisSoundCue.LOCK, _uiState.value.settings.soundFxEnabled)
+            playHudSound(HudSoundCue.LOCKDOWN_ALERT)
         } else {
-            JarvisSoundFx.play(JarvisSoundCue.CONFIRM, _uiState.value.settings.soundFxEnabled)
+            playHudSound(HudSoundCue.CONFIRM_TONE)
         }
         val summary = "Routine ${routine.title} executed. " + reports.joinToString(" ")
         val resume = _uiState.value.settings.autoListenAfterReply && !shouldLock && !openedExternal
         speakLocalReply(summary, resumeListeningAfter = resume)
+    }
+
+    // --- Next-Gen Upgrade Actions (Background Tasks, Digest, Focus Guard, Interpreter, Docs, PC Remote, Webhooks, Quick-Call Widget) ---
+
+    fun pauseBackgroundTask(taskId: String) = BackgroundTaskOrchestrator.pauseTask(taskId)
+    fun resumeBackgroundTask(taskId: String) = BackgroundTaskOrchestrator.resumeTask(taskId)
+    fun cancelBackgroundTask(taskId: String) = BackgroundTaskOrchestrator.cancelTask(taskId)
+    fun dismissBackgroundTask(taskId: String) = BackgroundTaskOrchestrator.dismissTask(taskId)
+    fun clearCompletedBackgroundTasks() = BackgroundTaskOrchestrator.clearCompleted()
+
+    fun runNotificationDigest(appFilter: String? = null, speakAloud: Boolean = true) {
+        val app = getApplication<Application>()
+        BackgroundTaskOrchestrator.launchTask(
+            appContext = app,
+            title = if (appFilter.isNullOrBlank()) "Catch-Up Notification Digest" else "$appFilter Digest",
+            kind = BackgroundTaskKind.NOTIFICATION_DIGEST,
+            totalSteps = 2,
+            initialStepLabel = "Grouping unread alerts...",
+        ) { ctx ->
+            ctx.updateProgress(1, "Summarizing notifications...")
+            val onlineSummarizer: (suspend (String) -> String?)? = if (!_uiState.value.isEffectivelyOffline) {
+                { prompt -> assistantRepo.draftAutoReply(prompt) }
+            } else {
+                null
+            }
+            val report = NotificationDigestEngine.generateDigest(
+                context = app,
+                appFilter = appFilter,
+                onlineSummarizer = onlineSummarizer,
+            )
+            ctx.updateProgress(2, "${report.totalUnread} unread processed")
+            viewModelScope.launch(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(
+                        notificationDigestReport = report,
+                        unreadDigestCount = NotificationDigestEngine.snapshotUnread().size,
+                    )
+                }
+                if (speakAloud) {
+                    speakLocalReply(report.summaryText, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                }
+            }
+            report.summaryText
+        }
+    }
+
+    fun markNotificationsDigested(appFilter: String? = null) {
+        NotificationDigestEngine.markDigested(appFilter)
+        _uiState.update {
+            it.copy(
+                notificationDigestReport = null,
+                unreadDigestCount = NotificationDigestEngine.snapshotUnread().size,
+            )
+        }
+    }
+
+    fun openFocusGuardScreen() = _navigateFocusGuardEvents.tryEmit(Unit)
+    fun openInterpreterScreen() = _navigateInterpreterEvents.tryEmit(Unit)
+    fun openDocumentStudyBuddyScreen() = _navigateDocBuddyEvents.tryEmit(Unit)
+
+    fun startFocusGuardSession(minutes: Int) {
+        val app = getApplication<Application>()
+        FocusGuardEngine.startSession(app, minutes = minutes, enableDnd = _uiState.value.focusGuardState.dndEnabled)
+    }
+
+    fun stopFocusGuardSession() {
+        FocusGuardEngine.stopSession(getApplication())
+    }
+
+    fun toggleFocusGuardApp(packageName: String, blocked: Boolean) {
+        FocusGuardEngine.setPackageBlocked(prefs, packageName, blocked)
+    }
+
+    fun setFocusGuardDndEnabled(enabled: Boolean) {
+        FocusGuardEngine.setDndPreference(prefs, enabled)
+    }
+
+    fun setFocusGuardDefaultMinutes(minutes: Int) {
+        FocusGuardEngine.setDefaultMinutes(prefs, minutes)
+    }
+
+    fun loadSelectableAppsForFocusGuard(): List<DistractingAppOption> =
+        FocusGuardEngine.getSelectableApps(getApplication())
+
+    fun setInterpreterUserLanguage(lang: com.example.live.InterpreterLanguage) =
+        liveInterpreterEngine.setUserLanguage(lang)
+
+    fun setInterpreterPartnerLanguage(lang: com.example.live.InterpreterLanguage) =
+        liveInterpreterEngine.setPartnerLanguage(lang)
+
+    fun swapInterpreterLanguages() = liveInterpreterEngine.swapLanguages()
+    fun startInterpreterListening(side: SpeakerSide) = liveInterpreterEngine.startListening(side)
+    fun stopInterpreterListening() = liveInterpreterEngine.stopListeningOnly()
+    fun submitInterpreterText(side: SpeakerSide, text: String) = liveInterpreterEngine.submitTextUtterance(side, text)
+    fun clearInterpreterTranscript() = liveInterpreterEngine.clearTranscript()
+    fun buildInterpreterExportText(): String = liveInterpreterEngine.buildExportTranscriptText()
+
+    fun loadStudyDocument(uri: Uri) {
+        val app = getApplication<Application>()
+        BackgroundTaskOrchestrator.launchTask(
+            appContext = app,
+            title = "Load Study Document",
+            kind = BackgroundTaskKind.DOCUMENT_SUMMARY,
+            totalSteps = 1,
+            initialStepLabel = "Extracting document pages...",
+        ) { ctx ->
+            val st = DocumentStudyEngine.loadDocumentFromUri(app, uri)
+            ctx.updateProgress(1, st.statusBanner)
+            st.statusBanner
+        }
+    }
+
+    fun summarizeActiveDocument(speakResult: Boolean = false) {
+        val app = getApplication<Application>()
+        BackgroundTaskOrchestrator.launchTask(
+            appContext = app,
+            title = "Summarize Document",
+            kind = BackgroundTaskKind.DOCUMENT_SUMMARY,
+            totalSteps = 2,
+            initialStepLabel = "Analyzing document...",
+        ) { ctx ->
+            ctx.updateProgress(1, "Building summary...")
+            val summarizer: (suspend (String) -> String?)? = if (!_uiState.value.isEffectivelyOffline) {
+                { prompt -> assistantRepo.draftAutoReply(prompt) }
+            } else {
+                null
+            }
+            val summary = DocumentStudyEngine.summarizeActiveDocument(app, summarizer)
+            ctx.updateProgress(2, "Summary ready")
+            if (speakResult) {
+                viewModelScope.launch(Dispatchers.Main) {
+                    speakLocalReply(summary, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                }
+            }
+            summary
+        }
+    }
+
+    fun explainDocumentPage(pageNumber: Int, speakResult: Boolean = false) {
+        val app = getApplication<Application>()
+        BackgroundTaskOrchestrator.launchTask(
+            appContext = app,
+            title = "Explain Page $pageNumber",
+            kind = BackgroundTaskKind.DOCUMENT_SUMMARY,
+            totalSteps = 1,
+            initialStepLabel = "Simplifying page $pageNumber...",
+        ) { ctx ->
+            val explainer: (suspend (String) -> String?)? = if (!_uiState.value.isEffectivelyOffline) {
+                { prompt -> assistantRepo.draftAutoReply(prompt) }
+            } else {
+                null
+            }
+            val out = DocumentStudyEngine.explainPageSimply(app, pageNumber, explainer)
+            ctx.updateProgress(1, "Page $pageNumber explained")
+            if (speakResult) {
+                viewModelScope.launch(Dispatchers.Main) {
+                    speakLocalReply(out, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                }
+            }
+            out
+        }
+    }
+
+    fun startDocumentQuiz(speakFirstQuestion: Boolean = false) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val gen: (suspend (String) -> String?)? = if (!_uiState.value.isEffectivelyOffline) {
+                { prompt -> assistantRepo.draftAutoReply(prompt) }
+            } else {
+                null
+            }
+            val firstQ = DocumentStudyEngine.startQuiz(gen)
+            if (speakFirstQuestion) {
+                val prompt = if (firstQ != null) {
+                    "Quiz Question 1: ${firstQ.question}. Options: " +
+                        firstQ.options.mapIndexed { idx, opt -> "${listOf("A", "B", "C", "D").getOrElse(idx) { "" }}: $opt" }
+                            .joinToString("; ")
+                } else {
+                    "Unable to generate quiz questions from this document."
+                }
+                speakLocalReply(prompt, resumeListeningAfter = true)
+            }
+        }
+    }
+
+    fun submitDocumentQuizOption(index: Int): String = DocumentStudyEngine.submitQuizAnswer(index)
+
+    fun readActiveDocumentAloud(pageNumber: Int? = null) {
+        val text = DocumentStudyEngine.getReadAloudText(pageNumber)
+        speakLocalReply(text, resumeListeningAfter = false)
+    }
+
+    fun dispatchPcRemoteCommand(type: PcRemoteCommandType, payload: String = ""): String {
+        if (!handoffServer.state.value.running) {
+            startDesktopHandoff()
+        }
+        val app = getApplication<Application>()
+        val resolvedPayload = when (type) {
+            PcRemoteCommandType.PUSH_CLIPBOARD -> readClipboardPlainText(app)
+            PcRemoteCommandType.OPEN_URL -> payload.trim().ifEmpty {
+                val clip = readClipboardPlainText(app)
+                if (clip.startsWith("http://") || clip.startsWith("https://")) clip else ""
+            }
+            else -> payload.trim()
+        }
+        if ((type == PcRemoteCommandType.PUSH_CLIPBOARD || type == PcRemoteCommandType.OPEN_URL) && resolvedPayload.isEmpty()) {
+            return if (type == PcRemoteCommandType.PUSH_CLIPBOARD) {
+                "Your phone clipboard is empty."
+            } else {
+                "Copy a link or specify a URL to open it on your PC."
+            }
+        }
+        handoffServer.enqueuePcCommand(type, resolvedPayload)
+        playHudSound(HudSoundCue.CONFIRM_TONE)
+        return when (type) {
+            PcRemoteCommandType.MEDIA_PLAY_PAUSE -> "Queued Play/Pause command for your connected PC."
+            PcRemoteCommandType.MEDIA_NEXT -> "Queued Next Track command for your PC."
+            PcRemoteCommandType.VOLUME_UP -> "Queued PC volume up."
+            PcRemoteCommandType.VOLUME_DOWN -> "Queued PC volume down."
+            PcRemoteCommandType.LOCK_PC -> "Queued Lock PC command for your paired computer."
+            PcRemoteCommandType.OPEN_URL -> "Queued URL to open on your PC: ${resolvedPayload.take(60)}."
+            PcRemoteCommandType.PUSH_CLIPBOARD -> "Sent clipboard snippet (${resolvedPayload.length} chars) to your PC."
+        }
+    }
+
+    private fun readClipboardPlainText(context: Context): String {
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun triggerRuleWebhook(rule: StandingRule, commandText: String, config: WebhookConfig) {
+        val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
+        BiometricCommandGuard.authenticate(
+            context = getApplication(),
+            action = ProtectedCommandAction.FIRE_HTTP_WEBHOOK,
+            config = _uiState.value.settings.biometricGuardConfig,
+            reasonTitle = "Verify Webhook Execution",
+            subtitle = rule.trigger,
+            onAuthorized = {
+                BackgroundTaskOrchestrator.launchTask(
+                    appContext = getApplication(),
+                    title = "Rule Webhook: ${rule.trigger}",
+                    kind = BackgroundTaskKind.WEBHOOK,
+                    totalSteps = 1,
+                    initialStepLabel = config.url.take(40),
+                ) { ctx ->
+                    val res = WebhookBridgeEngine.execute(config, commandText = commandText, ruleTrigger = rule.trigger)
+                    ctx.updateProgress(1, res.message)
+                    val reply = if (res.ok) {
+                        "Done, $title. Webhook responded with ${res.message}."
+                    } else {
+                        "Webhook failed, $title: ${res.message}"
+                    }
+                    viewModelScope.launch(Dispatchers.Main) {
+                        speakLocalReply(reply, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                    }
+                    res.message
+                }
+            },
+            onDenied = { msg ->
+                speakLocalReply(msg, resumeListeningAfter = false)
+            },
+        )
+    }
+
+    fun testWebhookEndpoint(config: WebhookConfig) {
+        BackgroundTaskOrchestrator.launchTask(
+            appContext = getApplication(),
+            title = "Test Webhook",
+            kind = BackgroundTaskKind.WEBHOOK,
+            totalSteps = 1,
+            initialStepLabel = config.url.take(40),
+        ) { ctx ->
+            val res = WebhookBridgeEngine.execute(config, commandText = "test ping", ruleTrigger = "manual_test")
+            ctx.updateProgress(1, res.message)
+            res.message
+        }
+    }
+
+    fun addQuickCallContactFromUri(uri: Uri): Boolean {
+        val app = getApplication<Application>()
+        val contact = QuickCallContactsStore.resolvePickedContact(app, uri) ?: return false
+        QuickCallContactsStore.addOrUpdate(app, contact)
+        return true
+    }
+
+    fun addManualQuickCallContact(name: String, phoneNumber: String): Boolean {
+        if (phoneNumber.isBlank()) return false
+        QuickCallContactsStore.addOrUpdate(
+            getApplication(),
+            QuickCallContact(name = name.ifBlank { phoneNumber }, phoneNumber = phoneNumber),
+        )
+        return true
+    }
+
+    fun removeQuickCallContact(contactId: String) {
+        QuickCallContactsStore.remove(getApplication(), contactId)
+    }
+
+    fun toggleQuickCallShowNumber(contactId: String) {
+        QuickCallContactsStore.toggleShowNumber(getApplication(), contactId)
+    }
+
+    fun requestPinControlDeckWidget(): Boolean =
+        ZioControlDeckWidgetProvider.requestPinWidget(getApplication())
+
+    fun refreshOnDeviceAiStatus() {
+        val status = OnDeviceAiProvider.probeStatus(getApplication())
+        _uiState.update { it.copy(onDeviceAiStatus = status) }
+    }
+
+    fun setGenerativeHudCardsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GENERATIVE_HUD_CARDS, enabled).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(generativeHudCardsEnabled = enabled)) }
+    }
+
+    fun dismissLatestA2uiCard() {
+        _uiState.update { it.copy(latestA2uiCard = null) }
+    }
+
+    fun dockAsFloatingBubble() {
+        val app = getApplication<Application>()
+        val res = ZioBubbleHelper.dockAsFloatingBubble(app)
+        _uiState.update { it.copy(lastBubbleNotice = res.message) }
+        speakLocalReply(res.message, resumeListeningAfter = false)
+    }
+
+    fun clearBubbleNotice() {
+        _uiState.update { it.copy(lastBubbleNotice = null) }
+    }
+
+    fun setDictationStyle(style: DictationStyle) {
+        prefs.edit().putString(KEY_DICTATION_STYLE, style.name).apply()
+        _uiState.update {
+            it.copy(
+                settings = it.settings.copy(dictationStyle = style),
+                rambleDictationState = it.rambleDictationState.copy(style = style),
+            )
+        }
+    }
+
+    fun startRambleDictation(style: DictationStyle = _uiState.value.settings.dictationStyle) {
+        awaitingRambleSpeech = true
+        _uiState.update {
+            it.copy(
+                rambleDictationState = RambleDictationState(
+                    active = true,
+                    style = style,
+                    statusBanner = "Listening for dictation (${style.label})…",
+                ),
+            )
+        }
+        TactileHapticEngine.perform(getApplication(), TactilePattern.LISTENING_PULSE, _uiState.value.settings.hapticFeedbackEnabled)
+        speakLocalReply("Go ahead, I am ready to clean up your dictation.", resumeListeningAfter = true)
+    }
+
+    fun processRambleText(rawRamble: String) {
+        val style = _uiState.value.rambleDictationState.style
+        val clean = rawRamble.trim()
+        if (clean.isEmpty()) return
+        awaitingRambleSpeech = false
+        _uiState.update {
+            it.copy(
+                rambleDictationState = it.rambleDictationState.copy(
+                    active = true,
+                    rawTranscript = clean,
+                    isCleaning = true,
+                    statusBanner = "Polishing dictation…",
+                ),
+            )
+        }
+        viewModelScope.launch {
+            val cleaned = if (!_uiState.value.isEffectivelyOffline && checkEngineReadyOrReportError(clean)) {
+                runCatching {
+                    val prompt = RambleDictationEngine.buildGeminiCleanupPrompt(clean, style)
+                    val decision = SmartPromptRouter.route(prompt, proModeEnabled = false)
+                    val res = assistantRepo.streamReply(
+                        userMessage = prompt,
+                        history = emptyList(),
+                        context = currentRuntimeContext(prompt),
+                        decision = decision,
+                        onAttemptReset = {},
+                        onChunk = { _, _ -> },
+                    )
+                    res.text.trim().ifBlank { RambleDictationEngine.cleanLocally(clean, style) }
+                }.getOrElse { RambleDictationEngine.cleanLocally(clean, style) }
+            } else {
+                RambleDictationEngine.cleanLocally(clean, style)
+            }
+
+            val app = getApplication<Application>()
+            val a11yService = com.example.accessibility.ScreenControlBus.currentService()
+            val injection = a11yService?.injectDictationText(cleaned, showToastFallback = true)
+            val outcome = when {
+                injection?.injectedIntoField == true -> DictationInjectionOutcome.ACCESSIBILITY_INJECTED
+                injection?.copiedToClipboard == true || RambleDictationEngine.copyToClipboardFallback(app, cleaned) ->
+                    DictationInjectionOutcome.CLIPBOARD_COPIED
+                else -> DictationInjectionOutcome.READY_IN_APP
+            }
+            val banner = when (outcome) {
+                DictationInjectionOutcome.ACCESSIBILITY_INJECTED -> "Injected cleaned dictation into active field."
+                DictationInjectionOutcome.CLIPBOARD_COPIED -> "Copied cleaned dictation to clipboard."
+                DictationInjectionOutcome.READY_IN_APP -> "Cleaned dictation ready."
+            }
+            _uiState.update {
+                it.copy(
+                    rambleDictationState = it.rambleDictationState.copy(
+                        active = true,
+                        rawTranscript = clean,
+                        cleanedText = cleaned,
+                        isCleaning = false,
+                        lastOutcome = outcome,
+                        statusBanner = banner,
+                    ),
+                )
+            }
+            TactileHapticEngine.perform(app, TactilePattern.ACTION_CONFIRM, _uiState.value.settings.hapticFeedbackEnabled)
+            speakLocalReply(banner, resumeListeningAfter = false)
+        }
+    }
+
+    fun reinjectRambleDictation() {
+        val text = _uiState.value.rambleDictationState.cleanedText
+        if (text.isBlank()) return
+        val app = getApplication<Application>()
+        val a11yService = com.example.accessibility.ScreenControlBus.currentService()
+        val injection = a11yService?.injectDictationText(text, showToastFallback = true)
+        val injected = injection?.injectedIntoField == true
+        val copied = injection?.copiedToClipboard == true || (!injected && RambleDictationEngine.copyToClipboardFallback(app, text))
+        val banner = when {
+            injected -> "Re-injected into active input."
+            copied -> "Copied to clipboard."
+            else -> "Ready."
+        }
+        _uiState.update {
+            it.copy(
+                rambleDictationState = it.rambleDictationState.copy(
+                    statusBanner = banner,
+                    lastOutcome = if (injected) DictationInjectionOutcome.ACCESSIBILITY_INJECTED else DictationInjectionOutcome.CLIPBOARD_COPIED,
+                ),
+            )
+        }
+    }
+
+    fun cancelRambleDictation() {
+        awaitingRambleSpeech = false
+        _uiState.update {
+            it.copy(rambleDictationState = RambleDictationState(style = it.settings.dictationStyle))
+        }
+    }
+
+    fun toggleFreezeCameraFrame() {
+        val currentFrozen = _uiState.value.frozenCameraBitmap
+        if (currentFrozen != null) {
+            _uiState.update {
+                it.copy(
+                    frozenCameraBitmap = null,
+                    arVisionBoxes = emptyList(),
+                    selectedArBoxId = null,
+                )
+            }
+        } else {
+            val snap = latestCameraFrame
+            if (snap == null) {
+                setLiveNotice("Camera feed is warming up. Try freezing in a moment.")
+                return
+            }
+            _uiState.update { it.copy(frozenCameraBitmap = snap) }
+            startArCameraScan("Scan and label the key parts in this frame.")
+        }
+    }
+
+    fun selectArBox(box: ArVisionTargetBox) {
+        _uiState.update { it.copy(selectedArBoxId = box.id) }
+        TactileHapticEngine.perform(getApplication(), TactilePattern.LISTENING_PULSE, _uiState.value.settings.hapticFeedbackEnabled)
+        if (box.summary.isNotBlank()) {
+            setLiveNotice("${box.label}: ${box.summary}")
+        }
+    }
+
+    fun startArCameraScan(prompt: String) {
+        val live = _uiState.value.liveState
+        if (!live.active) {
+            enterLiveMode()
+        }
+        if (!live.cameraSharing) {
+            setLiveCameraSharing(true)
+        }
+        val frame = _uiState.value.frozenCameraBitmap ?: latestCameraFrame
+        if (frame == null) {
+            setLiveNotice("Camera warming up for AR Vision HUD…")
+            return
+        }
+        val scanPrompt = prompt.trim().ifEmpty { "Scan this and highlight key parts" }
+        sendLiveMultimodalTurn(
+            displayText = scanPrompt,
+            aiPrompt = scanPrompt,
+            viaVoice = false,
+            attachedBitmap = frame,
+            fileBytes = null,
+            fileMimeType = null,
+            userCard = LiveVisualCard.PhotoCard(label = "AR Vision Scan", preview = frame),
+        )
+    }
+
+    fun setBiometricGuardEnabled(enabled: Boolean) {
+        val updated = _uiState.value.settings.biometricGuardConfig.copy(masterEnabled = enabled)
+        BiometricCommandGuard.saveConfig(getApplication(), updated)
+        _uiState.update { it.copy(settings = it.settings.copy(biometricGuardConfig = updated)) }
+    }
+
+    fun setBiometricGuardAction(action: ProtectedCommandAction, protected: Boolean) {
+        val updated = _uiState.value.settings.biometricGuardConfig.withActionToggled(action, protected)
+        BiometricCommandGuard.saveConfig(getApplication(), updated)
+        _uiState.update { it.copy(settings = it.settings.copy(biometricGuardConfig = updated)) }
+    }
+
+    fun testSpatialHaptics() {
+        val app = getApplication<Application>()
+        TactileHapticEngine.perform(app, TactilePattern.ORB_WAKE, enabled = true)
+        playHudSound(HudSoundCue.CONFIRM_TONE)
+        _uiState.update {
+            it.copy(
+                spatialAudioSupported = HudSoundEngine.isSpatialAudioActive(app),
+                tactilePrimitivesSupported = TactileHapticEngine.supportsRichPrimitives(app),
+            )
+        }
+    }
+
+    fun addAmbientTriggerRule(rule: AmbientContextTriggerRule) {
+        val current = _uiState.value.ambientTriggerRules
+        val updated = (listOf(rule) + current.filterNot { it.id == rule.id }).take(25)
+        NfcContextTriggerEngine.saveRules(prefs, updated)
+        _uiState.update { it.copy(ambientTriggerRules = updated) }
+    }
+
+    fun toggleAmbientTriggerRule(ruleId: String) {
+        val updated = _uiState.value.ambientTriggerRules.map {
+            if (it.id == ruleId) it.copy(enabled = !it.enabled) else it
+        }
+        NfcContextTriggerEngine.saveRules(prefs, updated)
+        _uiState.update { it.copy(ambientTriggerRules = updated) }
+    }
+
+    fun deleteAmbientTriggerRule(ruleId: String) {
+        val updated = _uiState.value.ambientTriggerRules.filterNot { it.id == ruleId }
+        NfcContextTriggerEngine.saveRules(prefs, updated)
+        _uiState.update { it.copy(ambientTriggerRules = updated) }
+    }
+
+    fun prepareNfcWrite(uri: String?) {
+        _uiState.update { it.copy(pendingNfcWriteUri = uri) }
+    }
+
+    fun handleNfcPayloadUri(rawUri: String?) {
+        val payload = NfcContextTriggerEngine.parseNfcUri(rawUri) ?: return
+        TactileHapticEngine.perform(getApplication(), TactilePattern.ORB_WAKE, _uiState.value.settings.hapticFeedbackEnabled)
+        when (payload) {
+            is ZioNfcPayload.RunRoutine -> {
+                val found = _uiState.value.routines.firstOrNull {
+                    it.id == payload.routineId || it.title.equals(payload.routineId, ignoreCase = true)
+                }
+                if (found != null) {
+                    executeRoutine(found)
+                } else {
+                    submitTextQuery("Run routine ${payload.routineId}")
+                }
+            }
+            ZioNfcPayload.StartStudyGuard -> {
+                val mins = _uiState.value.focusGuardState.totalMinutes.coerceAtLeast(15)
+                startFocusGuardSession(mins)
+                openFocusGuardScreen()
+                speakLocalReply("Study Guard started via NFC tag for $mins minutes.", resumeListeningAfter = false)
+            }
+            is ZioNfcPayload.RunCommand -> {
+                submitTextQuery(payload.command)
+            }
+        }
+    }
+
+    fun setCompanionLoopbackEnabled(enabled: Boolean) {
+        ZioCompanionBridge.setLoopbackEnabled(enabled)
+        publishCompanionSnapshot(_uiState.value)
+    }
+
+    fun simulateCompanionCommand(type: CompanionCommandType, argument: String = "") {
+        ZioCompanionBridge.simulateInboundCommand(type, argument)
+    }
+
+    private fun handleCompanionCommand(packet: CompanionCommandPacket) {
+        when (packet.type) {
+            CompanionCommandType.TRIGGER_VOICE -> onAssistTriggered(packet.argument)
+            CompanionCommandType.TOGGLE_WHISPER -> {
+                val target = !_uiState.value.isWhisperModeActive
+                setActiveStylePreset(if (target) "whisper_mode" else "british_butler")
+            }
+            CompanionCommandType.RUN_ROUTINE -> {
+                val found = _uiState.value.routines.firstOrNull {
+                    it.id == packet.argument || it.title.equals(packet.argument, ignoreCase = true)
+                }
+                if (found != null) executeRoutine(found)
+                else if (packet.argument.isNotBlank()) submitTextQuery(packet.argument)
+            }
+            CompanionCommandType.STOP_LIVE -> {
+                if (_uiState.value.liveState.active) exitLiveMode() else stop()
+            }
+        }
+    }
+
+    private fun publishCompanionSnapshot(st: VoiceUiState) {
+        val statusLabel = when {
+            st.liveState.active -> "LIVE"
+            st.isListening -> "LISTENING"
+            st.status == VoiceEngineStatus.THINKING -> "THINKING"
+            st.status == VoiceEngineStatus.SPEAKING -> "SPEAKING"
+            else -> "STANDBY"
+        }
+        val shortReply = st.assistantReply.ifBlank { st.lastUserCommand }.take(120)
+        val a2uiTitle = st.latestA2uiCard?.title.orEmpty()
+        val a2uiCount = st.latestA2uiCard?.blocks?.size ?: 0
+        val timerLabel = if (st.focusGuardState.active) {
+            val mins = (st.focusGuardState.remainingSeconds / 60).coerceAtLeast(0)
+            "Focus ${mins}m"
+        } else {
+            st.activeTimers.firstOrNull()?.label.orEmpty()
+        }
+        val sig = "$statusLabel|${st.isListening}|${st.isWhisperModeActive}|$shortReply|$a2uiTitle|$a2uiCount|$timerLabel"
+        if (sig == lastCompanionSnapshotSignature) return
+        lastCompanionSnapshotSignature = sig
+        ZioCompanionBridge.publishSnapshot(
+            ZioHudSnapshotPacket(
+                statusLabel = statusLabel,
+                isListening = st.isListening,
+                isWhisperMode = st.isWhisperModeActive,
+                shortReply = shortReply,
+                a2uiTitle = a2uiTitle.ifBlank { null },
+                a2uiBlockCount = a2uiCount,
+                activeTimerLabel = timerLabel.ifBlank { null },
+            ),
+        )
+    }
+
+    private fun isVipRecipient(rawRecipient: String): Boolean {
+        val norm = rawRecipient.trim().lowercase(Locale.US)
+        if (norm.isEmpty()) return false
+        val quickCallMatch = _uiState.value.quickCallContacts.any {
+            it.name.lowercase(Locale.US).contains(norm) || norm.contains(it.name.lowercase(Locale.US))
+        }
+        val relMatch = _uiState.value.settings.relationships.keys.any {
+            it.lowercase(Locale.US) == norm || norm.contains(it.lowercase(Locale.US))
+        }
+        return quickCallMatch || relMatch || norm in setOf("boss", "mom", "dad", "wife", "husband")
+    }
+
+    private fun registerAmbientContextReceiver(app: Application) {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_HEADSET_PLUG)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val act = intent?.action ?: return
+                val (type, desc) = when (act) {
+                    Intent.ACTION_POWER_CONNECTED -> AmbientTriggerType.CHARGER_CONNECTED to "charger plugged"
+                    Intent.ACTION_HEADSET_PLUG -> {
+                        val state = intent.getIntExtra("state", 0)
+                        if (state != 1) return
+                        AmbientTriggerType.BLUETOOTH_AUDIO_CONNECTED to "wired headset"
+                    }
+                    BluetoothDevice.ACTION_ACL_CONNECTED -> AmbientTriggerType.BLUETOOTH_AUDIO_CONNECTED to "bluetooth audio"
+                    else -> return
+                }
+                viewModelScope.launch(Dispatchers.Main) {
+                    val current = _uiState.value.ambientTriggerRules
+                    val (updated, fired) = NfcContextTriggerEngine.evaluateAmbientRules(current, type, desc)
+                    if (fired.isNotEmpty()) {
+                        NfcContextTriggerEngine.saveRules(prefs, updated)
+                        _uiState.update { it.copy(ambientTriggerRules = updated) }
+                        fired.forEach { rule ->
+                            val routine = _uiState.value.routines.firstOrNull {
+                                it.id.equals(rule.routineOrCommand, ignoreCase = true) ||
+                                    it.title.equals(rule.routineOrCommand, ignoreCase = true)
+                            }
+                            if (routine != null) {
+                                executeRoutine(routine)
+                            } else {
+                                submitTextQuery(rule.routineOrCommand)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ambientContextReceiver = receiver
+        runCatching {
+            ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        }
     }
 
     private fun buildNotificationCatchUpText(): String {
@@ -4786,7 +7804,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             text = replyText,
             routeLabel = "LOCAL",
         )
-        if (_uiState.value.liveState.active && !skipLiveAppend) {
+        if (!skipLiveAppend) {
             appendLiveMessage(sender = LiveMessageSender.JARVIS, text = replyText)
         }
         _uiState.update {
@@ -4900,19 +7918,19 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             active = false
             WakeWordBus.isActiveListeningInApp = false
+            cancelIdleAutoOffTimer()
             targetLevel = 0f
+            val shouldDismiss = dismissAfterSpeech
+            dismissAfterSpeech = false
             _uiState.update {
                 it.copy(
                     isListening = false,
-                    status = if (it.liveState.active) VoiceEngineStatus.IDLE else standbyOrIdleStatus(),
+                    status = VoiceEngineStatus.IDLE,
                 )
             }
-            if (!_uiState.value.liveState.active && _uiState.value.settings.wakeWordEnabled && hasRecordAudioPermission()) {
-                try {
-                    WakeWordService.resumeStandby(getApplication())
-                } catch (_: Exception) {
-                    // Ignored.
-                }
+            if (shouldDismiss) {
+                releaseAllAudioFocus()
+                _dismissToPreviousAppEvents.tryEmit(Unit)
             }
         }
     }
@@ -4923,33 +7941,21 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         lockAfterSpeech = false
         active = false
         WakeWordBus.isActiveListeningInApp = false
+        cancelIdleAutoOffTimer()
         stopAllVoiceOutput()
         targetLevel = 0f
         _uiState.update {
             it.copy(
                 isListening = false,
-                status = if (it.liveState.active) VoiceEngineStatus.IDLE else standbyOrIdleStatus(),
+                status = VoiceEngineStatus.IDLE,
                 aiError = message,
                 lastFailedPrompt = failedPrompt ?: it.lastFailedPrompt,
             )
         }
         recordConsoleEntry(ConsoleEntryKind.SYSTEM, "Error: $message")
-        if (!_uiState.value.liveState.active && _uiState.value.settings.wakeWordEnabled && hasRecordAudioPermission()) {
-            try {
-                WakeWordService.resumeStandby(getApplication())
-            } catch (_: Exception) {
-                // Ignored.
-            }
-        }
     }
 
-    private fun standbyOrIdleStatus(): VoiceEngineStatus {
-        return if (_uiState.value.settings.wakeWordEnabled) {
-            VoiceEngineStatus.WAKE_STANDBY
-        } else {
-            VoiceEngineStatus.IDLE
-        }
-    }
+    private fun standbyOrIdleStatus(): VoiceEngineStatus = VoiceEngineStatus.IDLE
 
     private fun appendLiveMessage(
         sender: LiveMessageSender,
@@ -4982,37 +7988,63 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun finalizeStreamingLiveMessage(messageId: String, finalText: String) {
+    private fun finalizeStreamingLiveMessage(
+        messageId: String,
+        finalText: String,
+        card: LiveVisualCard? = null,
+    ) {
         _uiState.update { current ->
             current.copy(
                 liveMessages = current.liveMessages.map { msg ->
-                    if (msg.id == messageId) msg.copy(text = finalText, isStreaming = false) else msg
+                    if (msg.id == messageId) {
+                        msg.copy(
+                            text = finalText,
+                            card = card ?: msg.card,
+                            isStreaming = false,
+                        )
+                    } else {
+                        msg
+                    }
                 },
             )
         }
     }
 
     private fun appendHistoryWithRetention(userPrompt: String, modelReply: String) {
-        conversationHistory.add(content("user") { text(userPrompt) })
-        conversationHistory.add(content("model") { text(modelReply) })
-        val cap = if (_uiState.value.liveState.active) MAX_LIVE_HISTORY_MESSAGES else MAX_HISTORY_MESSAGES
-        while (conversationHistory.size > cap) {
-            val evicted = conversationHistory.removeAt(0)
-            val snippet = evicted.parts
-                .filterIsInstance<com.google.firebase.ai.type.TextPart>()
-                .joinToString(" ") { it.text }
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .take(100)
-            if (snippet.isNotEmpty()) {
-                if (rollingSummary.isNotEmpty()) rollingSummary.append(" | ")
-                rollingSummary.append(snippet)
-                if (rollingSummary.length > MAX_ROLLING_SUMMARY_CHARS) {
-                    val keepFrom = rollingSummary.length - MAX_ROLLING_SUMMARY_CHARS
-                    rollingSummary.delete(0, keepFrom)
-                }
-            }
+        val cleanUser = userPrompt.trim()
+        val cleanReply = modelReply.trim()
+        if (!ChatHistoryNormalizer.isUsableTurn("user", cleanUser) ||
+            !ChatHistoryNormalizer.isUsableTurn("model", cleanReply)
+        ) {
+            return
         }
+        val now = System.currentTimeMillis()
+        val sessionId = activeChatSession.sessionId
+        val updatedTurns = activeChatSession.turns + listOf(
+            ChatTurn(sessionId = sessionId, role = "user", text = cleanUser, timestampMillis = now),
+            ChatTurn(sessionId = sessionId, role = "model", text = cleanReply, timestampMillis = now + 1L),
+        )
+        val trimmed = RollingSummaryEngine.trimIfNeeded(
+            turns = updatedTurns,
+            existingSummary = rollingSummary.toString(),
+            maxRawTurns = RollingSummaryEngine.MAX_RAW_TURNS_BEFORE_SUMMARIZE,
+            maxSummaryChars = RollingSummaryEngine.MAX_ROLLING_SUMMARY_CHARS,
+        )
+        activeChatSession = activeChatSession.copy(
+            turns = trimmed.keptTurns,
+            rollingSummary = trimmed.rollingSummary,
+            updatedAtMillis = now + 1L,
+        )
+        rollingSummary.setLength(0)
+        rollingSummary.append(trimmed.rollingSummary)
+        conversationHistory.clear()
+        conversationHistory.addAll(
+            ChatHistoryNormalizer.toContentList(
+                activeChatSession.turns,
+                maxTurns = ChatHistoryNormalizer.DEFAULT_MAX_TURNS,
+            ),
+        )
+        chatHistoryStore.save(activeChatSession)
         _uiState.update { current ->
             current.copy(
                 liveState = current.liveState.copy(
@@ -5214,7 +8246,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             showWaveformOnHome = prefs.getBoolean(KEY_SHOW_WAVEFORM, true),
             showTelemetryOnHome = prefs.getBoolean(KEY_SHOW_TELEMETRY, false),
             showTranscriptOnHome = prefs.getBoolean(KEY_SHOW_TRANSCRIPT, false),
-            wakeWordEnabled = prefs.getBoolean(WakeWordContract.KEY_WAKE_ENABLED, false),
+            wakeWordEnabled = false,
             wakePhrase = wakePhrase,
             ttsEnabled = prefs.getBoolean(KEY_TTS_ENABLED, true),
             neuralVoiceEnabled = prefs.getBoolean(KEY_NEURAL_VOICE_ENABLED, true),
@@ -5272,6 +8304,60 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             macroStepTimeout = macroTimeout,
             customAppMacros = CustomAppMacrosCodec.decodeJson(prefs.getString(KEY_CUSTOM_MACROS_JSON, null)),
             apiEngineMode = apiEngineMode,
+            activeVoiceName = prefs.getString(KEY_ACTIVE_VOICE_NAME, "Charon").orEmpty().ifBlank { "Charon" },
+            favoriteVoices = prefs.getStringSet(KEY_FAVORITE_VOICES, emptySet()) ?: emptySet(),
+            selectedOfflineVoiceId = prefs.getString(KEY_OFFLINE_VOICE_ID, "").orEmpty(),
+            offlinePitch = prefs.getFloat(KEY_OFFLINE_PITCH, 1.0f).coerceIn(0.5f, 1.5f),
+            offlineSpeed = prefs.getFloat(KEY_OFFLINE_SPEED, 1.0f).coerceIn(0.5f, 2.0f),
+            activePresetId = prefs.getString(KEY_ACTIVE_PRESET_ID, "british_butler").orEmpty().ifBlank { "british_butler" },
+            customAccent = prefs.getString(KEY_CUSTOM_ACCENT, "Neutral").orEmpty(),
+            customEmotion = prefs.getString(KEY_CUSTOM_EMOTION, "Normal").orEmpty(),
+            customIntensity = prefs.getString(KEY_CUSTOM_INTENSITY, "Balanced").orEmpty(),
+            customFreeformPrompt = prefs.getString(KEY_CUSTOM_FREEFORM, "").orEmpty(),
+            autoWhisperAtNight = prefs.getBoolean(KEY_AUTO_WHISPER, true),
+            autoWhisperStartHour = prefs.getInt(KEY_AUTO_WHISPER_START, 22),
+            autoWhisperEndHour = prefs.getInt(KEY_AUTO_WHISPER_END, 7),
+            preWhisperPresetId = prefs.getString(KEY_PRE_WHISPER_PRESET, "").orEmpty(),
+            soundPack = SoundPack.entries.firstOrNull { it.name == prefs.getString(KEY_SOUND_PACK, SoundPack.MK2_JARVIS.name) } ?: SoundPack.MK2_JARVIS,
+            sfxVolume = prefs.getFloat(KEY_SFX_VOLUME, 0.85f).coerceIn(0f, 1f),
+            syncOrbVisualPulses = prefs.getBoolean(KEY_SYNC_PULSES, true),
+            hapticFeedbackEnabled = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true),
+            whisperSfxBehavior = WhisperSfxBehavior.entries.firstOrNull { it.name == prefs.getString(KEY_WHISPER_SFX_BEHAVIOR, WhisperSfxBehavior.MUTE_ALL.name) } ?: WhisperSfxBehavior.MUTE_ALL,
+            respectPhoneSilentMode = prefs.getBoolean(KEY_RESPECT_SILENT_MODE, true),
+            cueToggles = decodeCueToggles(prefs.getString(KEY_CUE_TOGGLES_JSON, null)),
+            customSwitchOffWords = SwitchOffWordMatcher.decodeCustomWords(
+                prefs.getString(SwitchOffWordContract.KEY_CUSTOM_SWITCH_OFF_JSON, null),
+            ),
+            disabledDefaultSwitchOffWords = prefs.getStringSet(
+                SwitchOffWordContract.KEY_DISABLED_DEFAULT_SWITCH_OFF,
+                emptySet(),
+            )?.toSet() ?: emptySet(),
+            idleAutoOffSeconds = prefs.getInt(
+                SwitchOffWordContract.KEY_IDLE_AUTO_OFF_SECONDS,
+                IdleAutoOffOption.SEC_30.seconds,
+            ),
+            speakSwitchOffSignOff = prefs.getBoolean(SwitchOffWordContract.KEY_SPEAK_SIGN_OFF, true),
+            showLowerScreenOrbInBackground = prefs.getBoolean(LiveSessionController.KEY_SHOW_ORB_BACKGROUND, true),
+            keepLiveRunningWhenScreenOff = prefs.getBoolean(LiveSessionController.KEY_KEEP_LIVE_SCREEN_OFF, true),
+            showLiveSubtitlePill = prefs.getBoolean(LiveSessionController.KEY_SHOW_SUBTITLE_PILL, true),
+            floatingOrbSize = FloatingOrbSize.fromName(
+                prefs.getString(LiveSessionController.KEY_ORB_SIZE, FloatingOrbSize.STANDARD.name),
+            ),
+            floatingOrbBottomMarginDp = prefs.getInt(LiveSessionController.KEY_ORB_BOTTOM_MARGIN_DP, 24).coerceIn(0, 120),
+            etiquette = RespectEtiquetteEngine.loadConfig(prefs),
+            autoReply = AutoReplyEngine.loadConfig(prefs),
+            earbudReadout = EarbudReadoutCoordinator.loadConfig(prefs),
+            usePreviousChatsAndMemory = prefs.getBoolean(KEY_USE_PREV_CHATS_MEMORY, prefs.getBoolean(KEY_EPISODIC_MEMORY_ENABLED, true)),
+            autoLearnFactsFromChats = prefs.getBoolean(KEY_AUTO_LEARN_FACTS, true),
+            continueLastChatOnOpen = prefs.getBoolean(KEY_CONTINUE_LAST_CHAT, true),
+            crossChatMemoryEnabled = prefs.getBoolean(KEY_CROSS_CHAT_MEMORY, true),
+            customMasterPrompt = prefs.getString(KEY_CUSTOM_MASTER_PROMPT, "").orEmpty(),
+            applyCustomPromptEnabled = prefs.getBoolean(KEY_APPLY_CUSTOM_PROMPT, true),
+            showPipelineTrace = prefs.getBoolean(KEY_SHOW_PIPELINE_TRACE, false),
+            generativeHudCardsEnabled = prefs.getBoolean(KEY_GENERATIVE_HUD_CARDS, true),
+            dictationStyle = DictationStyle.entries.firstOrNull {
+                it.name == prefs.getString(KEY_DICTATION_STYLE, DictationStyle.CLEAN_CASUAL.name)
+            } ?: DictationStyle.CLEAN_CASUAL,
         )
     }
 
@@ -5337,6 +8423,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 val next = (prev + (target - prev) * factor).coerceIn(0f, 100f)
                 smoothedLevel = next
                 _liveAudioLevel.value = next
+                if (_uiState.value.liveState.active) {
+                    LiveSessionController.updateAudioLevel(next)
+                }
 
                 val stepMs = if (_uiState.value.settings.targetFps == TargetFps.FPS_30) 32L else 16L
                 delay(stepMs)
@@ -5462,6 +8551,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     ?.trim()
                     .orEmpty()
                 val shown = if (partial.isNotEmpty()) previewAutoCorrect(partial).corrected else ""
+                if (partial.isNotEmpty()) resetIdleAutoOffTimer()
                 _uiState.update { it.copy(interim = shown) }
             }
 
@@ -5586,6 +8676,15 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
+        ambientContextReceiver?.let { r ->
+            runCatching { getApplication<Application>().unregisterReceiver(r) }
+        }
+        ambientContextReceiver = null
+        ZioAppFunctionRegistry.unregisterHost(appFunctionHost)
+        LiveSessionController.detachHostBridge(liveHostBridge)
+        liveInterpreterEngine.release()
+        earbudReadoutJob?.cancel()
+        audioOutputMonitor.release()
         cloudObserverJob?.cancel()
         cloudProfileSyncJob?.cancel()
         activeMacroRunner?.abort()
@@ -5635,12 +8734,43 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         private const val KEY_ORB_THEME = "appearance_orb_theme"
         private const val KEY_AUTO_LOCKDOWN_ALERT = "appearance_auto_lockdown_alert"
         private const val KEY_SOUND_FX_ENABLED = "audio_sound_fx_enabled"
+        private const val KEY_ACTIVE_VOICE_NAME = "voice_active_voice_name"
+        private const val KEY_FAVORITE_VOICES = "voice_favorite_voices_set"
+        private const val KEY_OFFLINE_VOICE_ID = "voice_offline_voice_id"
+        private const val KEY_OFFLINE_PITCH = "voice_offline_pitch"
+        private const val KEY_OFFLINE_SPEED = "voice_offline_speed"
+        private const val KEY_ACTIVE_PRESET_ID = "voice_active_preset_id"
+        private const val KEY_CUSTOM_ACCENT = "voice_custom_accent"
+        private const val KEY_CUSTOM_EMOTION = "voice_custom_emotion"
+        private const val KEY_CUSTOM_INTENSITY = "voice_custom_intensity"
+        private const val KEY_CUSTOM_FREEFORM = "voice_custom_freeform"
+        private const val KEY_AUTO_WHISPER = "voice_auto_whisper_at_night"
+        private const val KEY_AUTO_WHISPER_START = "voice_auto_whisper_start_hour"
+        private const val KEY_AUTO_WHISPER_END = "voice_auto_whisper_end_hour"
+        private const val KEY_PRE_WHISPER_PRESET = "voice_pre_whisper_preset_id"
+        private const val KEY_SOUND_PACK = "audio_sound_pack"
+        private const val KEY_SFX_VOLUME = "audio_sfx_volume"
+        private const val KEY_SYNC_PULSES = "audio_sync_visual_pulses"
+        private const val KEY_HAPTIC_FEEDBACK = "audio_haptic_feedback_enabled"
+        private const val KEY_WHISPER_SFX_BEHAVIOR = "audio_whisper_sfx_behavior"
+        private const val KEY_RESPECT_SILENT_MODE = "audio_respect_phone_silent_mode"
+        private const val KEY_CUE_TOGGLES_JSON = "audio_cue_toggles_json"
+        private const val KEY_EXTENDED_GEMINI_VOICES_JSON = "voice_extended_gemini_voices_json"
         private const val KEY_SMART_CLIPBOARD = "skill_smart_clipboard"
         private const val KEY_DESK_DOCK_DIM = "display_desk_dock_dim"
         private const val KEY_USER_NAME = "persona_user_name"
         private const val KEY_USER_CITY = "persona_user_city"
         private const val KEY_ASSISTANT_TONE = "persona_tone"
         private const val KEY_EPISODIC_MEMORY_ENABLED = "persona_episodic_memory_enabled"
+        private const val KEY_USE_PREV_CHATS_MEMORY = "memory_use_previous_chats"
+        private const val KEY_AUTO_LEARN_FACTS = "memory_auto_learn_facts"
+        private const val KEY_CONTINUE_LAST_CHAT = "memory_continue_last_chat"
+        private const val KEY_CROSS_CHAT_MEMORY = "memory_cross_chat_enabled"
+        private const val KEY_CUSTOM_MASTER_PROMPT = "pipeline_custom_master_prompt"
+        private const val KEY_APPLY_CUSTOM_PROMPT = "pipeline_apply_custom_prompt"
+        private const val KEY_SHOW_PIPELINE_TRACE = "pipeline_show_pipeline_trace"
+        private const val KEY_GENERATIVE_HUD_CARDS = "ui_generative_hud_cards_enabled"
+        private const val KEY_DICTATION_STYLE = "voice_dictation_style"
         private const val KEY_AUTO_CORRECT_VOICE = "voice_auto_correct_enabled"
         private const val KEY_CUSTOM_WORD_FIXES = "voice_custom_word_fixes_json"
         private const val KEY_MOTION_FLIP_STANDBY = "motion_flip_standby"
@@ -5695,6 +8825,68 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             val syllable = abs(sin(t * 10.7)) * (0.55 + 0.45 * abs(sin(t * 2.9)))
             val shimmer = 0.8 + 0.2 * sin(t * 23.3) * sin(t * 11.7)
             return min(100.0, envelope * syllable * shimmer * 120.0 + 4.0 * envelope).toFloat()
+        }
+
+        private fun encodeCueToggles(map: Map<HudSoundCue, Boolean>): String {
+            val obj = JSONObject()
+            map.forEach { (k, v) -> obj.put(k.name, v) }
+            return obj.toString()
+        }
+
+        private fun decodeCueToggles(raw: String?): Map<HudSoundCue, Boolean> {
+            val base = defaultHudCueToggles().toMutableMap()
+            if (raw.isNullOrBlank()) return base
+            return try {
+                val obj = JSONObject(raw)
+                HudSoundCue.entries.forEach { cue ->
+                    if (obj.has(cue.name)) {
+                        base[cue] = obj.optBoolean(cue.name, true)
+                    }
+                }
+                base
+            } catch (_: Exception) {
+                base
+            }
+        }
+
+        private fun encodeExtendedVoices(voices: List<ExtendedGeminiVoice>): String {
+            val arr = JSONArray()
+            voices.forEach { v ->
+                arr.put(
+                    JSONObject()
+                        .put("name", v.name)
+                        .put("gender", v.gender)
+                        .put("accent", v.accent)
+                        .put("pitch", v.pitch)
+                        .put("languageCode", v.languageCode),
+                )
+            }
+            return arr.toString()
+        }
+
+        private fun decodeExtendedVoices(raw: String?): List<ExtendedGeminiVoice> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return try {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val name = obj.optString("name", "").trim()
+                        if (name.isEmpty()) continue
+                        add(
+                            ExtendedGeminiVoice(
+                                name = name,
+                                gender = obj.optString("gender", "neutral"),
+                                accent = obj.optString("accent", "standard"),
+                                pitch = obj.optString("pitch", "balanced"),
+                                languageCode = obj.optString("languageCode", "en-US"),
+                            ),
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
     }
 }

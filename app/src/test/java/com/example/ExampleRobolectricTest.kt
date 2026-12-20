@@ -158,14 +158,15 @@ class ExampleRobolectricTest {
         vm.setIntrusionBriefingEnabled(false)
         assertFalse(vm.uiState.value.settings.intrusionBriefingEnabled)
 
+        // Continuous background wake-word standby has been replaced by Power-Button Assistant.
         vm.setWakeWordEnabled(true)
-        assertTrue(vm.uiState.value.settings.wakeWordEnabled)
-        assertEquals(VoiceEngineStatus.WAKE_STANDBY, vm.uiState.value.status)
+        assertFalse(vm.uiState.value.settings.wakeWordEnabled)
+        assertEquals(VoiceEngineStatus.IDLE, vm.uiState.value.status)
 
-        vm.onWakeWordTriggered()
+        vm.onAssistTriggered()
         assertTrue(vm.uiState.value.isListening)
         vm.stop()
-        assertEquals(VoiceEngineStatus.WAKE_STANDBY, vm.uiState.value.status)
+        assertEquals(VoiceEngineStatus.IDLE, vm.uiState.value.status)
 
         vm.resetWakePhraseToDefault()
         assertEquals("Hey ZIO", vm.uiState.value.settings.wakePhrase)

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min as minDp
 import com.example.R
+import com.example.system.HudVisualPulse
 import com.example.ui.theme.LocalOrbPalette
 import com.example.voice.TargetFps
 import kotlin.math.PI
@@ -186,6 +187,8 @@ fun VoiceOrb(
     highDetail: Boolean,
     modifier: Modifier = Modifier,
     calmMode: Boolean = false,
+    visualPulse: HudVisualPulse = HudVisualPulse.NONE,
+    stealthWhisperMode: Boolean = false,
 ) {
     val palette = LocalOrbPalette.current
     val latestPalette = rememberUpdatedState(palette)
@@ -194,6 +197,10 @@ fun VoiceOrb(
     val latestTargetFps = rememberUpdatedState(targetFps)
     val latestHighDetail = rememberUpdatedState(highDetail)
     val latestCalmMode = rememberUpdatedState(calmMode)
+    val latestVisualPulse = rememberUpdatedState(visualPulse)
+    val latestWhisperMode = rememberUpdatedState(stealthWhisperMode)
+    val pulseStartTime = remember { mutableFloatStateOf(0f) }
+    val lastPulseKind = remember { androidx.compose.runtime.mutableStateOf(HudVisualPulse.NONE) }
     val cdOrb = stringResource(R.string.cd_voice_orb)
 
     val dustCount = if (highDetail) 72 else 38
@@ -349,12 +356,21 @@ fun VoiceOrb(
             lastBaseSize.floatValue = base
             val sphereR = base * 0.23f
 
+            val whisper = latestWhisperMode.value
+            val glowFactor = if (whisper) 0.42f else 1.0f
+            val pulseKind = latestVisualPulse.value
+            if (pulseKind != lastPulseKind.value) {
+                lastPulseKind.value = pulseKind
+                pulseStartTime.floatValue = t
+            }
+            val pulseAge = (t - pulseStartTime.floatValue).coerceIn(0f, 1.0f)
+
             // 1. Ambient pulsing halo
-            val haloPulse = when {
+            val haloPulse = (when {
                 listening -> 0.85f + 0.15f * sin(t * (2f * PI.toFloat() / 1.6f))
                 calm -> 0.34f + 0.12f * sin(t * 0.65f)
                 else -> 0.55f
-            }
+            }) * glowFactor
             val haloScale = when {
                 listening -> 1.0f + 0.04f * (0.5f + 0.5f * sin(t * 3.9f))
                 calm -> 0.96f + 0.05f * sin(t * 0.65f)
@@ -546,7 +562,7 @@ fun VoiceOrb(
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.0f to Color.White.copy(alpha = (0.85f + 0.15f * lvl).coerceIn(0f, 1f)),
+                        0.0f to Color.White.copy(alpha = ((0.85f + 0.15f * lvl) * glowFactor).coerceIn(0f, 1f)),
                         1.0f to pal.coreHot.copy(alpha = 0f),
                     ),
                     center = center,
@@ -555,6 +571,51 @@ fun VoiceOrb(
                 radius = hotR,
                 center = center,
             )
+
+            // 5. Synced SFX visual pulse overlays
+            when (pulseKind) {
+                HudVisualPulse.WAKE_SHOCKWAVE -> {
+                    val progress = (pulseAge / 0.65f).coerceIn(0f, 1f)
+                    val ringR = sphereR + base * 0.26f * progress
+                    val alpha = (1f - progress) * 0.85f * glowFactor
+                    drawCircle(
+                        color = pal.accent.copy(alpha = alpha),
+                        radius = ringR,
+                        center = center,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = (6f * (1f - progress * 0.5f)).dp.toPx()),
+                    )
+                }
+                HudVisualPulse.LISTENING_BREATH -> {
+                    val breathAlpha = (0.35f + 0.25f * sin(t * 7.5f)) * glowFactor
+                    drawCircle(
+                        color = pal.primary.copy(alpha = breathAlpha.coerceIn(0f, 1f)),
+                        radius = sphereR * (1.28f + 0.08f * sin(t * 5.0f)),
+                        center = center,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx()),
+                    )
+                }
+                HudVisualPulse.CONFIRM_FLASH -> {
+                    val progress = (pulseAge / 0.55f).coerceIn(0f, 1f)
+                    val alpha = (1f - progress) * 0.50f * glowFactor
+                    drawCircle(
+                        color = pal.coreHot.copy(alpha = alpha),
+                        radius = sphereR * (1.15f + 0.55f * progress),
+                        center = center,
+                        blendMode = BlendMode.Plus,
+                    )
+                }
+                HudVisualPulse.LOCKDOWN_CRIMSON -> {
+                    val progress = (pulseAge / 0.65f).coerceIn(0f, 1f)
+                    val crimsonAlpha = ((1f - progress) * 0.85f).coerceIn(0f, 1f)
+                    drawCircle(
+                        color = Color(0xFFFF2B3A).copy(alpha = crimsonAlpha),
+                        radius = sphereR * (1.1f + 0.7f * progress),
+                        center = center,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5.dp.toPx()),
+                    )
+                }
+                HudVisualPulse.NONE -> Unit
+            }
         }
     }
 }

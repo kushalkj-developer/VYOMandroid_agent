@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.live.LiveVisualCard
 import com.example.live.MediaKind
+import com.example.ui.a2ui.ZioDynamicHudCard
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.LocalOrbPalette
@@ -68,8 +69,17 @@ fun LiveVisualCardView(
     onToggleTask: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onExecuteCommand: (String) -> Unit = {},
 ) {
     val palette = LocalOrbPalette.current
+    if (card is LiveVisualCard.DynamicHudCard) {
+        ZioDynamicHudCard(
+            document = card.document,
+            onExecuteCommand = onExecuteCommand,
+            modifier = modifier,
+        )
+        return
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -87,6 +97,7 @@ fun LiveVisualCardView(
             is LiveVisualCard.TaskCard -> TaskCardBody(card, onToggleTask)
             is LiveVisualCard.NoteCard -> NoteCardBody(card)
             is LiveVisualCard.MediaCard -> MediaCardBody(card, onOpenUrl)
+            is LiveVisualCard.DynamicHudCard -> Unit
         }
     }
 }

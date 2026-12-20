@@ -77,11 +77,12 @@ object OfflineFallbackResponder {
         failedUnlockCount: Int,
         cachedWeatherSummary: String?,
         manualOfflineForced: Boolean,
+        etiquetteConfig: RespectEtiquetteConfig? = null,
     ): String {
         val norm = query.lowercase().replace(Regex("[^a-z0-9\\s]"), " ").trim()
         val reason = if (manualOfflineForced) "Offline mode is enabled" else "No internet connection is detected"
 
-        return when {
+        val base = when {
             norm.contains("status") || norm.contains("report") || norm.contains("online") -> {
                 val batteryPart = if (batteryPercent >= 0) {
                     "Battery $batteryPercent percent${if (charging) " and charging" else ""}."
@@ -117,6 +118,11 @@ object OfflineFallbackResponder {
             else -> {
                 "$reason, so cloud AI replies are paused. Core device commands, timers, notes, routines, security scans, and notification summaries remain active locally."
             }
+        }
+        return if (etiquetteConfig != null) {
+            RespectEtiquetteEngine.applyToOfflineReply(base, etiquetteConfig)
+        } else {
+            base
         }
     }
 }

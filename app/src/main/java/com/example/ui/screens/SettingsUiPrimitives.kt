@@ -62,11 +62,14 @@ fun HudSectionLabel(text: String) {
 }
 
 @Composable
-fun HudGlassCard(content: @Composable () -> Unit) {
+fun HudGlassCard(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     val palette = LocalOrbPalette.current
     val shape = RoundedCornerShape(12.dp)
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(CardDark.copy(alpha = 0.88f))

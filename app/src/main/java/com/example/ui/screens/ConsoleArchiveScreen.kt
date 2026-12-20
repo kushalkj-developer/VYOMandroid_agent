@@ -90,6 +90,7 @@ import java.util.Locale
 fun ConsoleArchiveContent(
     state: VoiceUiState,
     viewModel: VoiceEngineViewModel,
+    onContinueBranch: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -359,6 +360,11 @@ fun ConsoleArchiveContent(
                         expanded = expanded,
                         isActive = isActiveBranch,
                         onToggleExpand = { expandedMap[branch.id] = !(expandedMap[branch.id] == true) },
+                        onContinueBranch = {
+                            if (viewModel.loadConsoleBranchIntoActiveContext(branch.id)) {
+                                onContinueBranch()
+                            }
+                        },
                         onShareBranch = { viewModel.shareConsoleBranch(context, branch) },
                         onRequestDeleteBranch = { pendingDeleteBranch = branch },
                         onDeleteEntry = { entryId -> viewModel.deleteConsoleEntry(branch.id, entryId) },
@@ -490,6 +496,7 @@ private fun ConsoleBranchCard(
     expanded: Boolean,
     isActive: Boolean,
     onToggleExpand: () -> Unit,
+    onContinueBranch: () -> Unit,
     onShareBranch: () -> Unit,
     onRequestDeleteBranch: () -> Unit,
     onDeleteEntry: (String) -> Unit,
@@ -562,12 +569,24 @@ private fun ConsoleBranchCard(
                 )
             }
 
-            // Branch quick actions row (share + delete sub-branch)
+            // Branch quick actions row (continue + share + delete sub-branch)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                TextButton(
+                    onClick = onContinueBranch,
+                    enabled = branch.entries.isNotEmpty(),
+                    colors = ButtonDefaults.textButtonColors(contentColor = palette.accent),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("console_continue_branch_${branch.id}"),
+                ) {
+                    Text(
+                        text = if (isActive) "Active Thread" else "Continue Chat",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = onShareBranch,
                     enabled = branch.entries.isNotEmpty(),
@@ -590,6 +609,7 @@ private fun ConsoleBranchCard(
                         tint = DestructiveRed,
                         modifier = Modifier.size(20.dp),
                     )
+                }
                 }
             }
 

@@ -41,8 +41,9 @@ class JarvisWidgetProvider : AppWidgetProvider() {
                 ?: WakeWordContract.DEFAULT_WAKE_PHRASE
 
             val speakIntent = Intent(context, MainActivity::class.java).apply {
+                action = Intent.ACTION_ASSIST
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(WakeWordContract.EXTRA_WAKE_TRIGGERED, true)
+                putExtra(com.example.voice.SwitchOffWordContract.EXTRA_ASSIST_TRIGGERED, true)
             }
             val speakPi = PendingIntent.getActivity(
                 context,
@@ -63,7 +64,7 @@ class JarvisWidgetProvider : AppWidgetProvider() {
             )
 
             val views = RemoteViews(context.packageName, R.layout.widget_jarvis).apply {
-                setTextViewText(R.id.widget_subtitle, "Ready · “$phrase”")
+                setTextViewText(R.id.widget_subtitle, "Tap or hold Power · Zero standby mic")
                 setOnClickPendingIntent(R.id.widget_speak_btn, speakPi)
                 setOnClickPendingIntent(R.id.widget_briefing_btn, briefingPi)
                 setOnClickPendingIntent(R.id.widget_root, speakPi)

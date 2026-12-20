@@ -374,6 +374,7 @@ fun JarvisSettingsScreen(
                                 ConsoleArchiveContent(
                                     state = state,
                                     viewModel = viewModel,
+                                    onContinueBranch = onBack,
                                 )
                             }
 
@@ -426,11 +427,14 @@ fun JarvisSettingsScreen(
                                                 onClick = { activeBranch = SettingsSubBranch.VOICE_OUTPUT },
                                                 tag = "branch_voice_output_button",
                                             )
+                                            val isDefaultAssist = remember(context) {
+                                                com.example.voice.AssistSettingsHelper.isDefaultAssistant(context)
+                                            }
                                             SubBranchNavRow(
                                                 icon = Icons.Rounded.Hearing,
                                                 title = stringResource(R.string.branch_wake_word_title),
                                                 subtitle = stringResource(R.string.branch_wake_word_desc),
-                                                badge = if (settings.wakeWordEnabled) "ACTIVE" else "OFF",
+                                                badge = if (isDefaultAssist) "DEFAULT" else "SETUP",
                                                 onClick = { activeBranch = SettingsSubBranch.WAKE_WORD },
                                                 tag = "branch_wake_word_button",
                                             )
@@ -639,7 +643,7 @@ fun JarvisSettingsScreen(
                                 onBackToRoot = backToRoot,
                             )
                             SettingsSubBranch.DESKTOP_HANDOFF.name -> DesktopHandoffSubBranch(state, viewModel, backToRoot)
-                            SettingsSubBranch.WIDGET_EXPORT.name -> WidgetExportSubBranch(state, backToRoot)
+                            SettingsSubBranch.WIDGET_EXPORT.name -> WidgetExportSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.DEVICE_ADMIN.name -> DeviceAdminSubBranch(
                                 state = state,
                                 viewModel = viewModel,

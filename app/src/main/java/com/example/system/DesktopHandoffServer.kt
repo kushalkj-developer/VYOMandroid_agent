@@ -83,14 +83,34 @@ data class HandoffHudSnapshot(
     val timestampMillis: Long = System.currentTimeMillis(),
 )
 
+enum class PcRemoteCommandType(val wireName: String, val label: String) {
+    MEDIA_PLAY_PAUSE("MEDIA_PLAY_PAUSE", "Play / Pause"),
+    MEDIA_NEXT("MEDIA_NEXT", "Next Track"),
+    VOLUME_UP("VOLUME_UP", "Volume Up"),
+    VOLUME_DOWN("VOLUME_DOWN", "Volume Down"),
+    LOCK_PC("LOCK_PC", "Lock PC"),
+    OPEN_URL("OPEN_URL", "Open URL"),
+    PUSH_CLIPBOARD("PUSH_CLIPBOARD", "Push Clipboard"),
+}
+
+data class PcRemoteCommand(
+    val id: String = UUID.randomUUID().toString().take(8),
+    val type: PcRemoteCommandType,
+    val payload: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+)
+
 data class HandoffServerState(
     val running: Boolean = false,
     val url: String = "",
     val port: Int = 0,
     val token: String = "",
+    val pairingPin: String = "",
     val clientCount: Int = 0,
     val lastPingMillis: Long = 0L,
     val pendingRelayCount: Int = 0,
+    val pendingPcCommandCount: Int = 0,
+    val lastPcCommandLabel: String? = null,
     val lastRelayModel: String? = null,
     val error: String? = null,
 )
@@ -188,10 +208,12 @@ class DesktopHandoffServer(
     private val executor = Executors.newCachedThreadPool()
     private val seenClients = mutableSetOf<String>()
     private val relayJobs = ConcurrentHashMap<String, InternalRelayJob>()
+    private val pcCommandQueue = ArrayList<PcRemoteCommand>()
 
     fun start(): HandoffServerState {
         if (running.get()) return _state.value
         val token = generateSessionToken()
+        val pin = generatePairingPin()
         val socket = try {
             try {
                 ServerSocket(DEFAULT_PORT)
@@ -207,6 +229,7 @@ class DesktopHandoffServer(
         serverSocket = socket
         running.set(true)
         relayJobs.clear()
+        synchronized(pcCommandQueue) { pcCommandQueue.clear() }
         synchronized(seenClients) { seenClients.clear() }
         val hostIp = resolveLocalIpv4Address() ?: "127.0.0.1"
         val port = socket.localPort
@@ -216,9 +239,11 @@ class DesktopHandoffServer(
             url = url,
             port = port,
             token = token,
+            pairingPin = pin,
             clientCount = 0,
             lastPingMillis = 0L,
             pendingRelayCount = 0,
+            pendingPcCommandCount = 0,
             error = null,
         )
 
@@ -226,7 +251,7 @@ class DesktopHandoffServer(
             while (running.get() && !socket.isClosed) {
                 try {
                     val client = socket.accept()
-                    executor.execute { handleClient(client, token) }
+                    executor.execute { handleClient(client, token, pin) }
                 } catch (_: Exception) {
                     if (!running.get()) break
                 }
@@ -239,6 +264,7 @@ class DesktopHandoffServer(
         running.set(false)
         relayJobs.values.forEach { it.resultSignal.cancel() }
         relayJobs.clear()
+        synchronized(pcCommandQueue) { pcCommandQueue.clear() }
         try {
             serverSocket?.close()
         } catch (_: Exception) {
@@ -247,6 +273,41 @@ class DesktopHandoffServer(
         serverSocket = null
         synchronized(seenClients) { seenClients.clear() }
         _state.value = HandoffServerState(running = false)
+    }
+
+    fun enqueuePcCommand(type: PcRemoteCommandType, payload: String = ""): PcRemoteCommand {
+        val cmd = PcRemoteCommand(type = type, payload = payload.take(1200))
+        val count = synchronized(pcCommandQueue) {
+            pcCommandQueue.add(cmd)
+            if (pcCommandQueue.size > 40) pcCommandQueue.removeAt(0)
+            pcCommandQueue.size
+        }
+        _state.value = _state.value.copy(
+            pendingPcCommandCount = count,
+            lastPcCommandLabel = if (payload.isNotBlank()) "${type.label}: ${payload.take(36)}" else type.label,
+        )
+        return cmd
+    }
+
+    fun snapshotPendingPcCommands(): List<PcRemoteCommand> =
+        synchronized(pcCommandQueue) { pcCommandQueue.toList() }
+
+    fun ackPcCommands(ids: List<String>? = null): Int {
+        val remaining: Int
+        val removed: Int
+        synchronized(pcCommandQueue) {
+            val before = pcCommandQueue.size
+            if (ids.isNullOrEmpty()) {
+                pcCommandQueue.clear()
+            } else {
+                val idSet = ids.toSet()
+                pcCommandQueue.removeAll { it.id in idSet }
+            }
+            removed = before - pcCommandQueue.size
+            remaining = pcCommandQueue.size
+        }
+        _state.value = _state.value.copy(pendingPcCommandCount = remaining)
+        return removed
     }
 
     fun submitRelayJob(prompt: String, systemContext: String = ""): String {
@@ -320,7 +381,7 @@ class DesktopHandoffServer(
         _state.value = _state.value.copy(pendingRelayCount = activeCount)
     }
 
-    private fun handleClient(socket: Socket, expectedToken: String) {
+    private fun handleClient(socket: Socket, expectedToken: String, expectedPin: String) {
         socket.use { sock ->
             try {
                 sock.soTimeout = 4000
@@ -332,27 +393,37 @@ class DesktopHandoffServer(
                 val rawTarget = parts[1]
 
                 var contentLength = 0
+                var headerToken = ""
+                var headerPin = ""
                 while (true) {
                     val line = reader.readLine() ?: break
                     if (line.isEmpty()) break
                     if (line.startsWith("Content-Length:", ignoreCase = true)) {
                         contentLength = line.substringAfter(':').trim().toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+                    } else if (line.startsWith("X-Zio-Token:", ignoreCase = true)) {
+                        headerToken = line.substringAfter(':').trim()
+                    } else if (line.startsWith("X-Zio-Pin:", ignoreCase = true)) {
+                        headerPin = line.substringAfter(':').trim()
                     }
                 }
 
                 val path = rawTarget.substringBefore('?')
                 val query = rawTarget.substringAfter('?', "")
-                val providedToken = query.split('&')
-                    .firstOrNull { it.startsWith("token=") }
-                    ?.substringAfter("token=")
-                    .orEmpty()
+                val queryMap = query.split('&').mapNotNull { kv ->
+                    val idx = kv.indexOf('=')
+                    if (idx > 0) kv.substring(0, idx) to kv.substring(idx + 1) else null
+                }.toMap()
+                val providedToken = queryMap["token"].orEmpty().ifEmpty { headerToken }
+                val providedPin = queryMap["pin"].orEmpty().ifEmpty { headerPin }
 
-                if (!constantTimeEquals(providedToken, expectedToken)) {
+                val tokenOk = constantTimeEquals(providedToken, expectedToken)
+                val pinOk = providedPin.isNotEmpty() && constantTimeEquals(providedPin, expectedPin)
+                if (!tokenOk && !pinOk) {
                     writeResponse(
                         sock.getOutputStream(),
                         status = "401 Unauthorized",
                         contentType = "text/plain; charset=utf-8",
-                        body = "Unauthorized handoff token.",
+                        body = "Unauthorized handoff token or pairing PIN.",
                     )
                     return
                 }
@@ -365,7 +436,7 @@ class DesktopHandoffServer(
                             sock.getOutputStream(),
                             status = "200 OK",
                             contentType = "text/html; charset=utf-8",
-                            body = buildDesktopHudHtml(expectedToken),
+                            body = buildDesktopHudHtml(expectedToken, expectedPin),
                         )
                     }
 
@@ -376,6 +447,55 @@ class DesktopHandoffServer(
                             status = "200 OK",
                             contentType = "application/json; charset=utf-8",
                             body = json,
+                        )
+                    }
+
+                    method == "GET" && path == "/api/pc/commands" -> {
+                        val drain = queryMap["drain"] != "false"
+                        val cmds = synchronized(pcCommandQueue) {
+                            val list = pcCommandQueue.toList()
+                            if (drain) pcCommandQueue.clear()
+                            list
+                        }
+                        if (drain && cmds.isNotEmpty()) {
+                            _state.value = _state.value.copy(pendingPcCommandCount = 0)
+                        }
+                        val arr = JSONArray()
+                        cmds.forEach { c ->
+                            arr.put(
+                                JSONObject().apply {
+                                    put("id", c.id)
+                                    put("type", c.type.wireName)
+                                    put("label", c.type.label)
+                                    put("payload", c.payload)
+                                    put("createdAtMillis", c.createdAtMillis)
+                                },
+                            )
+                        }
+                        val payload = JSONObject().put("commands", arr).toString()
+                        writeResponse(
+                            sock.getOutputStream(),
+                            status = "200 OK",
+                            contentType = "application/json; charset=utf-8",
+                            body = payload,
+                        )
+                    }
+
+                    method == "POST" && path == "/api/pc/ack" -> {
+                        val bodyStr = readRequestBody(reader, contentLength)
+                        val ids = try {
+                            val arr = JSONObject(bodyStr).optJSONArray("ids")
+                            if (arr == null) null
+                            else (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotEmpty() } }
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val acked = ackPcCommands(ids)
+                        writeResponse(
+                            sock.getOutputStream(),
+                            status = "200 OK",
+                            contentType = "application/json; charset=utf-8",
+                            body = """{"ok":true,"acknowledged":$acked}""",
                         )
                     }
 
@@ -525,6 +645,11 @@ class DesktopHandoffServer(
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    private fun generatePairingPin(): String {
+        val code = SecureRandom().nextInt(900_000) + 100_000
+        return code.toString()
+    }
+
     private fun resolveLocalIpv4Address(): String? {
         return try {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
@@ -549,10 +674,46 @@ class DesktopHandoffServer(
         private const val MAX_BODY_BYTES = 16_384
 
         /**
+         * Builds a deterministic 21x21 pairing visual matrix encoding the pairing URL/token
+         * with finder squares at three corners so the Android HUD renders a crisp pairing glyph.
+         */
+        fun buildPairingMatrix(seedText: String, size: Int = 21): Array<BooleanArray> {
+            val grid = Array(size) { BooleanArray(size) }
+            fun drawFinder(row0: Int, col0: Int) {
+                for (r in 0 until 7) {
+                    for (c in 0 until 7) {
+                        val isBorder = r == 0 || r == 6 || c == 0 || c == 6
+                        val isCore = r in 2..4 && c in 2..4
+                        grid[row0 + r][col0 + c] = isBorder || isCore
+                    }
+                }
+            }
+            drawFinder(0, 0)
+            drawFinder(0, size - 7)
+            drawFinder(size - 7, 0)
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(seedText.toByteArray(StandardCharsets.UTF_8))
+            var bitIndex = 0
+            for (r in 0 until size) {
+                for (c in 0 until size) {
+                    val inTopLeft = r < 8 && c < 8
+                    val inTopRight = r < 8 && c >= size - 8
+                    val inBottomLeft = r >= size - 8 && c < 8
+                    if (inTopLeft || inTopRight || inBottomLeft) continue
+                    val byteVal = digest[(bitIndex / 8) % digest.size].toInt()
+                    val on = ((byteVal ushr (bitIndex % 8)) and 1) == 1
+                    grid[r][c] = on
+                    bitIndex++
+                }
+            }
+            return grid
+        }
+
+        /**
          * Crisp dark Z.I.O desktop companion page.
          * Uses textContent exclusively for all dynamic fields to prevent XSS.
          */
-        private fun buildDesktopHudHtml(token: String): String {
+        private fun buildDesktopHudHtml(token: String, pin: String): String {
             return """
 <!DOCTYPE html>
 <html lang="en">
@@ -610,6 +771,10 @@ button{padding:11px 16px;border-radius:10px;border:none;background:var(--primary
       <input id="relayResponseInput" placeholder="Desktop LLM answer for this relayed query…"/>
       <button type="button" id="relaySendBtn">RESPOND</button>
     </div>
+  </div>
+  <div class="card">
+    <div class="sectionLabel">PC Remote Control Companion · PIN $pin</div>
+    <div class="meta" id="pcCmdLog">Polling /api/pc/commands for phone-dispatched actions (media, volume, lock, URLs, clipboard)…</div>
   </div>
   <div class="card">
     <div class="sectionLabel">Live Mirrored Transcript</div>

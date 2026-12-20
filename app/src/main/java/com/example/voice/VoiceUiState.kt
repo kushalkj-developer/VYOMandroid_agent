@@ -1,7 +1,11 @@
 package com.example.voice
 
+import android.graphics.Bitmap
 import com.example.accessibility.ScrollDistance
+import com.example.admin.BiometricGuardConfig
 import com.example.admin.DeviceSecuritySnapshot
+import com.example.live.ArVisionTargetBox
+import com.example.live.FloatingOrbSize
 import com.example.live.JarvisTask
 import com.example.live.LiveChatMessage
 import com.example.live.LiveSessionState
@@ -9,13 +13,40 @@ import com.example.live.VoiceStylePreset
 import com.example.macro.CustomAppMacro
 import com.example.macro.MacroStepTimeoutPreset
 import com.example.system.ActiveTimerSnapshot
+import com.example.system.AmbientContextTriggerRule
+import com.example.system.AutoReplyConfig
+import com.example.system.BackgroundTaskRecord
 import com.example.system.CapturedNotification
+import com.example.system.CompanionBridgeState
 import com.example.system.ConsoleBranch
+import com.example.system.DocumentStudyState
+import com.example.system.EarbudReadoutConfig
+import com.example.system.FocusGuardState
 import com.example.system.HandoffServerState
+import com.example.system.HeadsetState
+import com.example.system.HudSoundCue
+import com.example.system.HudVisualPulse
 import com.example.system.JarvisRoutine
+import com.example.system.NotificationDigestReport
 import com.example.system.PendingMessageDraft
+import com.example.system.QuickCallContact
+import com.example.system.ReplyHistoryEntry
+import com.example.system.RespectEtiquetteConfig
+import com.example.system.SoundPack
 import com.example.system.WeatherSnapshot
+import com.example.system.WebhookExecutionResult
+import com.example.system.WhisperSfxBehavior
+import com.example.ui.a2ui.A2uiDocument
 import com.example.ui.theme.OrbThemeMode
+
+fun defaultHudCueToggles(): Map<HudSoundCue, Boolean> = mapOf(
+    HudSoundCue.WAKE_CHIME to true,
+    HudSoundCue.LISTENING_PULSE to true,
+    HudSoundCue.PROCESSING_TICK to true,
+    HudSoundCue.CONFIRM_TONE to true,
+    HudSoundCue.ERROR_ABORT to true,
+    HudSoundCue.LOCKDOWN_ALERT to true,
+)
 
 enum class VoiceEngineStatus {
     IDLE,
@@ -114,6 +145,49 @@ data class JarvisSettings(
     val macroStepTimeout: MacroStepTimeoutPreset = MacroStepTimeoutPreset.NORMAL,
     val customAppMacros: List<CustomAppMacro> = emptyList(),
     val apiEngineMode: ApiEngineMode = ApiEngineMode.AUTO_PREFER_KEY,
+    val activeVoiceName: String = "Puck",
+    val favoriteVoices: Set<String> = emptySet(),
+    val selectedOfflineVoiceId: String = "",
+    val offlinePitch: Float = 1.0f,
+    val offlineSpeed: Float = 1.0f,
+    val activePresetId: String = "british_butler",
+    val customAccent: String = "Neutral",
+    val customEmotion: String = "Normal",
+    val customIntensity: String = "Balanced",
+    val customFreeformPrompt: String = "",
+    val autoWhisperAtNight: Boolean = true,
+    val autoWhisperStartHour: Int = 22,
+    val autoWhisperEndHour: Int = 7,
+    val preWhisperPresetId: String = "",
+    val soundPack: SoundPack = SoundPack.MK2_JARVIS,
+    val sfxVolume: Float = 0.85f,
+    val syncOrbVisualPulses: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
+    val whisperSfxBehavior: WhisperSfxBehavior = WhisperSfxBehavior.MUTE_ALL,
+    val respectPhoneSilentMode: Boolean = true,
+    val cueToggles: Map<HudSoundCue, Boolean> = defaultHudCueToggles(),
+    val customSwitchOffWords: List<CustomSwitchOffWord> = emptyList(),
+    val disabledDefaultSwitchOffWords: Set<String> = emptySet(),
+    val idleAutoOffSeconds: Int = IdleAutoOffOption.SEC_30.seconds,
+    val speakSwitchOffSignOff: Boolean = true,
+    val showLowerScreenOrbInBackground: Boolean = true,
+    val keepLiveRunningWhenScreenOff: Boolean = true,
+    val showLiveSubtitlePill: Boolean = true,
+    val floatingOrbSize: FloatingOrbSize = FloatingOrbSize.STANDARD,
+    val floatingOrbBottomMarginDp: Int = 24,
+    val etiquette: RespectEtiquetteConfig = RespectEtiquetteConfig(),
+    val autoReply: AutoReplyConfig = AutoReplyConfig(),
+    val earbudReadout: EarbudReadoutConfig = EarbudReadoutConfig(),
+    val usePreviousChatsAndMemory: Boolean = true,
+    val autoLearnFactsFromChats: Boolean = true,
+    val continueLastChatOnOpen: Boolean = true,
+    val crossChatMemoryEnabled: Boolean = true,
+    val customMasterPrompt: String = "",
+    val applyCustomPromptEnabled: Boolean = true,
+    val showPipelineTrace: Boolean = false,
+    val generativeHudCardsEnabled: Boolean = true,
+    val biometricGuardConfig: BiometricGuardConfig = BiometricGuardConfig(),
+    val dictationStyle: DictationStyle = DictationStyle.CLEAN_CASUAL,
 )
 
 data class VoiceUiState(
@@ -179,6 +253,37 @@ data class VoiceUiState(
     val cloudSyncBusy: Boolean = false,
     val cloudSyncStatusMessage: String = "",
     val cloudLastSyncedMillis: Long = 0L,
+    val activeVisualPulse: HudVisualPulse = HudVisualPulse.NONE,
+    val isWhisperModeActive: Boolean = false,
+    val availableOfflineVoices: List<OfflineVoiceInfo> = emptyList(),
+    val extendedGeminiVoices: List<ExtendedGeminiVoice> = emptyList(),
+    val extendedVoicesLoading: Boolean = false,
+    val extendedVoicesSyncStatus: String = "",
+    val replyHistory: List<ReplyHistoryEntry> = emptyList(),
+    val headsetState: HeadsetState = HeadsetState(),
+    val memoryRecalledBadge: String = "",
+    val standingRules: List<StandingRule> = emptyList(),
+    val lastPipelineTrace: PipelineTrace? = null,
+    val onDeviceAiStatus: OnDeviceAiStatus = OnDeviceAiStatus(OnDeviceAiAvailability.STANDARD_OFFLINE_FALLBACK),
+    val backgroundTasks: List<BackgroundTaskRecord> = emptyList(),
+    val notificationDigestReport: NotificationDigestReport? = null,
+    val unreadDigestCount: Int = 0,
+    val focusGuardState: FocusGuardState = FocusGuardState(),
+    val documentStudyState: DocumentStudyState = DocumentStudyState(),
+    val quickCallContacts: List<QuickCallContact> = emptyList(),
+    val lastWebhookResult: WebhookExecutionResult? = null,
+    val latestA2uiCard: A2uiDocument? = null,
+    val arVisionBoxes: List<ArVisionTargetBox> = emptyList(),
+    val selectedArBoxId: String? = null,
+    val isArScanning: Boolean = false,
+    val frozenCameraBitmap: Bitmap? = null,
+    val rambleDictationState: RambleDictationState = RambleDictationState(),
+    val ambientTriggerRules: List<AmbientContextTriggerRule> = emptyList(),
+    val companionBridgeState: CompanionBridgeState = CompanionBridgeState(),
+    val spatialAudioSupported: Boolean = false,
+    val tactilePrimitivesSupported: Boolean = false,
+    val pendingNfcWriteUri: String? = null,
+    val lastBubbleNotice: String? = null,
     val settings: JarvisSettings = JarvisSettings(),
 ) {
     val isSimulating: Boolean

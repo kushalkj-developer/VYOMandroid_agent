@@ -2,6 +2,7 @@ package com.example.live
 
 import android.graphics.Bitmap
 import android.net.Uri
+import com.example.ui.a2ui.A2uiDocument
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -128,6 +129,10 @@ sealed interface LiveVisualCard {
         val subtitle: String,
         val kind: MediaKind,
         val url: String? = null,
+    ) : LiveVisualCard
+
+    data class DynamicHudCard(
+        val document: A2uiDocument,
     ) : LiveVisualCard
 }
 

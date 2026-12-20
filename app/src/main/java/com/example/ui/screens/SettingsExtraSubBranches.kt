@@ -61,12 +61,17 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.example.R
 import com.example.macro.MacroSpecialMatcher
 import com.example.macro.MacroStep
 import com.example.macro.MacroStepTimeoutPreset
 import com.example.macro.MacroStepType
+import com.example.system.AmbientContextTriggerRule
+import com.example.system.AmbientTriggerType
 import com.example.system.JarvisWidgetProvider
+import com.example.system.NfcContextTriggerEngine
 import com.example.system.NotificationContextFilter
 import com.example.system.RoutineAction
 import com.example.system.WeatherNavigationClient
@@ -586,6 +591,126 @@ fun RoutinesSubBranch(
                 }
             }
         }
+
+        val nfcContext = LocalContext.current
+        val nfcAvailable = remember(nfcContext) { NfcContextTriggerEngine.isNfcHardwareAvailable(nfcContext) }
+        var ambTitleDraft by remember { mutableStateOf("") }
+        var ambTypeDraft by remember { mutableStateOf(AmbientTriggerType.CHARGER_CONNECTED) }
+        var ambCommandDraft by remember { mutableStateOf("") }
+
+        HudSectionLabel(stringResource(R.string.settings_nfc_triggers_title))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (nfcAvailable) {
+                        "NFC Hardware Detected · Ready to read/write zio:// routine tags."
+                    } else {
+                        "NFC hardware unavailable on this device · Ambient Context triggers active."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.accent,
+                )
+                if (nfcAvailable) {
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.prepareNfcWrite(NfcContextTriggerEngine.buildStudyModeTagUri())
+                        },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, palette.accentBorderSoft),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("nfc_arm_study_tag_btn"),
+                    ) {
+                        Text(
+                            text = if (state.pendingNfcWriteUri != null) {
+                                "TAP NFC TAG NOW TO ARM (${state.pendingNfcWriteUri})"
+                            } else {
+                                "ARM STUDY GUARD NFC TAG (zio://mode/study)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AmbientTriggerType.entries.forEach { t ->
+                        HudSelectChip(
+                            label = t.label,
+                            selected = ambTypeDraft == t,
+                            onClick = { ambTypeDraft = t },
+                            tag = "ambient_type_${t.name.lowercase(Locale.US)}",
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = ambTitleDraft,
+                    onValueChange = { ambTitleDraft = it },
+                    label = { Text("Trigger Name") },
+                    placeholder = { Text("e.g., Car Bluetooth Briefing") },
+                    singleLine = true,
+                    colors = hudTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth().testTag("ambient_rule_title_input"),
+                )
+                OutlinedTextField(
+                    value = ambCommandDraft,
+                    onValueChange = { ambCommandDraft = it },
+                    label = { Text("Routine or Command") },
+                    placeholder = { Text("e.g., morning briefing or start study guard") },
+                    singleLine = true,
+                    colors = hudTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth().testTag("ambient_rule_command_input"),
+                )
+                Button(
+                    onClick = {
+                        viewModel.addAmbientTriggerRule(
+                            AmbientContextTriggerRule(
+                                title = ambTitleDraft.trim(),
+                                triggerType = ambTypeDraft,
+                                routineOrCommand = ambCommandDraft.trim(),
+                            ),
+                        )
+                        ambTitleDraft = ""
+                        ambCommandDraft = ""
+                    },
+                    enabled = ambTitleDraft.isNotBlank() && ambCommandDraft.isNotBlank(),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ambient_rule_save_btn"),
+                ) {
+                    Text(
+                        text = "ADD AMBIENT TRIGGER",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.4.sp),
+                    )
+                }
+                state.ambientTriggerRules.forEach { rule ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MutedDark)
+                            .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(rule.title, style = MaterialTheme.typography.bodyMedium, color = TextBody)
+                            Text(
+                                "${rule.triggerType.label} -> ${rule.routineOrCommand}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                            )
+                        }
+                        Switch(
+                            checked = rule.enabled,
+                            onCheckedChange = { viewModel.toggleAmbientTriggerRule(rule.id) },
+                        )
+                        IconButton(onClick = { viewModel.deleteAmbientTriggerRule(rule.id) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete ambient trigger", tint = TextDim)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -892,6 +1017,12 @@ fun NotificationsSubBranch(
             }
         }
 
+        SmartAutoReplySettingsSection(state = state, viewModel = viewModel)
+
+        EarbudReadoutSettingsSection(state = state, viewModel = viewModel)
+
+        ReplyHistorySection(state = state, viewModel = viewModel)
+
         HudSectionLabel(stringResource(R.string.branch_notifications_title))
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1054,6 +1185,7 @@ fun NotificationsSubBranch(
 @Composable
 fun WidgetExportSubBranch(
     state: VoiceUiState,
+    viewModel: VoiceEngineViewModel,
     onBackToRoot: () -> Unit,
 ) {
     BackHandler(onBack = onBackToRoot)
@@ -1061,11 +1193,111 @@ fun WidgetExportSubBranch(
     val context = LocalContext.current
     var widgetNotice by remember { mutableStateOf<String?>(null) }
     var exportNotice by remember { mutableStateOf<String?>(null) }
+    var qcNameDraft by remember { mutableStateOf("") }
+    var qcPhoneDraft by remember { mutableStateOf("") }
     val sentText = stringResource(R.string.widget_pin_sent)
     val unsupportedText = stringResource(R.string.widget_pin_unsupported)
     val emptyText = stringResource(R.string.export_empty_notice)
 
+    val contactPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickContact(),
+    ) { uri ->
+        if (uri != null) {
+            val added = viewModel.addQuickCallContactFromUri(uri)
+            widgetNotice = if (added) "Quick-Call contact added to Control Deck." else "Selected contact has no phone number."
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        HudSectionLabel(stringResource(R.string.control_deck_widget_label))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.control_deck_widget_desc),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted,
+                )
+                Button(
+                    onClick = {
+                        val pinned = viewModel.requestPinControlDeckWidget()
+                        widgetNotice = if (pinned) sentText else unsupportedText
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = LocalOrbPalette.current.primary, contentColor = VoidBlack),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pin_control_deck_widget_button"),
+                ) {
+                    Icon(imageVector = Icons.Rounded.Widgets, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "PIN CONTROL DECK WIDGET",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.4.sp),
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { contactPickerLauncher.launch(null) },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, LocalOrbPalette.current.accentBorderSoft),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("pick_quick_call_contact_btn"),
+                ) {
+                    Icon(imageVector = Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("PICK QUICK-CALL CONTACT", style = MaterialTheme.typography.labelSmall)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = qcNameDraft,
+                        onValueChange = { qcNameDraft = it },
+                        label = { Text("Name") },
+                        singleLine = true,
+                        colors = hudTextFieldColors(),
+                        modifier = Modifier.weight(1f).testTag("qc_name_input"),
+                    )
+                    OutlinedTextField(
+                        value = qcPhoneDraft,
+                        onValueChange = { qcPhoneDraft = it },
+                        label = { Text("Phone") },
+                        singleLine = true,
+                        colors = hudTextFieldColors(),
+                        modifier = Modifier.weight(1f).testTag("qc_phone_input"),
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (viewModel.addManualQuickCallContact(qcNameDraft, qcPhoneDraft)) {
+                            qcNameDraft = ""
+                            qcPhoneDraft = ""
+                        }
+                    },
+                    enabled = qcPhoneDraft.isNotBlank(),
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("qc_add_manual_btn"),
+                ) {
+                    Text("ADD SPEED-DIAL CONTACT (${state.quickCallContacts.size}/6)", style = MaterialTheme.typography.labelSmall)
+                }
+                state.quickCallContacts.forEach { contact ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MutedDark)
+                            .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(contact.name, style = MaterialTheme.typography.bodyMedium, color = TextBody)
+                            Text(contact.phoneNumber, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                        }
+                        IconButton(onClick = { viewModel.removeQuickCallContact(contact.id) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove speed dial", tint = TextDim)
+                        }
+                    }
+                }
+            }
+        }
+
         HudSectionLabel(stringResource(R.string.widget_pin_title))
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

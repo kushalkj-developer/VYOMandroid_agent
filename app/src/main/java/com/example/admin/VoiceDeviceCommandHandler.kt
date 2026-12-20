@@ -3,8 +3,11 @@ package com.example.admin
 import com.example.accessibility.ScreenAutomationCommand
 import com.example.accessibility.ScreenAutomationParser
 import com.example.macro.AppMacroRequest
+import com.example.macro.MediaRouteMode
+import com.example.macro.MediaSearchPlayRouter
 import com.example.macro.VoiceMacroParser
 import com.example.system.CommunicationsSafety
+import com.example.system.PcRemoteCommandType
 import com.example.system.PhoneTypeFilter
 import com.example.system.SettingsPanelTarget
 import com.example.system.TravelSearchKind
@@ -30,6 +33,16 @@ sealed interface LocalDeviceCommand {
     data object MediaPlayPause : LocalDeviceCommand
     data object MediaNext : LocalDeviceCommand
     data object MediaPrevious : LocalDeviceCommand
+    data object VideoPause : LocalDeviceCommand
+    data object VideoResume : LocalDeviceCommand
+    data object VideoNext : LocalDeviceCommand
+    data object SkipAd : LocalDeviceCommand
+    data object ToggleFullscreen : LocalDeviceCommand
+    data class PlayNativeAudio(
+        val query: String,
+        val appName: String,
+        val targetPackage: String?,
+    ) : LocalDeviceCommand
     data object OpenWifiSettings : LocalDeviceCommand
     data object OpenBluetoothSettings : LocalDeviceCommand
     data object TimeNow : LocalDeviceCommand
@@ -62,6 +75,32 @@ sealed interface LocalDeviceCommand {
     data class CompleteTask(val query: String) : LocalDeviceCommand
     data object ClearTasks : LocalDeviceCommand
 
+    // Voice Library & Style Commands
+    data class ChangeVoiceTo(val voiceName: String) : LocalDeviceCommand
+    data object SwitchToMaleVoice : LocalDeviceCommand
+    data object SwitchToFemaleVoice : LocalDeviceCommand
+    data object SwitchToRandomVoice : LocalDeviceCommand
+    data class SwitchVoiceStyleTo(val styleNameOrPreset: String) : LocalDeviceCommand
+    data object ResetVoiceStyle : LocalDeviceCommand
+
+    // Respect, Auto-Reply & Earbud Readout Commands
+    data class SetAutoReplyEnabled(val enabled: Boolean) : LocalDeviceCommand
+    data class SetAutoReplyTemplate(val template: String) : LocalDeviceCommand
+    data class SetEarbudReadoutEnabled(val enabled: Boolean) : LocalDeviceCommand
+    data class SetUserHonorific(val honorific: String) : LocalDeviceCommand
+    data object SetRespectfulMode : LocalDeviceCommand
+    data object ReadAutoReplyHistory : LocalDeviceCommand
+
+    // Long-Term Memory & Chat Continuity Commands
+    data object WhatDoYouRemember : LocalDeviceCommand
+    data class ForgetMemory(val topic: String) : LocalDeviceCommand
+    data object StartFreshChat : LocalDeviceCommand
+    data object ContinueLastChat : LocalDeviceCommand
+    data object ReadCustomPrompt : LocalDeviceCommand
+    data object ListSavedRules : LocalDeviceCommand
+    data class DeleteRule(val trigger: String) : LocalDeviceCommand
+    data object ClearChatHistoryKeepMemory : LocalDeviceCommand
+
     // Calling & Messaging
     data object CallEmergencyBlocked : LocalDeviceCommand
     data object CallVoicemail : LocalDeviceCommand
@@ -87,6 +126,30 @@ sealed interface LocalDeviceCommand {
     data class AskAboutScreen(val instruction: String) : LocalDeviceCommand
     data class ScreenAutomation(val action: ScreenAutomationCommand) : LocalDeviceCommand
     data class RunAppMacro(val request: AppMacroRequest) : LocalDeviceCommand
+
+    // Next-Gen Productivity, Study, Digest, Interpreter & PC Remote Commands
+    data class SummarizeUnreadNotifications(val appFilter: String? = null) : LocalDeviceCommand
+    data class StartFocusGuard(val minutes: Int = 30) : LocalDeviceCommand
+    data object StopFocusGuard : LocalDeviceCommand
+    data class StartInterpreterMode(
+        val sourceLanguage: String? = null,
+        val targetLanguage: String? = null,
+    ) : LocalDeviceCommand
+    data object OpenDocumentStudyBuddy : LocalDeviceCommand
+    data object SummarizeDocument : LocalDeviceCommand
+    data class ExplainDocumentPage(val pageNumber: Int = 1) : LocalDeviceCommand
+    data class ReadDocumentAloud(val pageNumber: Int? = null) : LocalDeviceCommand
+    data object QuizDocument : LocalDeviceCommand
+    data class SendPcRemote(
+        val type: PcRemoteCommandType,
+        val payload: String = "",
+    ) : LocalDeviceCommand
+
+    data class StartRambleDictation(
+        val style: com.example.voice.DictationStyle = com.example.voice.DictationStyle.CLEAN_CASUAL,
+    ) : LocalDeviceCommand
+    data class ScanCameraAr(val prompt: String) : LocalDeviceCommand
+    data object OpenFloatingBubble : LocalDeviceCommand
 }
 
 /**
@@ -224,6 +287,17 @@ object VoiceDeviceCommandHandler {
         if (isDisableBusyCommand(norm)) return LocalDeviceCommand.DisableBusyMode
         parseEnableBusy(cleanPreserveColon, norm)?.let { return it }
 
+        // Voice & Style switching commands
+        parseRespectAutoReplyEarbud(norm, cleanPreserveColon)?.let { return it }
+        parseVoiceSwitching(norm, cleanPreserveColon)?.let { return it }
+        parseStyleSwitching(norm, cleanPreserveColon)?.let { return it }
+
+        // Long-term memory & chat thread continuity voice commands
+        parseMemoryAndChatCommands(norm, cleanPreserveColon)?.let { return it }
+
+        // Next-Gen Digest, Study Guard, Interpreter, Document Study & PC Remote Commands
+        parseNextGenCommands(cleanPreserveColon, norm)?.let { return it }
+
         // Check memory / notes first so "remember ..." isn't hijacked by other keywords
         REMEMBER_REGEX.find(cleanPreserveColon)?.let { m ->
             val note = m.groupValues[1].trim()
@@ -234,6 +308,27 @@ object VoiceDeviceCommandHandler {
 
         // Screen awareness
         parseAskAboutScreen(norm, cleanPreserveColon)?.let { return it }
+
+        // Live playback voice controls (video pause/resume/next, skip ad, fullscreen)
+        if (isSkipAdCommand(norm)) return LocalDeviceCommand.SkipAd
+        if (isFullscreenCommand(norm)) return LocalDeviceCommand.ToggleFullscreen
+        if (isVideoPauseCommand(norm)) return LocalDeviceCommand.VideoPause
+        if (isVideoResumeCommand(norm)) return LocalDeviceCommand.VideoResume
+        if (isVideoNextCommand(norm)) return LocalDeviceCommand.VideoNext
+
+        // Native audio app playback routing (Spotify, Apple Music, Amazon Music, etc.)
+        // Keep YouTube Music on LocalDeviceCommand.PlayYouTubeMusic for full compatibility.
+        MediaSearchPlayRouter.route(cleanPreserveColon)?.let { decision ->
+            if (decision.mode == MediaRouteMode.AUDIO_NATIVE_PLAY &&
+                decision.targetPackage != MediaSearchPlayRouter.YOUTUBE_MUSIC_PACKAGE
+            ) {
+                return LocalDeviceCommand.PlayNativeAudio(
+                    query = decision.query,
+                    appName = decision.appName,
+                    targetPackage = decision.targetPackage,
+                )
+            }
+        }
 
         // App-Specific Voice Macros (WhatsApp Messaging, YouTube Play, Generic App Search)
         VoiceMacroParser.parseBuiltIn(
@@ -454,6 +549,34 @@ object VoiceDeviceCommandHandler {
         return norm == "pause music" || norm == "stop music" || norm == "play music" || norm == "resume music"
     }
 
+    private fun isVideoPauseCommand(norm: String): Boolean {
+        return norm == "pause video" || norm == "pause the video" || norm == "pause playback"
+    }
+
+    private fun isVideoResumeCommand(norm: String): Boolean {
+        return norm == "resume" || norm == "resume video" || norm == "resume the video" || norm == "resume playback"
+    }
+
+    private fun isVideoNextCommand(norm: String): Boolean {
+        return norm == "next video" || norm == "skip video" || norm == "skip to next video"
+    }
+
+    private fun isSkipAdCommand(norm: String): Boolean {
+        return norm == "skip ad" || norm == "skip the ad" || norm == "skip ads" || norm == "skip this ad"
+    }
+
+    private fun isFullscreenCommand(norm: String): Boolean {
+        return norm == "fullscreen" ||
+            norm == "full screen" ||
+            norm == "enter fullscreen" ||
+            norm == "enter full screen" ||
+            norm == "exit fullscreen" ||
+            norm == "exit full screen" ||
+            norm == "go fullscreen" ||
+            norm == "go full screen" ||
+            norm == "toggle fullscreen"
+    }
+
     private fun isTimeCommand(norm: String): Boolean {
         return norm == "what time is it" || norm == "whats the time" || norm == "what is the time" || norm == "current time"
     }
@@ -550,6 +673,74 @@ object VoiceDeviceCommandHandler {
             norm == "open nightstand" ||
             norm == "night clock" ||
             norm == "open night clock"
+    }
+
+    private fun parseVoiceSwitching(norm: String, original: String): LocalDeviceCommand? {
+        val changeVoiceRegex = Regex("""^(?:change|switch|set)\s+(?:the\s+)?voice(?:\s+to)?\s+([a-z0-9\s\-]+?)[.!?]*$""", RegexOption.IGNORE_CASE)
+        changeVoiceRegex.find(original)?.let { m ->
+            val target = m.groupValues[1].trim().lowercase(java.util.Locale.US)
+            if (target == "male" || target == "a male voice" || target == "male voice") return LocalDeviceCommand.SwitchToMaleVoice
+            if (target == "female" || target == "a female voice" || target == "female voice") return LocalDeviceCommand.SwitchToFemaleVoice
+            if (target == "random" || target == "random voice" || target == "a random voice") return LocalDeviceCommand.SwitchToRandomVoice
+            if (target.isNotEmpty()) return LocalDeviceCommand.ChangeVoiceTo(m.groupValues[1].trim())
+        }
+        if (norm == "switch to a male voice" || norm == "switch to male voice" || norm == "male voice" || norm == "use a male voice" || norm == "use male voice") {
+            return LocalDeviceCommand.SwitchToMaleVoice
+        }
+        if (norm == "switch to a female voice" || norm == "switch to female voice" || norm == "female voice" || norm == "use a female voice" || norm == "use female voice") {
+            return LocalDeviceCommand.SwitchToFemaleVoice
+        }
+        if (norm == "random voice" || norm == "pick a random voice" || norm == "switch to a random voice" || norm == "choose a random voice" || norm == "switch to random voice") {
+            return LocalDeviceCommand.SwitchToRandomVoice
+        }
+        return null
+    }
+
+    private fun parseStyleSwitching(norm: String, original: String): LocalDeviceCommand? {
+        if (norm == "reset voice style" || norm == "reset style" || norm == "default voice style" || norm == "reset voice") {
+            return LocalDeviceCommand.ResetVoiceStyle
+        }
+        if (norm == "switch to jarvis mode" || norm == "jarvis mode" || norm == "british butler" || norm == "switch to british butler") {
+            return LocalDeviceCommand.SwitchVoiceStyleTo("british_butler")
+        }
+        if (norm == "turn on whisper mode" || norm == "whisper mode" || norm == "whisper to me" || norm == "enter whisper mode" || norm == "enable whisper mode") {
+            return LocalDeviceCommand.SwitchVoiceStyleTo("whisper_mode")
+        }
+        if (norm == "excited mode" || norm == "switch to excited mode" || norm == "hype mode" || norm == "switch to hype mode") {
+            return LocalDeviceCommand.SwitchVoiceStyleTo("excited_hype")
+        }
+        if (norm == "calm focus" || norm == "calm mode" || norm == "switch to calm focus") {
+            return LocalDeviceCommand.SwitchVoiceStyleTo("calm_focus")
+        }
+        if (norm == "use a british accent" || norm == "british accent" || norm == "use british accent" || norm == "switch to british accent") {
+            return LocalDeviceCommand.SwitchVoiceStyleTo("british_butler")
+        }
+        if (norm == "use an indian accent" || norm == "indian accent" || norm == "use indian accent" || norm == "switch to indian accent") {
+            return LocalDeviceCommand.SwitchVoiceStyleTo("indian_english")
+        }
+        if (norm == "sarcastic mode" || norm == "sarcastic scifi" || norm == "sarcastic sci fi") {
+            return LocalDeviceCommand.SwitchVoiceStyleTo("sarcastic_scifi")
+        }
+        val switchStyleRegex = Regex("""^(?:switch\s+to|use)\s+(.+?)(?:\s+mode|\s+style|\s+accent)?[.!?]*$""", RegexOption.IGNORE_CASE)
+        switchStyleRegex.find(original)?.let { m ->
+            val captured = m.groupValues[1].trim()
+            if (captured.equals("jarvis", ignoreCase = true) || captured.equals("british butler", ignoreCase = true)) {
+                return LocalDeviceCommand.SwitchVoiceStyleTo("british_butler")
+            }
+            if (captured.equals("whisper", ignoreCase = true)) {
+                return LocalDeviceCommand.SwitchVoiceStyleTo("whisper_mode")
+            }
+            if (captured.equals("excited", ignoreCase = true) || captured.equals("hype", ignoreCase = true)) {
+                return LocalDeviceCommand.SwitchVoiceStyleTo("excited_hype")
+            }
+            if (captured.equals("british", ignoreCase = true)) {
+                return LocalDeviceCommand.SwitchVoiceStyleTo("british_butler")
+            }
+            if (captured.equals("indian", ignoreCase = true)) {
+                return LocalDeviceCommand.SwitchVoiceStyleTo("indian_english")
+            }
+        }
+        return null
     }
 
     private fun parseEnableBusy(cleanOriginal: String, norm: String): LocalDeviceCommand.EnableBusyMode? {
@@ -941,5 +1132,326 @@ object VoiceDeviceCommandHandler {
         } else {
             null
         }
+    }
+
+    private fun parseRespectAutoReplyEarbud(norm: String, clean: String): LocalDeviceCommand? {
+        if (norm in setOf(
+                "who did you auto reply to",
+                "who did you reply to",
+                "who have you auto replied to",
+                "auto reply history",
+                "read reply history",
+                "show reply history",
+            )
+        ) {
+            return LocalDeviceCommand.ReadAutoReplyHistory
+        }
+        if (norm in setOf(
+                "turn on auto reply",
+                "enable auto reply",
+                "start auto reply",
+                "turn on smart reply",
+                "enable smart auto reply",
+            )
+        ) {
+            return LocalDeviceCommand.SetAutoReplyEnabled(true)
+        }
+        if (norm in setOf(
+                "turn off auto reply",
+                "disable auto reply",
+                "stop auto reply",
+                "turn off smart reply",
+                "disable smart auto reply",
+            )
+        ) {
+            return LocalDeviceCommand.SetAutoReplyEnabled(false)
+        }
+        if (norm in setOf(
+                "turn on earbud readout",
+                "enable earbud readout",
+                "turn on headphone readout",
+                "enable headphone readout",
+                "read messages on earbuds",
+            )
+        ) {
+            return LocalDeviceCommand.SetEarbudReadoutEnabled(true)
+        }
+        if (norm in setOf(
+                "turn off earbud readout",
+                "disable earbud readout",
+                "turn off headphone readout",
+                "disable headphone readout",
+                "stop reading messages on earbuds",
+            )
+        ) {
+            return LocalDeviceCommand.SetEarbudReadoutEnabled(false)
+        }
+        if (norm in setOf(
+                "switch to respectful mode",
+                "be more polite",
+                "enable respectful mode",
+                "respectful mode",
+                "loyal butler mode",
+                "ultra respectful mode",
+            )
+        ) {
+            return LocalDeviceCommand.SetRespectfulMode
+        }
+        Regex("""^set\s+(?:the\s+)?auto[\s-]?reply\s+(?:message|template|text)\s+to\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(clean)
+            ?.let { m ->
+                val tmpl = m.groupValues[1].trim()
+                if (tmpl.isNotEmpty()) return LocalDeviceCommand.SetAutoReplyTemplate(tmpl)
+            }
+        Regex("""^(?:call\s+me|address\s+me\s+as)\s+(.+)$""", RegexOption.IGNORE_CASE)
+            .find(clean)
+            ?.let { m ->
+                val title = m.groupValues[1].trim().trimEnd('.', '!', '?')
+                if (title.isNotEmpty() && title.length <= 24) return LocalDeviceCommand.SetUserHonorific(title)
+            }
+        return null
+    }
+
+    private fun parseMemoryAndChatCommands(norm: String, clean: String): LocalDeviceCommand? {
+        if (norm in setOf(
+                "read my custom prompt",
+                "show my custom prompt",
+                "whats my custom prompt",
+                "what is my custom prompt",
+                "read custom prompt",
+                "my custom prompt",
+                "read my master prompt",
+                "show my master prompt",
+            )
+        ) {
+            return LocalDeviceCommand.ReadCustomPrompt
+        }
+        if (norm in setOf(
+                "list my saved rules",
+                "list my rules",
+                "show my saved rules",
+                "show my rules",
+                "read my saved rules",
+                "read my rules",
+                "what are my rules",
+                "what are my saved rules",
+                "my standing rules",
+            )
+        ) {
+            return LocalDeviceCommand.ListSavedRules
+        }
+        Regex("""^(?:delete|remove)\s+(?:the\s+)?rule\s+(?:for\s+)?["']?(.+?)["']?[.!?]*$""", RegexOption.IGNORE_CASE)
+            .find(clean)
+            ?.let { m ->
+                val trigger = m.groupValues[1].trim().trim('"', '\'')
+                if (trigger.isNotEmpty()) return LocalDeviceCommand.DeleteRule(trigger)
+            }
+        if (norm.contains("clear chat history") ||
+            norm.contains("wipe chat history") ||
+            norm == "clear history keep memory" ||
+            norm == "clear conversation keep memory"
+        ) {
+            return LocalDeviceCommand.ClearChatHistoryKeepMemory
+        }
+        if (norm in setOf(
+                "what do you remember about me",
+                "what do you know about me",
+                "tell me what you remember about me",
+                "show my memory vault",
+                "read my memory",
+                "what do you remember",
+            )
+        ) {
+            return LocalDeviceCommand.WhatDoYouRemember
+        }
+        if (norm in setOf(
+                "start a fresh chat",
+                "start fresh chat",
+                "fresh chat",
+                "start a new chat",
+                "new chat",
+                "start new conversation",
+                "start a fresh conversation",
+            )
+        ) {
+            return LocalDeviceCommand.StartFreshChat
+        }
+        if (norm in setOf(
+                "continue our last chat",
+                "continue last chat",
+                "continue the last chat",
+                "resume our last chat",
+                "resume last chat",
+                "continue previous chat",
+                "continue our previous chat",
+                "resume previous chat",
+            )
+        ) {
+            return LocalDeviceCommand.ContinueLastChat
+        }
+        Regex("""^forget(?:\s+that|\s+about)?\s+(.+?)[.!?]*$""", RegexOption.IGNORE_CASE)
+            .find(clean)
+            ?.let { m ->
+                val topic = m.groupValues[1].trim().trimEnd('.', '!', '?')
+                val lower = topic.lowercase(java.util.Locale.US)
+                if (topic.isNotEmpty() &&
+                    lower !in setOf("my notes", "all my notes", "memory notes", "all memories", "memories")
+                ) {
+                    return LocalDeviceCommand.ForgetMemory(topic)
+                }
+            }
+        return null
+    }
+
+    private fun parseNextGenCommands(clean: String, norm: String): LocalDeviceCommand? {
+        // 1. AI Notification Digest ("Notification digest", "Catch me up on notifications", "Summarize my WhatsApp messages")
+        if (norm == "notification digest" ||
+            norm == "unread digest" ||
+            norm.contains("catch me up on notification") ||
+            norm.contains("catch me up on unread") ||
+            norm.contains("summarize unread notification") ||
+            norm.contains("summarize my unread notification") ||
+            norm.contains("summarize my notification") ||
+            norm.contains("summarize notification")
+        ) {
+            return LocalDeviceCommand.SummarizeUnreadNotifications(appFilter = null)
+        }
+        Regex("""^summarize\s+(?:my\s+)?([a-z0-9\s]+?)\s+(?:messages?|notifications?|alerts?)[.!?]*$""", RegexOption.IGNORE_CASE)
+            .find(clean)
+            ?.let { m ->
+                val app = m.groupValues[1].trim()
+                if (app.isNotEmpty() &&
+                    !app.equals("unread", ignoreCase = true) &&
+                    !app.equals("email", ignoreCase = true) &&
+                    !app.equals("emails", ignoreCase = true) &&
+                    !app.equals("gmail", ignoreCase = true)
+                ) {
+                    return LocalDeviceCommand.SummarizeUnreadNotifications(appFilter = app)
+                }
+            }
+
+        // 2. Focus & Study Guard
+        if (norm in setOf(
+                "stop study guard",
+                "stop study mode",
+                "end study guard",
+                "end study mode",
+                "stop focus guard",
+                "end focus guard",
+            )
+        ) {
+            return LocalDeviceCommand.StopFocusGuard
+        }
+        if (norm == "study guard" || norm == "open study guard" || norm == "focus guard" || norm == "open focus guard") {
+            return LocalDeviceCommand.StartFocusGuard(minutes = 30)
+        }
+        Regex(
+            """^(?:start|begin|enable)\s+(?:a\s+)?(?:(\d{1,3})[\s-]*(?:minute|min|minutes|mins)\s+)?(?:study|focus)\s*(?:mode|guard|session)[.!?]*$""",
+            RegexOption.IGNORE_CASE,
+        ).find(clean)?.let { m ->
+            val mins = m.groupValues[1].toIntOrNull()?.coerceIn(5, 240) ?: 30
+            return LocalDeviceCommand.StartFocusGuard(minutes = mins)
+        }
+
+        // 3. Two-Way Live Interpreter Mode
+        if (norm in setOf(
+                "start interpreter mode",
+                "open interpreter mode",
+                "live interpreter",
+                "open live interpreter",
+                "start live interpreter",
+                "interpreter mode",
+            )
+        ) {
+            return LocalDeviceCommand.StartInterpreterMode()
+        }
+        Regex("""^translate\s+between\s+([a-z]+)\s+and\s+([a-z]+)[.!?]*$""", RegexOption.IGNORE_CASE)
+            .find(clean)
+            ?.let { m ->
+                return LocalDeviceCommand.StartInterpreterMode(
+                    sourceLanguage = m.groupValues[1].trim(),
+                    targetLanguage = m.groupValues[2].trim(),
+                )
+            }
+
+        // 4. PDF & Document Study Buddy
+        if (norm in setOf(
+                "open document study buddy",
+                "document study buddy",
+                "open study buddy",
+                "open pdf buddy",
+                "study document",
+            )
+        ) {
+            return LocalDeviceCommand.OpenDocumentStudyBuddy
+        }
+        if (norm in setOf("summarize this document", "summarize document", "summarize this pdf", "summarize the document", "summarize the pdf")) {
+            return LocalDeviceCommand.SummarizeDocument
+        }
+        Regex("""^explain\s+page\s+(\d{1,4})(?:\s+simply)?[.!?]*$""", RegexOption.IGNORE_CASE)
+            .find(clean)
+            ?.let { m ->
+                val page = m.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: 1
+                return LocalDeviceCommand.ExplainDocumentPage(pageNumber = page)
+            }
+        if (norm == "read aloud" || norm == "read document aloud" || norm == "read this document aloud") {
+            return LocalDeviceCommand.ReadDocumentAloud(pageNumber = null)
+        }
+        Regex("""^read\s+page\s+(\d{1,4})(?:\s+aloud)?[.!?]*$""", RegexOption.IGNORE_CASE)
+            .find(clean)
+            ?.let { m ->
+                val page = m.groupValues[1].toIntOrNull()?.coerceAtLeast(1) ?: 1
+                return LocalDeviceCommand.ReadDocumentAloud(pageNumber = page)
+            }
+        if (norm in setOf("quiz me on this document", "quiz me on document", "quiz me on this pdf", "start document quiz")) {
+            return LocalDeviceCommand.QuizDocument
+        }
+
+        // 5. PC Remote Control via DesktopHandoffServer
+        if (norm in setOf("pause my pc", "play pause my pc", "pause pc", "play my pc", "resume my pc")) {
+            return LocalDeviceCommand.SendPcRemote(PcRemoteCommandType.MEDIA_PLAY_PAUSE)
+        }
+        if (norm in setOf("next track on pc", "next song on pc", "skip track on pc", "skip on my pc")) {
+            return LocalDeviceCommand.SendPcRemote(PcRemoteCommandType.MEDIA_NEXT)
+        }
+        if (norm in setOf("pc volume up", "turn up pc volume", "volume up on pc")) {
+            return LocalDeviceCommand.SendPcRemote(PcRemoteCommandType.VOLUME_UP)
+        }
+        if (norm in setOf("pc volume down", "turn down pc volume", "volume down on pc")) {
+            return LocalDeviceCommand.SendPcRemote(PcRemoteCommandType.VOLUME_DOWN)
+        }
+        if (norm in setOf("lock my laptop", "lock laptop", "lock my pc", "lock pc")) {
+            return LocalDeviceCommand.SendPcRemote(PcRemoteCommandType.LOCK_PC)
+        }
+        if (norm in setOf("send clipboard to pc", "push clipboard to pc", "send my clipboard to pc", "send my clipboard to my pc")) {
+            return LocalDeviceCommand.SendPcRemote(PcRemoteCommandType.PUSH_CLIPBOARD)
+        }
+        if (norm in setOf("open this link on my pc", "open link on my pc", "open link on pc", "open this link on pc")) {
+            return LocalDeviceCommand.SendPcRemote(PcRemoteCommandType.OPEN_URL, "")
+        }
+        Regex("""^open\s+(https?://\S+)\s+on\s+(?:my\s+)?(?:pc|laptop)[.!?]*$""", RegexOption.IGNORE_CASE)
+            .find(clean)
+            ?.let { m ->
+                return LocalDeviceCommand.SendPcRemote(PcRemoteCommandType.OPEN_URL, m.groupValues[1].trim())
+            }
+
+        // 6. Floating Bubble, Ramble Dictation & AR Camera HUD
+        if (norm in setOf("dock as floating bubble", "open floating bubble", "floating bubble", "bubble mode", "minimize to bubble")) {
+            return LocalDeviceCommand.OpenFloatingBubble
+        }
+        if (norm in setOf("dictate formal email", "dictate a formal email", "formal email dictation")) {
+            return LocalDeviceCommand.StartRambleDictation(com.example.voice.DictationStyle.FORMAL_EMAIL)
+        }
+        if (norm in setOf("dictate bullet notes", "dictate notes", "take bullet notes", "bullet notes dictation")) {
+            return LocalDeviceCommand.StartRambleDictation(com.example.voice.DictationStyle.BULLET_NOTES)
+        }
+        if (norm in setOf("dictate cleanly", "take dictation", "start dictation", "ramble dictation", "dictate mode")) {
+            return LocalDeviceCommand.StartRambleDictation(com.example.voice.DictationStyle.CLEAN_CASUAL)
+        }
+        if (com.example.live.ArCameraVisionEngine.isArScanPrompt(clean)) {
+            return LocalDeviceCommand.ScanCameraAr(clean)
+        }
+
+        return null
     }
 }

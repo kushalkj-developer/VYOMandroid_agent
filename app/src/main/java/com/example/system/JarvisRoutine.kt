@@ -12,6 +12,7 @@ enum class RoutineAction(val label: String, val shortTag: String) {
     TORCH_ON("Turn Flashlight On", "Torch On"),
     OPEN_WIFI("Open Wi-Fi Panel", "Wi-Fi"),
     LOCK_DEVICE("Lock Screen (Admin)", "Lock"),
+    HTTP_WEBHOOK("Trigger Webhook", "Webhook"),
 }
 
 data class JarvisRoutine(
@@ -20,6 +21,7 @@ data class JarvisRoutine(
     val triggerPhrase: String,
     val actions: List<RoutineAction>,
     val enabled: Boolean = true,
+    val webhookConfig: WebhookConfig? = null,
 )
 
 object JarvisRoutinesCodec {
@@ -76,6 +78,7 @@ object JarvisRoutinesCodec {
                     put("triggerPhrase", r.triggerPhrase)
                     put("actions", actArr)
                     put("enabled", r.enabled)
+                    r.webhookConfig?.let { put("webhookConfig", it.toJsonObject()) }
                 },
             )
         }
@@ -93,6 +96,7 @@ object JarvisRoutinesCodec {
                     val title = obj.optString("title").trim()
                     val trigger = obj.optString("triggerPhrase").trim()
                     val enabled = obj.optBoolean("enabled", true)
+                    val webhookConfig = WebhookConfig.fromJsonObject(obj.optJSONObject("webhookConfig"))
                     val actArr = obj.optJSONArray("actions") ?: JSONArray()
                     val actions = buildList {
                         for (j in 0 until actArr.length()) {
@@ -101,7 +105,7 @@ object JarvisRoutinesCodec {
                         }
                     }
                     if (title.isNotEmpty() && trigger.isNotEmpty() && actions.isNotEmpty()) {
-                        add(JarvisRoutine(id, title, trigger, actions, enabled))
+                        add(JarvisRoutine(id, title, trigger, actions, enabled, webhookConfig))
                     }
                 }
             }

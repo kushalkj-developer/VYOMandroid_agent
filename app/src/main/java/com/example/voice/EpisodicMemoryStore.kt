@@ -23,6 +23,8 @@ data class EpisodicMemory(
     val createdAtMillis: Long,
     val lastRecalledAtMillis: Long = createdAtMillis,
     val importance: Int = 1,
+    val pinned: Boolean = false,
+    val vaultCategory: String = "",
 )
 
 /**
@@ -74,6 +76,8 @@ object EpisodicMemoryEngine {
     ): List<EpisodicMemory> {
         val cleanUser = userText.trim()
         if (cleanUser.length < 4) return emptyList()
+        // Never extract or store passwords, OTPs, PINs, card numbers, or API keys.
+        if (SensitiveDataFilter.containsSensitiveSecret(cleanUser)) return emptyList()
 
         val candidates = mutableListOf<Pair<EpisodicCategory, Pair<String, Int>>>()
 
@@ -128,9 +132,11 @@ object EpisodicMemoryEngine {
         val added = mutableListOf<EpisodicMemory>()
         candidates.forEach { (category, pair) ->
             val (fact, importance) = pair
+            if (SensitiveDataFilter.containsSensitiveSecret(fact)) return@forEach
             val tokens = tokenize(fact)
             if (tokens.isEmpty()) return@forEach
-            val isDuplicate = (existing + added).any { prev ->
+            val slot = MemoryContradictionEngine.detectSlot(fact)
+            val isDuplicate = slot == null && (existing + added).any { prev ->
                 prev.fact.equals(fact, ignoreCase = true) || tokenOverlap(prev.keywords, tokens) >= 0.72f
             }
             if (!isDuplicate) {
@@ -210,11 +216,7 @@ object EpisodicMemoryEngine {
         incoming: List<EpisodicMemory>,
     ): List<EpisodicMemory> {
         if (incoming.isEmpty()) return existing
-        val combined = (incoming + existing).distinctBy { it.id }
-        if (combined.size <= MAX_MEMORIES) return combined
-        return combined
-            .sortedWith(compareByDescending<EpisodicMemory> { it.importance }.thenByDescending { it.createdAtMillis })
-            .take(MAX_MEMORIES)
+        return MemoryContradictionEngine.upsertWithDeduplication(existing, incoming, MAX_MEMORIES)
     }
 
     fun encodeList(memories: List<EpisodicMemory>): String {
@@ -229,6 +231,8 @@ object EpisodicMemoryEngine {
                     put("createdAtMillis", m.createdAtMillis)
                     put("lastRecalledAtMillis", m.lastRecalledAtMillis)
                     put("importance", m.importance)
+                    put("pinned", m.pinned)
+                    put("vaultCategory", m.vaultCategory)
                 },
             )
         }
@@ -267,6 +271,8 @@ object EpisodicMemoryEngine {
                             createdAtMillis = obj.optLong("createdAtMillis", 0L),
                             lastRecalledAtMillis = obj.optLong("lastRecalledAtMillis", 0L),
                             importance = obj.optInt("importance", 1).coerceIn(1, 3),
+                            pinned = obj.optBoolean("pinned", false),
+                            vaultCategory = obj.optString("vaultCategory", ""),
                         ),
                     )
                 }

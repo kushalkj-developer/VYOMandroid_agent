@@ -16,8 +16,24 @@ import android.view.Display
 import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.example.MainActivity
 import com.example.live.ScreenShareBus
+import com.example.system.FocusGuardEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.Locale
 import kotlin.coroutines.resume
@@ -37,24 +53,46 @@ class ZioAccessibilityService : AccessibilityService() {
     private var overlayAttached = false
 
     private var lastContentEventMs = 0L
+    private var focusOverlayView: LinearLayout? = null
+    private var focusOverlayAttached = false
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var focusObserveJob: Job? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         ScreenControlBus.attachService(this)
+        focusObserveJob?.cancel()
+        focusObserveJob = serviceScope.launch {
+            FocusGuardEngine.state.collectLatest { st ->
+                if (!st.active || st.blockedOverlayPackage == null) {
+                    detachFocusGuardOverlay()
+                }
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val type = event.eventType
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString().orEmpty()
             ScreenControlBus.emitWindowChange(
                 WindowChangeSnapshot(
-                    packageName = event.packageName?.toString().orEmpty(),
+                    packageName = pkg,
                     className = event.className?.toString().orEmpty(),
                     eventType = type,
                 ),
             )
+            val blockedLabel = FocusGuardEngine.evaluateForegroundPackage(pkg, this)
+            if (blockedLabel != null) {
+                showFocusGuardOverlay(blockedLabel)
+            } else if (!FocusGuardEngine.state.value.active ||
+                pkg == packageName ||
+                FocusGuardEngine.state.value.isOnTemporaryBreak
+            ) {
+                detachFocusGuardOverlay()
+            }
         } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val now = System.currentTimeMillis()
             if (now - lastContentEventMs >= 100L) {
@@ -72,9 +110,13 @@ class ZioAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         ScreenControlBus.clearBadges()
+        detachFocusGuardOverlay()
     }
 
     override fun onDestroy() {
+        detachFocusGuardOverlay()
+        focusObserveJob?.cancel()
+        serviceScope.cancel()
         detachOverlayView()
         ScreenControlBus.detachService(this)
         super.onDestroy()
@@ -148,6 +190,136 @@ class ZioAccessibilityService : AccessibilityService() {
         }
         overlayAttached = false
         overlayView = null
+    }
+
+    private fun showFocusGuardOverlay(blockedAppLabel: String) {
+        detachFocusGuardOverlay()
+        val wm = windowManager ?: (getSystemService(Context.WINDOW_SERVICE) as? WindowManager) ?: return
+        val density = resources.displayMetrics.density
+        val pad = (22 * density).toInt()
+        val btnMinHeight = (48 * density).toInt()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.parseColor("#EB060606"))
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#111111"))
+                cornerRadius = 18 * density
+                setStroke((1.5f * density).toInt(), Color.parseColor("#FF8C00"))
+            }
+        }
+
+        val badge = TextView(this).apply {
+            text = "Z.I.O STUDY GUARD ACTIVE"
+            setTextColor(Color.parseColor("#FFD700"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            letterSpacing = 0.14f
+        }
+        val title = TextView(this).apply {
+            text = "$blockedAppLabel paused"
+            setTextColor(Color.parseColor("#EDEDED"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setPadding(0, (8 * density).toInt(), 0, (6 * density).toInt())
+        }
+        val rem = FocusGuardEngine.formatRemaining(FocusGuardEngine.state.value.remainingSeconds)
+        val subtitle = TextView(this).apply {
+            text = "Deep Study session in progress ($rem remaining). Stay locked in or take a quick 2-minute breather."
+            setTextColor(Color.parseColor("#AAAAAA"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(0, 0, 0, (16 * density).toInt())
+        }
+
+        fun makeActionBtn(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): Button {
+            return Button(this).apply {
+                text = label
+                minHeight = btnMinHeight
+                setTextColor(Color.parseColor(fgHex))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor(bgHex))
+                    cornerRadius = 12 * density
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = (10 * density).toInt()
+                }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        val backBtn = makeActionBtn("Back to Focus", "#FF8C00", "#060606") {
+            FocusGuardEngine.clearOverlayPrompt()
+            detachFocusGuardOverlay()
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            try {
+                startActivity(
+                    Intent(this, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    },
+                )
+            } catch (_: Exception) {
+            }
+        }
+        val breakBtn = makeActionBtn("Allow 2 Min Break", "#1C1C1C", "#FFD700") {
+            FocusGuardEngine.allowTemporaryBreak(120_000L)
+            detachFocusGuardOverlay()
+        }
+        val endBtn = makeActionBtn("End Session", "#221010", "#FF6B6B") {
+            FocusGuardEngine.stopSession(this)
+            detachFocusGuardOverlay()
+        }
+
+        card.addView(badge)
+        card.addView(title)
+        card.addView(subtitle)
+        card.addView(backBtn)
+        card.addView(breakBtn)
+        card.addView(endBtn)
+        root.addView(
+            card,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+        try {
+            wm.addView(root, params)
+            focusOverlayView = root
+            focusOverlayAttached = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun detachFocusGuardOverlay() {
+        val wm = windowManager
+        val view = focusOverlayView
+        if (wm != null && view != null && focusOverlayAttached) {
+            try {
+                wm.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        focusOverlayAttached = false
+        focusOverlayView = null
     }
 
     private fun collectTree(): Pair<List<UiNodeSnapshot>, Map<String, AccessibilityNodeInfo>> {
@@ -288,6 +460,28 @@ class ZioAccessibilityService : AccessibilityService() {
             message = if (gestured) "Tapped $lbl." else "Tap gesture failed for $lbl.",
             stepTag = "TAPPING ${lbl.uppercase(Locale.US)}",
         )
+    }
+
+    fun tapSkipAd(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (snapshots, _) = collectTree()
+        val match = com.example.macro.AppMacroNodeMatcher.findSkipAdNode(snapshots)
+            ?: return AccessibilityActionOutcome(
+                success = false,
+                message = "No Skip Ad button is visible on screen right now.",
+                stepTag = "NO SKIP AD",
+            )
+        return tapSnapshotNode(match, showHighlight)
+    }
+
+    fun tapFullscreen(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (snapshots, _) = collectTree()
+        val match = com.example.macro.AppMacroNodeMatcher.findFullscreenNode(snapshots)
+            ?: return AccessibilityActionOutcome(
+                success = false,
+                message = "No fullscreen button is visible on screen right now.",
+                stepTag = "NO FULLSCREEN",
+            )
+        return tapSnapshotNode(match, showHighlight)
     }
 
     fun tapSearchTriggerOrBox(showHighlight: Boolean = true): AccessibilityActionOutcome {
@@ -551,6 +745,71 @@ class ZioAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
             AccessibilityActionOutcome(false, "Unable to inject text into this field.", "INPUT ERROR")
         }
+    }
+
+    fun injectDictationText(
+        text: String,
+        append: Boolean = false,
+        showToastFallback: Boolean = true,
+    ): com.example.voice.DictationInjectionResult {
+        val clean = text.trim()
+        if (clean.isEmpty()) {
+            return com.example.voice.DictationInjectionResult(
+                injectedIntoField = false,
+                copiedToClipboard = false,
+                message = "Nothing to dictate.",
+            )
+        }
+        val (snapshots, nodeMap) = collectTree()
+        val focusedTarget = AccessibilityNodeMatcher.findEditableInput(snapshots, preferFocused = true)
+        if (focusedTarget != null) {
+            if (focusedTarget.isPassword) {
+                return com.example.voice.DictationInjectionResult(
+                    injectedIntoField = false,
+                    copiedToClipboard = false,
+                    message = "Skipped password field for security.",
+                )
+            }
+            val node = nodeMap[focusedTarget.id]
+            if (node != null && !node.isPassword) {
+                val existing = node.text?.toString().orEmpty()
+                val nextText = if (append && existing.isNotBlank()) "$existing $clean" else clean
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, nextText)
+                }
+                if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    ScreenControlBus.emitTapHighlight(
+                        TapHighlightPulse(focusedTarget.centerX, focusedTarget.centerY),
+                        true,
+                    )
+                    return com.example.voice.DictationInjectionResult(
+                        injectedIntoField = true,
+                        copiedToClipboard = false,
+                        message = "Injected dictated text into active field.",
+                    )
+                }
+            }
+        }
+
+        val copied = com.example.voice.RambleDictationEngine.copyToClipboardFallback(this, clean)
+        if (showToastFallback) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                android.widget.Toast.makeText(
+                    this,
+                    if (copied) "No active text field — copied clean dictation to clipboard" else "Could not paste dictation",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+        return com.example.voice.DictationInjectionResult(
+            injectedIntoField = false,
+            copiedToClipboard = copied,
+            message = if (copied) {
+                "No focused input found; copied clean dictation to clipboard."
+            } else {
+                "No focused input found and clipboard access failed."
+            },
+        )
     }
 
     fun submitOrSend(showHighlight: Boolean = true): AccessibilityActionOutcome {

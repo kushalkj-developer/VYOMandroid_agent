@@ -27,6 +27,7 @@ enum class MacroSpecialMatcher {
     SEARCH_TRIGGER,
     WHATSAPP_CONTACT_ROW,
     YOUTUBE_FIRST_NON_AD,
+    UNIVERSAL_FIRST_PLAYABLE,
 }
 
 data class MacroStep(
@@ -50,8 +51,13 @@ data class CustomAppMacro(
 
 sealed interface AppMacroRequest {
     data class WhatsAppMessage(val contact: String, val message: String) : AppMacroRequest
-    data class YouTubePlay(val query: String) : AppMacroRequest
-    data class GenericAppSearch(val appName: String, val query: String) : AppMacroRequest
+    data class YouTubePlay(val query: String, val allowShorts: Boolean = false) : AppMacroRequest
+    data class GenericAppSearch(
+        val appName: String,
+        val query: String,
+        val autoPlay: Boolean = false,
+        val allowShorts: Boolean = false,
+    ) : AppMacroRequest
     data class CustomMacro(val macro: CustomAppMacro, val queryArgument: String = "") : AppMacroRequest
 }
 

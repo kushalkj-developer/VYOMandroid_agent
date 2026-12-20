@@ -179,20 +179,35 @@ class JarvisNeuralTtsClient(
         }
     }
 
+    private var customVoiceName: String? = null
+
     @OptIn(PublicPreviewAPI::class)
     private fun modelFor(preset: VoiceStylePreset): GenerativeModel {
         val existing = cachedModel
-        if (cachedStyle == preset && existing != null) return existing
+        val currentVoice = customVoiceName ?: NeuralAudioCodec.voiceNameForStyle(preset)
+        if (cachedStyle == preset && existing != null && cachedVoiceName == currentVoice) return existing
         val model = Firebase.ai.generativeModel(
             modelName = "gemini-3.1-flash-tts-preview",
             generationConfig = generationConfig {
                 responseModalities = listOf(ResponseModality.AUDIO)
-                speechConfig = SpeechConfig(voice = Voice(NeuralAudioCodec.voiceNameForStyle(preset)))
+                speechConfig = SpeechConfig(voice = Voice(currentVoice))
             },
         )
         cachedStyle = preset
+        cachedVoiceName = currentVoice
         cachedModel = model
         return model
+    }
+
+    private var cachedVoiceName: String? = null
+
+    fun setVoiceName(name: String?) {
+        val clean = name?.trim()?.takeIf { it.isNotBlank() }
+        if (customVoiceName != clean) {
+            customVoiceName = clean
+            cachedModel = null
+            cachedStyle = null
+        }
     }
 
     fun setVoiceStyle(preset: VoiceStylePreset) {
@@ -270,7 +285,7 @@ class JarvisNeuralTtsClient(
                 GeminiDirectRestClient.synthesizeSpeechAudio(
                     apiKey = customKey,
                     text = item.text,
-                    voiceName = NeuralAudioCodec.voiceNameForStyle(voiceStyle),
+                    voiceName = customVoiceName ?: NeuralAudioCodec.voiceNameForStyle(voiceStyle),
                     timeoutMs = (TTS_REQUEST_TIMEOUT_MS + 2_500L).toInt(),
                 )
             } ?: return false

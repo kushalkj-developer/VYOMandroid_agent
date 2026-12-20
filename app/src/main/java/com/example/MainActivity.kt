@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.nfc.NfcAdapter
+import android.nfc.Tag
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -22,15 +24,25 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.admin.BiometricCommandGuard
 import com.example.firebase.configureAppCheck
+import com.example.live.LiveVoiceForegroundService
+import com.example.system.JarvisQuickTileService
 import com.example.system.JarvisWidgetProvider
+import com.example.system.NfcContextTriggerEngine
+import com.example.system.ZioControlDeckWidgetProvider
+import com.example.system.ZioNfcDispatchActivity
 import com.example.ui.screens.CloudAuthScreen
 import com.example.ui.screens.DeskDockScreen
+import com.example.ui.screens.DocumentStudyBuddyScreen
+import com.example.ui.screens.FocusStudyGuardScreen
 import com.example.ui.screens.HubSection
 import com.example.ui.screens.JarvisHomeScreen
 import com.example.ui.screens.JarvisSettingsScreen
+import com.example.ui.screens.LiveInterpreterScreen
 import com.example.ui.screens.LiveVoiceScreen
 import com.example.ui.theme.VoiceOrbTheme
+import com.example.voice.AssistSettingsHelper
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.WakeWordContract
 import com.google.firebase.Firebase
@@ -43,6 +55,11 @@ class MainActivity : ComponentActivity() {
     private var pendingWakeQuery by mutableStateOf<String?>(null)
     private var pendingRunBriefing by mutableStateOf(false)
     private var pendingAssistTrigger by mutableStateOf(false)
+    private var pendingOpenLiveMode by mutableStateOf(false)
+    private var pendingStartDictation by mutableStateOf(false)
+    private var pendingNfcUri by mutableStateOf<String?>(null)
+    private var pendingNfcTagForWrite by mutableStateOf<Tag?>(null)
+    private var launchedFromAssist by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,17 +130,44 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(pendingWakeQuery, pendingRunBriefing, pendingAssistTrigger, voiceViewModel) {
+        LaunchedEffect(
+            pendingWakeQuery,
+            pendingRunBriefing,
+            pendingAssistTrigger,
+            pendingStartDictation,
+            pendingNfcUri,
+            voiceViewModel,
+        ) {
             val wake = pendingWakeQuery
+            val nfcUri = pendingNfcUri
             if (wake != null) {
                 pendingWakeQuery = null
-                voiceViewModel.onWakeWordTriggered(wake)
+                voiceViewModel.onAssistTriggered(wake)
             } else if (pendingRunBriefing) {
                 pendingRunBriefing = false
                 voiceViewModel.runDailyBriefing()
             } else if (pendingAssistTrigger) {
                 pendingAssistTrigger = false
-                voiceViewModel.onWakeWordTriggered("")
+                voiceViewModel.onAssistTriggered("")
+            } else if (pendingStartDictation) {
+                pendingStartDictation = false
+                voiceViewModel.startRambleDictation()
+            } else if (nfcUri != null) {
+                pendingNfcUri = null
+                voiceViewModel.handleNfcPayloadUri(nfcUri)
+            }
+        }
+
+        LaunchedEffect(pendingNfcTagForWrite, state.pendingNfcWriteUri) {
+            val tag = pendingNfcTagForWrite
+            val writeUri = state.pendingNfcWriteUri
+            if (tag != null && !writeUri.isNullOrBlank()) {
+                pendingNfcTagForWrite = null
+                val res = NfcContextTriggerEngine.writeUriToNfcTag(tag, writeUri)
+                voiceViewModel.prepareNfcWrite(null)
+                voiceViewModel.submitTextQuery(
+                    if (res.isSuccess) "Confirm NFC tag written: ${res.getOrNull()}" else "Report NFC write error: ${res.exceptionOrNull()?.message}",
+                )
             }
         }
 
@@ -134,6 +178,9 @@ class MainActivity : ComponentActivity() {
             var activeHubSection by rememberSaveable { mutableStateOf<HubSection?>(null) }
             var showDeskDock by rememberSaveable { mutableStateOf(false) }
             var showLiveMode by rememberSaveable { mutableStateOf(false) }
+            var showFocusGuard by rememberSaveable { mutableStateOf(false) }
+            var showInterpreter by rememberSaveable { mutableStateOf(false) }
+            var showDocBuddy by rememberSaveable { mutableStateOf(false) }
             val autoDockEnabled by rememberUpdatedState(state.settings.autoDockOnCharge)
 
             DisposableEffect(this) {
@@ -142,6 +189,9 @@ class MainActivity : ComponentActivity() {
                         if (intent?.action == Intent.ACTION_POWER_CONNECTED && autoDockEnabled) {
                             activeHubSection = null
                             showLiveMode = false
+                            showFocusGuard = false
+                            showInterpreter = false
+                            showDocBuddy = false
                             showDeskDock = true
                         }
                     }
@@ -166,12 +216,18 @@ class MainActivity : ComponentActivity() {
                     activeHubSection = null
                     showDeskDock = false
                     showLiveMode = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = false
                 }
             }
             LaunchedEffect(voiceViewModel) {
                 voiceViewModel.navigateDeskDockEvents.collect {
                     activeHubSection = null
                     showLiveMode = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = false
                     showDeskDock = true
                 }
             }
@@ -179,7 +235,65 @@ class MainActivity : ComponentActivity() {
                 voiceViewModel.navigateLiveEvents.collect {
                     activeHubSection = null
                     showDeskDock = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = false
                     showLiveMode = true
+                }
+            }
+            LaunchedEffect(voiceViewModel) {
+                voiceViewModel.navigateFocusGuardEvents.collect {
+                    activeHubSection = null
+                    showDeskDock = false
+                    showLiveMode = false
+                    showInterpreter = false
+                    showDocBuddy = false
+                    showFocusGuard = true
+                }
+            }
+            LaunchedEffect(voiceViewModel) {
+                voiceViewModel.navigateInterpreterEvents.collect {
+                    activeHubSection = null
+                    showDeskDock = false
+                    showLiveMode = false
+                    showFocusGuard = false
+                    showDocBuddy = false
+                    showInterpreter = true
+                }
+            }
+            LaunchedEffect(voiceViewModel) {
+                voiceViewModel.navigateDocBuddyEvents.collect {
+                    activeHubSection = null
+                    showDeskDock = false
+                    showLiveMode = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = true
+                }
+            }
+            LaunchedEffect(pendingOpenLiveMode) {
+                if (pendingOpenLiveMode) {
+                    pendingOpenLiveMode = false
+                    activeHubSection = null
+                    showDeskDock = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = false
+                    showLiveMode = true
+                }
+            }
+            LaunchedEffect(voiceViewModel) {
+                voiceViewModel.dismissToPreviousAppEvents.collect {
+                    if (launchedFromAssist) {
+                        launchedFromAssist = false
+                        activeHubSection = null
+                        showDeskDock = false
+                        showLiveMode = false
+                        showFocusGuard = false
+                        showInterpreter = false
+                        showDocBuddy = false
+                        moveTaskToBack(true)
+                    }
                 }
             }
 
@@ -188,6 +302,29 @@ class MainActivity : ComponentActivity() {
                     LiveVoiceScreen(
                         viewModel = voiceViewModel,
                         onExit = { showLiveMode = false },
+                    )
+                }
+
+                showFocusGuard -> {
+                    FocusStudyGuardScreen(
+                        state = state,
+                        viewModel = voiceViewModel,
+                        onBack = { showFocusGuard = false },
+                    )
+                }
+
+                showInterpreter -> {
+                    LiveInterpreterScreen(
+                        viewModel = voiceViewModel,
+                        onBack = { showInterpreter = false },
+                    )
+                }
+
+                showDocBuddy -> {
+                    DocumentStudyBuddyScreen(
+                        state = state,
+                        viewModel = voiceViewModel,
+                        onBack = { showDocBuddy = false },
                     )
                 }
 
@@ -224,16 +361,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        BiometricCommandGuard.attachActivity(this)
+        NfcContextTriggerEngine.enableForegroundDispatch(this)
+    }
+
+    override fun onPause() {
+        NfcContextTriggerEngine.disableForegroundDispatch(this)
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         captureLaunchIntent(intent)
     }
 
+    @Suppress("DEPRECATION")
     private fun captureLaunchIntent(launchIntent: Intent?) {
         if (launchIntent == null) return
-        if (launchIntent.action == Intent.ACTION_ASSIST) {
-            pendingAssistTrigger = true
+        val nfcTag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            launchIntent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag::class.java)
+        } else {
+            launchIntent.getParcelableExtra(NfcAdapter.EXTRA_TAG)
+        }
+        if (nfcTag != null) {
+            pendingNfcTagForWrite = nfcTag
+        }
+        val extraNfcUri = launchIntent.getStringExtra(ZioNfcDispatchActivity.EXTRA_NFC_URI)
+        if (!extraNfcUri.isNullOrBlank()) {
+            launchIntent.removeExtra(ZioNfcDispatchActivity.EXTRA_NFC_URI)
+            pendingNfcUri = extraNfcUri
+            return
+        }
+        if (launchIntent.action == NfcAdapter.ACTION_NDEF_DISCOVERED && launchIntent.dataString != null && nfcTag == null) {
+            pendingNfcUri = launchIntent.dataString
+            return
+        }
+        if (AssistSettingsHelper.shouldRouteAsAssistTrigger(launchIntent)) {
+            val followUpQuery = launchIntent.getStringExtra(WakeWordContract.EXTRA_WAKE_QUERY).orEmpty()
+            launchIntent.removeExtra(com.example.voice.SwitchOffWordContract.EXTRA_ASSIST_TRIGGERED)
+            launchIntent.removeExtra(WakeWordContract.EXTRA_WAKE_QUERY)
+            launchedFromAssist = true
+            if (followUpQuery.isNotBlank()) {
+                pendingWakeQuery = followUpQuery
+            } else {
+                pendingAssistTrigger = true
+            }
         } else if (launchIntent.getBooleanExtra(WakeWordContract.EXTRA_WAKE_TRIGGERED, false)) {
             val followUpQuery = launchIntent.getStringExtra(WakeWordContract.EXTRA_WAKE_QUERY).orEmpty()
             launchIntent.removeExtra(WakeWordContract.EXTRA_WAKE_TRIGGERED)
@@ -242,6 +417,15 @@ class MainActivity : ComponentActivity() {
         } else if (launchIntent.getBooleanExtra(JarvisWidgetProvider.EXTRA_RUN_BRIEFING, false)) {
             launchIntent.removeExtra(JarvisWidgetProvider.EXTRA_RUN_BRIEFING)
             pendingRunBriefing = true
+        } else if (launchIntent.getBooleanExtra(LiveVoiceForegroundService.EXTRA_OPEN_LIVE_MODE, false) ||
+            launchIntent.getBooleanExtra(ZioControlDeckWidgetProvider.EXTRA_OPEN_LIVE_MODE, false)
+        ) {
+            launchIntent.removeExtra(LiveVoiceForegroundService.EXTRA_OPEN_LIVE_MODE)
+            launchIntent.removeExtra(ZioControlDeckWidgetProvider.EXTRA_OPEN_LIVE_MODE)
+            pendingOpenLiveMode = true
+        } else if (launchIntent.getBooleanExtra(JarvisQuickTileService.EXTRA_START_DICTATION, false)) {
+            launchIntent.removeExtra(JarvisQuickTileService.EXTRA_START_DICTATION)
+            pendingStartDictation = true
         }
     }
 }

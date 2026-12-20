@@ -433,8 +433,8 @@
     <string name="access_chip_admin">Admin</string>
     <string name="branch_voice_output_title">Voice Output &amp; Speech</string>
     <string name="branch_voice_output_desc">Neural Gemini voice, accent style, speed, hands-free reply &amp; test</string>
-    <string name="branch_wake_word_title">Wake Word Trigger</string>
-    <string name="branch_wake_word_desc">Custom phrase, unlocked standby listening &amp; auto-open permission</string>
+    <string name="branch_wake_word_title">Power-Button Assistant &amp; Switch-Off Words</string>
+    <string name="branch_wake_word_desc">Default Digital Assistant setup, switch-off words &amp; auto-off timer</string>
     <string name="settings_group_personal">Personalization</string>
     <string name="settings_group_connected">Connected &amp; Tools</string>
     <string name="settings_group_system">System</string>
@@ -655,6 +655,28 @@
     <string name="default_assistant_card_desc">Make Z.I.O your default digital assistant app to summon via home button hold or voice trigger from any screen.</string>
     <string name="default_assistant_btn">Open Assistant Settings</string>
 
-    <string name="wake_default_assistant_btn">Set as Default Assistant (Power Button Wake)</string>
-    <string name="wake_default_assistant_desc">Configure Z.I.O as your phone\'s default digital assistant to invoke via power button hold or assist gestures.</string>
+    <string name="wake_default_assistant_btn">Open Default Assistant Settings</string>
+    <string name="wake_default_assistant_desc">Set Z.I.O as your phone\'s Default Digital Assistant to invoke via power button long-press or corner swipe (Pixel, Samsung, Xiaomi, OnePlus, Realme). Zero standby mic usage.</string>
+
+    <string name="control_deck_widget_label">Z.I.O Quick-Call &amp; Control Deck</string>
+    <string name="control_deck_widget_desc">Quick-Call contacts alongside Live Orb, Whisper, Auto-Reply, and Flashlight toggles.</string>
+    <string name="study_guard_title">Study Guard</string>
+    <string name="live_interpreter_title">Live Interpreter</string>
+    <string name="document_buddy_title">Doc Study Buddy</string>
+    <string name="bubble_activity_label">Z.I.O Floating Bubble</string>
+    <string name="settings_a2ui_cards_title">Generative Interactive Cards (A2UI)</string>
+    <string name="settings_a2ui_cards_desc">Render structured checklists, comparisons, steppers, and telemetry cards from Gemini replies.</string>
+    <string name="settings_dock_bubble_btn">Dock as Floating Bubble</string>
+    <string name="settings_spatial_haptics_title">Spatial 3D Audio &amp; Tactile Haptics</string>
+    <string name="settings_test_spatial_haptics_btn">Test Spatial Tone &amp; Haptics</string>
+    <string name="settings_biometric_guard_title">Biometric Command Guard</string>
+    <string name="settings_nfc_triggers_title">NFC &amp; Ambient Context Triggers</string>
+    <string name="settings_companion_xr_title">Companion &amp; XR Devices</string>
+    <string name="live_switch_to_text_cd">Switch to text chat</string>
+    <string name="ramble_dictation_title">Ramble Dictation</string>
+    <string name="ramble_reinject_btn">Inject / Copy</string>
+    <string name="home_study_guard_chip">Study Guard</string>
+    <string name="home_interpreter_chip">Interpreter</string>
+    <string name="home_doc_buddy_chip">Doc Buddy</string>
+    <string name="home_bubble_chip">Bubble</string>
 </resources>

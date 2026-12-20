@@ -7,6 +7,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -61,6 +66,12 @@ fun LiveCameraPreviewCard(
     onAnalyzeNow: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    arBoxes: List<ArVisionTargetBox> = emptyList(),
+    selectedArBoxId: String? = null,
+    isArScanning: Boolean = false,
+    frozenFrame: Bitmap? = null,
+    onToggleFreezeFrame: () -> Unit = {},
+    onSelectArBox: (ArVisionTargetBox) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -135,7 +146,7 @@ fun LiveCameraPreviewCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(172.dp)
+            .height(if (arBoxes.isNotEmpty() || frozenFrame != null || isArScanning) 220.dp else 172.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(VoidBlack)
             .border(1.dp, palette.borderMed, RoundedCornerShape(14.dp))
@@ -145,6 +156,26 @@ fun LiveCameraPreviewCard(
             factory = { previewView },
             modifier = Modifier.fillMaxSize(),
         )
+
+        if (frozenFrame != null) {
+            Image(
+                bitmap = frozenFrame.asImageBitmap(),
+                contentDescription = "Frozen AR frame",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (arBoxes.isNotEmpty() || isArScanning || frozenFrame != null) {
+            ArCameraHudOverlay(
+                boxes = arBoxes,
+                selectedBoxId = selectedArBoxId,
+                isScanning = isArScanning,
+                frozenBitmap = frozenFrame,
+                onSelectBox = onSelectArBox,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         Row(
             modifier = Modifier
@@ -162,13 +193,38 @@ fun LiveCameraPreviewCard(
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 Text(
-                    text = stringResource(R.string.live_sharing_camera_badge),
+                    text = if (frozenFrame != null) {
+                        "AR FROZEN"
+                    } else if (arBoxes.isNotEmpty()) {
+                        "AR HUD · ${arBoxes.size}"
+                    } else {
+                        stringResource(R.string.live_sharing_camera_badge)
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, letterSpacing = 1.2.sp),
                     color = palette.accent,
                 )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                IconButton(
+                    onClick = onToggleFreezeFrame,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (frozenFrame != null) palette.accent.copy(alpha = 0.9f)
+                            else VoidBlack.copy(alpha = 0.68f),
+                        )
+                        .testTag("live_camera_freeze_button"),
+                ) {
+                    Icon(
+                        imageVector = if (frozenFrame != null) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = if (frozenFrame != null) "Resume camera" else "Freeze AR frame",
+                        tint = if (frozenFrame != null) VoidBlack else Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
                 IconButton(
                     onClick = onFlipCamera,
                     modifier = Modifier

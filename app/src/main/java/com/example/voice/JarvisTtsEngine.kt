@@ -226,9 +226,57 @@ class JarvisTtsEngine(
         }
     }
 
+    private var selectedOfflineVoiceId: String? = null
+    private var customOfflinePitch: Float? = null
+    private var customOfflineSpeed: Float? = null
+    private var volumeScale: Float = 1.0f
+
+    fun getAvailableOfflineVoices(): List<OfflineVoiceInfo> {
+        val engine = tts ?: return emptyList()
+        return try {
+            val voices = engine.voices ?: return emptyList()
+            voices.map { v ->
+                val features = v.features.orEmpty()
+                val isInstalled = TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in features
+                val label = GeminiVoiceCatalog.formatOfflineVoiceLabel(v.name, v.locale)
+                val lower = v.name.lowercase(Locale.US)
+                val gender = when {
+                    lower.contains("female") || lower.contains("#f") || lower.contains("-f-") -> VoiceGender.FEMALE
+                    lower.contains("male") || lower.contains("#m") || lower.contains("-m-") -> VoiceGender.MALE
+                    else -> VoiceGender.NEUTRAL
+                }
+                OfflineVoiceInfo(
+                    id = v.name,
+                    label = label,
+                    localeTag = v.locale.toLanguageTag(),
+                    gender = gender,
+                    isNetworkRequired = v.isNetworkConnectionRequired,
+                    latency = v.latency,
+                )
+            }.sortedWith(compareBy({ it.isNetworkRequired }, { it.label }))
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun setOfflineVoiceParams(voiceId: String?, pitch: Float, speed: Float, volume: Float = 1.0f) {
+        selectedOfflineVoiceId = voiceId?.takeIf { it.isNotBlank() }
+        customOfflinePitch = pitch.coerceIn(0.5f, 1.5f)
+        customOfflineSpeed = speed.coerceIn(0.5f, 2.0f)
+        volumeScale = volume.coerceIn(0.1f, 1.0f)
+        val engine = tts
+        if (ready.get() && engine != null) {
+            applyCurrentVoiceAndPitch(engine)
+        }
+    }
+
     private fun applyVoiceStyle(engine: TextToSpeech, preset: VoiceStylePreset) {
+        applyCurrentVoiceAndPitch(engine)
+    }
+
+    private fun applyCurrentVoiceAndPitch(engine: TextToSpeech) {
         try {
-            val targetLocale = preset.toLocale()
+            val targetLocale = voiceStyle.toLocale()
             val langResult = engine.setLanguage(targetLocale)
             val resolvedLocale = if (langResult == TextToSpeech.LANG_MISSING_DATA ||
                 langResult == TextToSpeech.LANG_NOT_SUPPORTED
@@ -246,7 +294,10 @@ class JarvisTtsEngine(
             } else {
                 targetLocale
             }
-            val matchingVoice = try {
+
+            val chosenVoice = selectedOfflineVoiceId?.let { id ->
+                engine.voices?.firstOrNull { it.name == id }
+            } ?: run {
                 engine.voices
                     ?.filter { v ->
                         val features = v.features.orEmpty()
@@ -257,15 +308,17 @@ class JarvisTtsEngine(
                             v.locale.country.equals(resolvedLocale.country, ignoreCase = true)
                     }
                     ?.minByOrNull { it.latency }
-            } catch (_: Exception) {
-                null
             }
-            if (matchingVoice != null) {
-                engine.voice = matchingVoice
+
+            if (chosenVoice != null) {
+                engine.voice = chosenVoice
             }
-            engine.setPitch(preset.pitch)
+            val pitch = customOfflinePitch ?: voiceStyle.pitch
+            val rate = customOfflineSpeed ?: speechRate
+            engine.setPitch(pitch)
+            engine.setSpeechRate(rate)
         } catch (e: Exception) {
-            Log.w(TAG, "Unable to apply voice style ${preset.name}", e)
+            Log.w(TAG, "Unable to apply voice style ${voiceStyle.name}", e)
         }
     }
 
@@ -341,7 +394,10 @@ class JarvisTtsEngine(
         }
         val mode = if (flushExisting) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
         try {
-            val result = engine.speak(text, mode, null, id)
+            val params = android.os.Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volumeScale.coerceIn(0.1f, 1.0f))
+            }
+            val result = engine.speak(text, mode, params, id)
             if (result == TextToSpeech.ERROR) {
                 handleUtteranceComplete(id)
             }

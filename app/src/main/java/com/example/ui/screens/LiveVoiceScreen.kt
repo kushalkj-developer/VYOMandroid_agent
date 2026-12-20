@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FrontHand
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -65,6 +66,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,12 +84,16 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.live.LiveCameraPreviewCard
 import com.example.live.LiveChatMessage
 import com.example.live.LiveIntegrations
 import com.example.live.LiveMessageSender
+import com.example.live.LiveSessionController
 import com.example.live.MediaKind
 import com.example.live.ScreenShareForegroundService
 import com.example.ui.components.AiErrorRecoveryCard
@@ -131,6 +137,37 @@ fun LiveVoiceScreen(
         onExit()
     }
     BackHandler(onBack = handleExit)
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val refreshOverlayPerm = {
+            val granted = try {
+                android.provider.Settings.canDrawOverlays(context)
+            } catch (_: Exception) {
+                false
+            }
+            LiveSessionController.setOverlayPermission(granted)
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    refreshOverlayPerm()
+                    LiveSessionController.setAppLiveScreenVisible(true)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    LiveSessionController.setAppLiveScreenVisible(false)
+                }
+                else -> Unit
+            }
+        }
+        refreshOverlayPerm()
+        LiveSessionController.setAppLiveScreenVisible(true)
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            LiveSessionController.setAppLiveScreenVisible(false)
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!live.active) viewModel.enterLiveMode()
@@ -313,6 +350,16 @@ fun LiveVoiceScreen(
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
+                            onClick = { viewModel.switchFromLiveVoiceToText() },
+                            modifier = Modifier.testTag("live_switch_to_text_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Keyboard,
+                                contentDescription = stringResource(R.string.live_switch_to_text_cd),
+                                tint = palette.accent,
+                            )
+                        }
+                        IconButton(
                             onClick = { showVoiceSheet = true },
                             modifier = Modifier.testTag("live_voice_tuning_button"),
                         ) {
@@ -387,7 +434,7 @@ fun LiveVoiceScreen(
                     }
                 }
 
-                // Active Camera Feed Card
+                // Active Camera Feed Card + AR Live Camera Vision HUD
                 AnimatedVisibility(visible = live.cameraSharing) {
                     LiveCameraPreviewCard(
                         useFrontCamera = live.useFrontCamera,
@@ -395,6 +442,12 @@ fun LiveVoiceScreen(
                         onFlipCamera = viewModel::flipLiveCamera,
                         onAnalyzeNow = { viewModel.analyzeLiveFrameNow(MediaKind.CAMERA) },
                         onClose = { viewModel.setLiveCameraSharing(false) },
+                        arBoxes = state.arVisionBoxes,
+                        selectedArBoxId = state.selectedArBoxId,
+                        isArScanning = state.isArScanning,
+                        frozenFrame = state.frozenCameraBitmap,
+                        onToggleFreezeFrame = viewModel::toggleFreezeCameraFrame,
+                        onSelectArBox = viewModel::selectArBox,
                         modifier = Modifier.widthIn(max = 720.dp),
                     )
                 }
@@ -529,6 +582,7 @@ fun LiveVoiceScreen(
                                 onOpenCalendar = { title, start -> viewModel.openCalendarEvent(title, start) },
                                 onToggleTask = { id -> viewModel.toggleTaskDone(id) },
                                 onOpenUrl = { url -> LiveIntegrations.openExternalUrl(context, url) },
+                                onExecuteCommand = { cmd -> viewModel.submitTextQuery(cmd) },
                             )
                         }
                     }
@@ -779,6 +833,7 @@ private fun LiveMessageRow(
     onOpenCalendar: (String, Long?) -> Unit,
     onToggleTask: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onExecuteCommand: (String) -> Unit,
 ) {
     val palette = LocalOrbPalette.current
     val isUser = message.sender == LiveMessageSender.USER
@@ -828,6 +883,7 @@ private fun LiveMessageRow(
                     onOpenCalendar = onOpenCalendar,
                     onToggleTask = onToggleTask,
                     onOpenUrl = onOpenUrl,
+                    onExecuteCommand = onExecuteCommand,
                 )
             }
         }

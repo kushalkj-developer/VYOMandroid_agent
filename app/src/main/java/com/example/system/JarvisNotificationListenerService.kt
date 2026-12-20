@@ -7,9 +7,14 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 data class CapturedNotification(
     val key: String,
@@ -153,6 +158,14 @@ object NotificationFeedStore {
  */
 class JarvisNotificationListenerService : NotificationListenerService() {
 
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO,
+    )
+    private val keyStore by lazy { com.example.voice.EncryptedApiKeyStore(this) }
+    private val assistantRepo by lazy {
+        com.example.voice.JarvisAssistantRepository(customApiKeyProvider = { keyStore.loadKey() })
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val item = sbn ?: return
         if (item.packageName == packageName) return
@@ -175,21 +188,136 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             notif.category == Notification.CATEGORY_ALARM ||
             (notif.flags and Notification.FLAG_INSISTENT) != 0
 
-        NotificationFeedStore.addOrUpdate(
-            CapturedNotification(
-                key = item.key,
-                appLabel = appLabel,
-                title = title.ifEmpty { appLabel },
-                body = text.take(160),
-                timestampMillis = item.postTime,
-                category = notif.category.orEmpty(),
-                isHighPriority = isHigh,
-            ),
+        val captured = CapturedNotification(
+            key = item.key,
+            appLabel = appLabel,
+            title = title.ifEmpty { appLabel },
+            body = text.take(160),
+            timestampMillis = item.postTime,
+            category = notif.category.orEmpty(),
+            isHighPriority = isHigh,
         )
+        NotificationFeedStore.addOrUpdate(captured)
+        NotificationDigestEngine.record(captured)
+
+        val supportedApp = AutoReplyApp.fromPackage(item.packageName) ?: return
+        val hasRemoteInput = RemoteInputDispatcher.extractAndStore(item.key, notif)
+        if (!hasRemoteInput) return
+
+        val isGroupChat = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) ||
+            !extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE).isNullOrBlank()
+        val incoming = IncomingReplyableMessage(
+            key = item.key,
+            packageName = item.packageName,
+            appLabel = supportedApp.label,
+            sender = title.ifEmpty { appLabel },
+            text = text.take(300),
+            isGroupChat = isGroupChat,
+            timestampMillis = item.postTime,
+            hasRemoteInput = true,
+        )
+
+        val prefs = getSharedPreferences(com.example.voice.WakeWordContract.PREFS_NAME, Context.MODE_PRIVATE)
+        ReplyHistoryStore.loadFromPrefs(prefs)
+        val autoConfig = AutoReplyEngine.loadConfig(prefs)
+        val earbudConfig = EarbudReadoutCoordinator.loadConfig(prefs)
+        val etiquette = RespectEtiquetteEngine.loadConfig(prefs)
+        val busyModeOn = prefs.getBoolean("notif_busy_mode_enabled", false)
+        val busyContext = prefs.getString("notif_busy_context", "").orEmpty()
+        val userName = prefs.getString("persona_user_name", "").orEmpty()
+        val relationships = RelationshipCodec.decodeJson(prefs.getString("persona_relationships_json", null))
+        val headset = AudioOutputDetector.queryConnectedHeadset(this)
+
+        val audioMgr = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        val inCall = audioMgr != null && (
+            audioMgr.mode == android.media.AudioManager.MODE_RINGTONE ||
+                audioMgr.mode == android.media.AudioManager.MODE_IN_CALL ||
+                audioMgr.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+            )
+        val micActive = com.example.voice.WakeWordBus.isActiveListeningInApp ||
+            com.example.live.LiveSessionController.snapshot.value.isServiceRunning
+        val isWhisper = com.example.live.LiveSessionController.snapshot.value.isWhisperMode ||
+            prefs.getString("voice_active_preset_id", "").equals("whisper_mode", ignoreCase = true)
+
+        val route = EarbudReadoutCoordinator.decideRoute(
+            headsetConnected = headset.connected,
+            earbudConfig = earbudConfig,
+            autoReplyMode = autoConfig.mode,
+            isInCall = inCall,
+            isMicActive = micActive,
+            isWhisperMode = isWhisper,
+        )
+
+        when (route) {
+            IncomingRouteDecision.INTERACTIVE_EARBUD,
+            IncomingRouteDecision.READ_ONLY_EARBUD,
+            -> {
+                // Suppress Silent Auto-Reply immediately so sender NEVER receives duplicate replies.
+                ReplyHistoryStore.markSuppressed(item.key)
+                IncomingMessageBus.publish(incoming)
+            }
+            IncomingRouteDecision.SILENT_AUTO_REPLY -> {
+                val eligibility = AutoReplyEngine.checkEligibility(
+                    message = incoming,
+                    config = autoConfig,
+                    busyModeEnabled = busyModeOn,
+                    lastReplyTimestamps = ReplyHistoryStore.getCooldownSnapshot(),
+                    suppressedKeys = ReplyHistoryStore.getSuppressedSnapshot(),
+                )
+                if (eligibility is AutoReplyEligibility.Allowed) {
+                    val tier = AutoReplyEngine.classifyRelationship(incoming.sender, relationships)
+                    serviceScope.launch {
+                        val fallbackReply = AutoReplyEngine.buildSmartTemplateReply(
+                            userName = userName,
+                            busyContext = busyContext,
+                            config = autoConfig,
+                            tier = tier,
+                            etiquette = etiquette,
+                        )
+                        val replyText = if (autoConfig.mode == AutoReplyMode.AI_RESPECTFUL) {
+                            val prompt = AutoReplyEngine.buildAiAutoReplyPrompt(
+                                message = incoming,
+                                userName = userName,
+                                busyContext = busyContext,
+                                tier = tier,
+                                etiquette = etiquette,
+                            )
+                            assistantRepo.draftAutoReply(prompt)?.takeIf { it.isNotBlank() } ?: fallbackReply
+                        } else {
+                            fallbackReply
+                        }
+                        if (!ReplyHistoryStore.isSuppressed(incoming.key)) {
+                            val sent = RemoteInputDispatcher.sendReply(this@JarvisNotificationListenerService, incoming.key, replyText)
+                            if (sent) {
+                                ReplyHistoryStore.record(
+                                    prefs = prefs,
+                                    entry = ReplyHistoryEntry(
+                                        sender = incoming.sender,
+                                        appLabel = incoming.appLabel,
+                                        incomingPreview = incoming.text.take(90),
+                                        replyText = replyText,
+                                        source = ReplySource.SILENT_AUTO_REPLY,
+                                    ),
+                                    cooldownKey = AutoReplyEngine.senderCooldownKey(incoming.packageName, incoming.sender),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            IncomingRouteDecision.IGNORE -> Unit
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val key = sbn?.key ?: return
         NotificationFeedStore.removeByKey(key)
+        NotificationDigestEngine.removeByKey(key)
+        RemoteInputDispatcher.remove(key)
+    }
+
+    override fun onDestroy() {
+        serviceScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        super.onDestroy()
     }
 }

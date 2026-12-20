@@ -1,0 +1,465 @@
+package com.example.voice
+
+import android.content.Context
+import com.example.admin.LocalDeviceCommand
+import com.example.admin.VoiceDeviceCommandHandler
+import com.example.system.ConsoleBranch
+import com.example.system.WebhookConfig
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+
+/**
+ * A user-defined "Whenever I say [trigger], [actionOrReply]" standing rule.
+ */
+data class StandingRule(
+    val id: String = UUID.randomUUID().toString(),
+    val trigger: String,
+    val actionOrReply: String,
+    val isDeviceAction: Boolean = false,
+    val enabled: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val webhookConfig: WebhookConfig? = null,
+)
+
+enum class PipelineStage(val label: String) {
+    INPUT("Input"),
+    MEMORY("Memory"),
+    CHAT_HISTORY("Chat History"),
+    API("API"),
+    OUTPUT("Output"),
+}
+
+sealed interface PipelineIntent {
+    data class ExplicitMemorySave(val fact: String) : PipelineIntent
+    data class ExplicitRuleSave(val trigger: String, val actionOrReply: String) : PipelineIntent
+    data class MatchedStandingRule(
+        val rule: StandingRule,
+        val deviceCommand: LocalDeviceCommand? = null,
+    ) : PipelineIntent
+    data object StandardQuery : PipelineIntent
+}
+
+data class PipelinePreparedRequest(
+    val userInput: String,
+    val intent: PipelineIntent,
+    val customMasterPromptApplied: Boolean,
+    val recalledMemoryFacts: List<String>,
+    val activeRulesSummary: List<String>,
+    val matchedRule: StandingRule?,
+    val chatHistoryTurnCount: Int,
+    val rollingSummaryActive: Boolean,
+    val assembledMemoryContext: String,
+    val assembledRulesContext: String,
+    val assembledSystemInstruction: String,
+    val trace: PipelineTrace,
+)
+
+data class PipelineTrace(
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val stagesExecuted: List<PipelineStage>,
+    val userInputPreview: String,
+    val intentLabel: String,
+    val customPromptApplied: Boolean,
+    val customPromptPreview: String,
+    val recalledMemories: List<String>,
+    val matchedRuleLabel: String,
+    val activeRulesCount: Int,
+    val chatHistoryTurnsSent: Int,
+    val rollingSummaryUsed: Boolean,
+    val engineLabel: String,
+    val outputSummary: String = "",
+)
+
+object CustomMasterPromptHelper {
+    const val MAX_CHARS = 1500
+
+    val STARTER_CHIPS: List<String> = listOf(
+        "Keep answers short and direct.",
+        "Reply in Hinglish using Latin script.",
+        "Always address me as Sir.",
+        "Explain technical topics step by step.",
+    )
+
+    fun sanitize(raw: String): String = raw.trim().take(MAX_CHARS)
+
+    fun appendChip(current: String, chip: String): String {
+        val cleanCurrent = current.trim()
+        if (cleanCurrent.contains(chip, ignoreCase = true)) return cleanCurrent
+        val combined = if (cleanCurrent.isEmpty()) chip else "$cleanCurrent\n$chip"
+        return combined.take(MAX_CHARS)
+    }
+}
+
+object StandingRuleCodec {
+    fun encode(rules: List<StandingRule>): String {
+        val arr = JSONArray()
+        rules.forEach { r ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", r.id)
+                    put("trigger", r.trigger)
+                    put("actionOrReply", r.actionOrReply)
+                    put("isDeviceAction", r.isDeviceAction)
+                    put("enabled", r.enabled)
+                    put("createdAtMillis", r.createdAtMillis)
+                    r.webhookConfig?.let { put("webhookConfig", it.toJsonObject()) }
+                },
+            )
+        }
+        return arr.toString()
+    }
+
+    fun decode(raw: String?): List<StandingRule> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val trigger = obj.optString("trigger", "").trim()
+                    val action = obj.optString("actionOrReply", "").trim()
+                    if (trigger.isEmpty() || action.isEmpty()) continue
+                    add(
+                        StandingRule(
+                            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            trigger = trigger,
+                            actionOrReply = action,
+                            isDeviceAction = obj.optBoolean("isDeviceAction", false),
+                            enabled = obj.optBoolean("enabled", true),
+                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
+                            webhookConfig = WebhookConfig.fromJsonObject(obj.optJSONObject("webhookConfig")),
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}
+
+class StandingRuleStore(context: Context) {
+    private val file = File(context.applicationContext.filesDir, FILE_NAME)
+
+    fun load(): List<StandingRule> {
+        return try {
+            if (!file.exists()) return emptyList()
+            StandingRuleCodec.decode(file.readText())
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun save(rules: List<StandingRule>) {
+        try {
+            val encoded = StandingRuleCodec.encode(rules)
+            val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+            tmp.writeText(encoded)
+            if (!tmp.renameTo(file)) {
+                file.writeText(encoded)
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+            // Gracefully ignore IO errors.
+        }
+    }
+
+    fun clear() {
+        try {
+            if (file.exists()) file.delete()
+        } catch (_: Exception) {
+            // Already cleared.
+        }
+    }
+
+    companion object {
+        private const val FILE_NAME = "zio_standing_rules.json"
+    }
+}
+
+/**
+ * Strict, unified 5-stage orchestrator for every Z.I.O turn:
+ *   Stage 1 — INPUT        : Normalize input, check explicit memory/rule saves & standing rules
+ *   Stage 2 — MEMORY       : Gather Custom Master Prompt, Saved Memories & Active Rules
+ *   Stage 3 — CHAT HISTORY : Pull persisted alternating turns + rolling summary
+ *   Stage 4 — API          : Assemble ordered systemInstruction & contents payload
+ *   Stage 5 — OUTPUT       : Record outcome / trace (command execution, streaming & persistence)
+ */
+object ZioRequestPipeline {
+
+    private val RULE_SAVE_PATTERNS = listOf(
+        Regex("""^(?:remember\s+(?:that\s+)?)?whenever\s+i\s+say\s+["']?(.+?)["']?\s*(?:,|then|->|:)\s*(?:do|reply(?:\s+with)?|say|respond(?:\s+with)?|answer(?:\s+with)?)?\s*["']?(.+?)["']?[.!?]*$""", RegexOption.IGNORE_CASE),
+        Regex("""^(?:remember\s+(?:that\s+)?)?when\s+i\s+say\s+["']?(.+?)["']?\s*(?:,|then|->|:)\s*(?:do|reply(?:\s+with)?|say|respond(?:\s+with)?|answer(?:\s+with)?)?\s*["']?(.+?)["']?[.!?]*$""", RegexOption.IGNORE_CASE),
+    )
+
+    private val EXPLICIT_MEMORY_PATTERNS = listOf(
+        Regex("""^remember\s+this\s*[:\-–—]?\s+(.+?)[.!?]*$""", RegexOption.IGNORE_CASE),
+        Regex("""^remember\s+that\s+(.+?)[.!?]*$""", RegexOption.IGNORE_CASE),
+        Regex("""^save\s+(?:this\s+)?to\s+memory\s*[:\-–—]?\s+(.+?)[.!?]*$""", RegexOption.IGNORE_CASE),
+    )
+
+    fun normalizeTrigger(raw: String): String =
+        raw.lowercase(Locale.US)
+            .replace("'", "")
+            .replace("\u2019", "")
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    fun buildStandingRule(trigger: String, actionOrReply: String): StandingRule {
+        val cleanTrigger = trigger.trim().trim('"', '\'').trimEnd('.', ',', ';', ':')
+        val cleanAction = actionOrReply.trim().trim('"', '\'').trimEnd('.')
+        val parsedCmd = VoiceDeviceCommandHandler.parse(cleanAction)
+        return StandingRule(
+            trigger = cleanTrigger,
+            actionOrReply = cleanAction,
+            isDeviceAction = parsedCmd != null,
+            enabled = true,
+            createdAtMillis = System.currentTimeMillis(),
+        )
+    }
+
+    /**
+     * Stage 1 — Input parsing & intent classification.
+     * Order:
+     *   1. Explicit conditional rule saving ("Whenever I say X, Y")
+     *   2. Explicit memory saving ("Remember this: X", "Remember that X", "Save to memory X")
+     *   3. Exact/fuzzy match against enabled standing rules
+     *   4. StandardQuery
+     */
+    fun parseInputIntent(
+        rawText: String,
+        activeRules: List<StandingRule>,
+    ): PipelineIntent {
+        val clean = rawText.trim().replace(Regex("""\s+"""), " ")
+        if (clean.isEmpty()) return PipelineIntent.StandardQuery
+
+        for (pattern in RULE_SAVE_PATTERNS) {
+            val match = pattern.find(clean) ?: continue
+            val trigger = match.groupValues[1].trim().trim('"', '\'')
+            val action = match.groupValues[2].trim().trim('"', '\'')
+            if (trigger.length >= 2 && action.length >= 2) {
+                return PipelineIntent.ExplicitRuleSave(trigger = trigger, actionOrReply = action)
+            }
+        }
+
+        for (pattern in EXPLICIT_MEMORY_PATTERNS) {
+            val match = pattern.find(clean) ?: continue
+            val fact = match.groupValues[1].trim()
+            if (fact.length >= 3) {
+                return PipelineIntent.ExplicitMemorySave(fact = fact)
+            }
+        }
+
+        val matchedRule = matchStandingRule(clean, activeRules)
+        if (matchedRule != null) {
+            val cmd = VoiceDeviceCommandHandler.parse(matchedRule.actionOrReply)
+            return PipelineIntent.MatchedStandingRule(rule = matchedRule, deviceCommand = cmd)
+        }
+
+        return PipelineIntent.StandardQuery
+    }
+
+    fun matchStandingRule(
+        rawInput: String,
+        rules: List<StandingRule>,
+    ): StandingRule? {
+        val normInput = normalizeTrigger(rawInput)
+        if (normInput.isEmpty()) return null
+        val enabledRules = rules.filter { it.enabled && it.trigger.isNotBlank() }
+        if (enabledRules.isEmpty()) return null
+
+        // Exact normalized trigger match first.
+        enabledRules.firstOrNull { normalizeTrigger(it.trigger) == normInput }?.let { return it }
+
+        // Fuzzy token containment / high Jaccard similarity fallback.
+        val inputTokens = normInput.split(' ').filter { it.length >= 2 }.toSet()
+        return enabledRules
+            .mapNotNull { rule ->
+                val normTrig = normalizeTrigger(rule.trigger)
+                if (normTrig.isEmpty()) return@mapNotNull null
+                val score = when {
+                    normInput.startsWith("$normTrig ") || normInput.endsWith(" $normTrig") || " $normTrig " in " $normInput " -> 0.90f
+                    else -> {
+                        val trigTokens = normTrig.split(' ').filter { it.length >= 2 }.toSet()
+                        if (trigTokens.isEmpty() || inputTokens.isEmpty()) 0f
+                        else {
+                            val inter = trigTokens.intersect(inputTokens).size.toFloat()
+                            val union = trigTokens.union(inputTokens).size.toFloat()
+                            inter / union
+                        }
+                    }
+                }
+                if (score >= 0.72f) rule to score else null
+            }
+            .maxByOrNull { it.second }
+            ?.first
+    }
+
+    /**
+     * Builds the ordered rules section injected into Stage 4 systemInstruction.
+     */
+    fun buildActiveRulesBlock(
+        rules: List<StandingRule>,
+        matchedRule: StandingRule? = null,
+        maxChars: Int = 700,
+    ): String {
+        val enabled = rules.filter { it.enabled }
+        if (enabled.isEmpty() && matchedRule == null) return ""
+        val sb = StringBuilder()
+        if (matchedRule != null) {
+            sb.append("MATCHED STANDING RULE (follow strictly for this reply): ")
+            sb.append("When the user says \"${matchedRule.trigger}\", respond/act: ${matchedRule.actionOrReply}. ")
+        }
+        val others = enabled.filter { it.id != matchedRule?.id }.take(8)
+        if (others.isNotEmpty()) {
+            sb.append("Active Standing Rules: ")
+            others.forEachIndexed { idx, r ->
+                val piece = "${if (idx > 0) "; " else ""}When user says \"${r.trigger}\" -> ${r.actionOrReply}"
+                if (sb.length + piece.length < maxChars) {
+                    sb.append(piece)
+                }
+            }
+            sb.append(".")
+        }
+        return sb.toString().trim().take(maxChars)
+    }
+
+    /**
+     * Strictly orders the Stage 4 systemInstruction:
+     *   [Respect/Persona + Custom Master Prompt + Saved Memories + Active Rules]
+     */
+    fun assembleSystemInstruction(
+        respectAndPersonaBlock: String,
+        customMasterPrompt: String,
+        applyCustomPrompt: Boolean,
+        savedMemoriesBlock: String,
+        activeRulesBlock: String,
+    ): String = buildString {
+        if (respectAndPersonaBlock.isNotBlank()) {
+            append(respectAndPersonaBlock.trim())
+        }
+        if (applyCustomPrompt && customMasterPrompt.isNotBlank()) {
+            if (isNotEmpty()) append(" ")
+            append("[Custom Master Prompt: ${customMasterPrompt.trim()}]")
+        }
+        if (savedMemoriesBlock.isNotBlank()) {
+            if (isNotEmpty()) append(" ")
+            append(savedMemoriesBlock.trim())
+        }
+        if (activeRulesBlock.isNotBlank()) {
+            if (isNotEmpty()) append(" ")
+            append(activeRulesBlock.trim())
+        }
+    }
+
+    /**
+     * Executes Stages 1 -> 2 -> 3 -> 4 and records the trace (caller completes Stage 5 OUTPUT).
+     */
+    fun prepareRequest(
+        userInput: String,
+        respectAndPersonaBlock: String,
+        customMasterPrompt: String,
+        applyCustomPrompt: Boolean,
+        usePreviousChatsAndMemory: Boolean,
+        crossChatEnabled: Boolean,
+        memories: List<EpisodicMemory>,
+        standingRules: List<StandingRule>,
+        chatTurns: List<ChatTurn>,
+        rollingSummary: String,
+        consoleBranches: List<ConsoleBranch>,
+        activeBranchId: String?,
+        engineLabel: String,
+        intentOverride: PipelineIntent? = null,
+    ): PipelinePreparedRequest {
+        val stages = mutableListOf<PipelineStage>()
+
+        // Stage 1 — Input
+        stages += PipelineStage.INPUT
+        val intent = intentOverride ?: parseInputIntent(userInput, standingRules)
+        val matchedRule = (intent as? PipelineIntent.MatchedStandingRule)?.rule
+
+        // Stage 2 — Memory (Custom Master Prompt + Saved Memories + Active Rules)
+        stages += PipelineStage.MEMORY
+        val cleanPrompt = if (applyCustomPrompt) CustomMasterPromptHelper.sanitize(customMasterPrompt) else ""
+        val assembledMemory = ZioMemoryContextAssembler.assemble(
+            usePreviousChatsAndMemory = usePreviousChatsAndMemory,
+            crossChatEnabled = crossChatEnabled,
+            memories = memories,
+            query = userInput,
+            rollingSummary = rollingSummary,
+            consoleBranches = consoleBranches,
+            activeBranchId = activeBranchId,
+        )
+        val recalledFacts = if (usePreviousChatsAndMemory) {
+            val pinned = memories.filter { it.pinned }
+            val relevant = EpisodicMemoryEngine.retrieveRelevant(userInput, memories, limit = 5)
+            (pinned + relevant).distinctBy { it.id }.take(6).map { it.fact }
+        } else {
+            emptyList()
+        }
+        val activeRulesBlock = buildActiveRulesBlock(standingRules, matchedRule)
+
+        // Stage 3 — Chat History (strictly alternating recent turns + rolling summary)
+        stages += PipelineStage.CHAT_HISTORY
+        val normalizedHistory = if (usePreviousChatsAndMemory) {
+            ChatHistoryNormalizer.normalizeAlternating(
+                turns = chatTurns,
+                maxTurns = ChatHistoryNormalizer.DEFAULT_MAX_TURNS,
+                mustEndWithModel = true,
+            )
+        } else {
+            emptyList()
+        }
+        val summaryUsed = usePreviousChatsAndMemory && rollingSummary.isNotBlank()
+
+        // Stage 4 — API payload assembly
+        stages += PipelineStage.API
+        val assembledSystem = assembleSystemInstruction(
+            respectAndPersonaBlock = respectAndPersonaBlock,
+            customMasterPrompt = cleanPrompt,
+            applyCustomPrompt = applyCustomPrompt,
+            savedMemoriesBlock = assembledMemory.memoryBlock,
+            activeRulesBlock = activeRulesBlock,
+        )
+
+        val intentLabel = when (intent) {
+            is PipelineIntent.ExplicitMemorySave -> "SAVE MEMORY"
+            is PipelineIntent.ExplicitRuleSave -> "SAVE RULE"
+            is PipelineIntent.MatchedStandingRule -> if (intent.deviceCommand != null) "RULE ACTION" else "RULE REPLY"
+            PipelineIntent.StandardQuery -> "STANDARD QUERY"
+        }
+
+        val trace = PipelineTrace(
+            stagesExecuted = stages + PipelineStage.OUTPUT,
+            userInputPreview = userInput.take(100),
+            intentLabel = intentLabel,
+            customPromptApplied = cleanPrompt.isNotBlank(),
+            customPromptPreview = cleanPrompt.take(140),
+            recalledMemories = recalledFacts,
+            matchedRuleLabel = matchedRule?.let { "${it.trigger} -> ${it.actionOrReply}" }.orEmpty(),
+            activeRulesCount = standingRules.count { it.enabled },
+            chatHistoryTurnsSent = normalizedHistory.size,
+            rollingSummaryUsed = summaryUsed,
+            engineLabel = engineLabel,
+        )
+
+        return PipelinePreparedRequest(
+            userInput = userInput,
+            intent = intent,
+            customMasterPromptApplied = cleanPrompt.isNotBlank(),
+            recalledMemoryFacts = recalledFacts,
+            activeRulesSummary = standingRules.filter { it.enabled }.map { "${it.trigger} -> ${it.actionOrReply}" },
+            matchedRule = matchedRule,
+            chatHistoryTurnCount = normalizedHistory.size,
+            rollingSummaryActive = summaryUsed,
+            assembledMemoryContext = assembledMemory.memoryBlock,
+            assembledRulesContext = activeRulesBlock,
+            assembledSystemInstruction = assembledSystem,
+            trace = trace,
+        )
+    }
+}

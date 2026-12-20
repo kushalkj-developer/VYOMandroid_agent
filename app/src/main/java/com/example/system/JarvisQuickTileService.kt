@@ -30,13 +30,13 @@ class JarvisQuickTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val intent = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_ASSIST
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
             )
-            putExtra(WakeWordContract.EXTRA_WAKE_TRIGGERED, true)
-            putExtra(WakeWordContract.EXTRA_WAKE_PHRASE, WakeWordContract.DEFAULT_WAKE_PHRASE)
+            putExtra(com.example.voice.SwitchOffWordContract.EXTRA_ASSIST_TRIGGERED, true)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -55,5 +55,6 @@ class JarvisQuickTileService : TileService() {
 
     companion object {
         private const val TILE_REQUEST_CODE = 6201
+        const val EXTRA_START_DICTATION = "com.example.EXTRA_START_DICTATION"
     }
 }

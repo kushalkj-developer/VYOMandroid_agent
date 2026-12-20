@@ -29,9 +29,13 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -40,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +61,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.admin.ProtectedCommandAction
+import com.example.system.ZioAppFunctionRegistry
 import com.example.ui.components.DeviceAdminCard
 import com.example.ui.components.HudTelemetry
 import com.example.ui.components.TranscriptPanel
@@ -116,8 +123,11 @@ fun PersonaMemorySubBranch(
     var relationTargetDraft by remember { mutableStateOf("") }
     var episodicSearch by remember { mutableStateOf("") }
     var episodicManualDraft by remember { mutableStateOf("") }
+    var editingMemory by remember { mutableStateOf<com.example.voice.EpisodicMemory?>(null) }
+    var editingFactDraft by remember { mutableStateOf("") }
     val filteredEpisodic = remember(state.episodicMemories, episodicSearch) {
         com.example.voice.EpisodicMemoryEngine.search(episodicSearch, state.episodicMemories)
+            .sortedWith(compareByDescending<com.example.voice.EpisodicMemory> { it.pinned }.thenByDescending { it.createdAtMillis })
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -184,8 +194,36 @@ fun PersonaMemorySubBranch(
                         }
                     }
                 }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Synced Voice Delivery Style",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                        color = TextBody,
+                    )
+                    Text(
+                        text = "Shared directly with Accessibility & Voice -> Voice Output & Speech.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        com.example.voice.VoiceStyleDeliveryEngine.BUILTIN_PRESETS.forEach { preset ->
+                            HudSelectChip(
+                                label = preset.name,
+                                selected = settings.activePresetId == preset.id,
+                                onClick = { viewModel.setActiveStylePreset(preset.id) },
+                                tag = "persona_preset_${preset.id}",
+                            )
+                        }
+                    }
+                }
             }
         }
+
+        RespectEtiquetteSettingsCard(state = state, viewModel = viewModel)
 
         HudSectionLabel(stringResource(R.string.relationships_section_title))
         HudGlassCard {
@@ -362,16 +400,46 @@ fun PersonaMemorySubBranch(
             }
         }
 
-        HudSectionLabel(stringResource(R.string.episodic_section_title))
+        CustomMasterPromptCard(
+            state = state,
+            viewModel = viewModel,
+        )
+
+        HudSectionLabel("Saved Memories & Standing Rules")
         HudGlassCard {
             val palette = LocalOrbPalette.current
+            StandingRulesTabHost(
+                rules = state.standingRules,
+                viewModel = viewModel,
+            ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 HudSettingToggleRow(
-                    title = stringResource(R.string.episodic_toggle_title),
-                    subtitle = stringResource(R.string.episodic_toggle_desc),
-                    checked = settings.episodicMemoryEnabled,
-                    onCheckedChange = viewModel::setEpisodicMemoryEnabled,
+                    title = "Use Previous Chats & Memory",
+                    subtitle = "Include saved personal facts and prior context in Gemini replies.",
+                    checked = settings.usePreviousChatsAndMemory,
+                    onCheckedChange = viewModel::setUsePreviousChatsAndMemory,
                     tag = "episodic_memory_switch",
+                )
+                HudSettingToggleRow(
+                    title = "Auto-Learn Facts From Chats",
+                    subtitle = "Automatically extract durable non-sensitive facts after each turn.",
+                    checked = settings.autoLearnFactsFromChats,
+                    onCheckedChange = viewModel::setAutoLearnFactsFromChats,
+                    tag = "memory_auto_learn_switch",
+                )
+                HudSettingToggleRow(
+                    title = "Continue Last Chat on Open",
+                    subtitle = "Reload your active conversation thread when opening or waking Z.I.O.",
+                    checked = settings.continueLastChatOnOpen,
+                    onCheckedChange = viewModel::setContinueLastChatOnOpen,
+                    tag = "memory_continue_last_switch",
+                )
+                HudSettingToggleRow(
+                    title = "Cross-Chat Memory",
+                    subtitle = "Reference a short digest of your last 3 archived sessions.",
+                    checked = settings.crossChatMemoryEnabled,
+                    onCheckedChange = viewModel::setCrossChatMemoryEnabled,
+                    tag = "memory_cross_chat_switch",
                 )
 
                 Row(
@@ -408,7 +476,7 @@ fun PersonaMemorySubBranch(
                 OutlinedTextField(
                     value = episodicSearch,
                     onValueChange = { episodicSearch = it },
-                    placeholder = { Text(stringResource(R.string.episodic_search_hint)) },
+                    placeholder = { Text("Search Memory Vault…") },
                     singleLine = true,
                     colors = hudTextFieldColors(),
                     trailingIcon = if (episodicSearch.isNotEmpty()) {
@@ -439,45 +507,95 @@ fun PersonaMemorySubBranch(
                     )
                 } else {
                     filteredEpisodic.take(30).forEach { mem ->
+                        val vaultLabel = com.example.voice.MemoryContradictionEngine
+                            .mapToVaultCategory(mem)
+                            .label
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MutedDark)
-                                .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-                                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                .border(
+                                    1.dp,
+                                    if (mem.pinned) palette.accent.copy(alpha = 0.7f) else BorderSubtle,
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Column(
-                                modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                modifier = Modifier.weight(1f).padding(end = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                Text(
-                                    text = mem.category.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        letterSpacing = 1.2.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    ),
-                                    color = palette.accent,
-                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = vaultLabel.uppercase(Locale.US),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            letterSpacing = 1.2.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        ),
+                                        color = palette.accent,
+                                    )
+                                    if (mem.pinned) {
+                                        Text(
+                                            text = "PINNED",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                letterSpacing = 1.0.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            ),
+                                            color = palette.primary,
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = mem.fact,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextBody,
                                 )
                             }
-                            IconButton(
-                                onClick = { viewModel.deleteEpisodicMemory(mem.id) },
-                                modifier = Modifier.testTag("delete_episodic_${mem.id}"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Clear,
-                                    contentDescription = stringResource(R.string.episodic_delete_cd),
-                                    tint = TextDim,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { viewModel.togglePinEpisodicMemory(mem.id) },
+                                    modifier = Modifier.testTag("pin_episodic_${mem.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (mem.pinned) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                        contentDescription = if (mem.pinned) "Unpin memory" else "Pin memory",
+                                        tint = if (mem.pinned) palette.primary else TextDim,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingMemory = mem
+                                        editingFactDraft = mem.fact
+                                    },
+                                    modifier = Modifier.testTag("edit_episodic_${mem.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Edit memory",
+                                        tint = TextDim,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteEpisodicMemory(mem.id) },
+                                    modifier = Modifier.testTag("delete_episodic_${mem.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Clear,
+                                        contentDescription = stringResource(R.string.episodic_delete_cd),
+                                        tint = TextDim,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
                         }
                     }
@@ -496,6 +614,44 @@ fun PersonaMemorySubBranch(
                     }
                 }
             }
+            }
+        }
+
+        editingMemory?.let { target ->
+            AlertDialog(
+                onDismissRequest = { editingMemory = null },
+                containerColor = com.example.ui.theme.CardDark,
+                titleContentColor = Color.White,
+                textContentColor = TextBody,
+                title = { Text("Edit Memory") },
+                text = {
+                    OutlinedTextField(
+                        value = editingFactDraft,
+                        onValueChange = { editingFactDraft = it },
+                        singleLine = false,
+                        maxLines = 4,
+                        colors = hudTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth().testTag("edit_episodic_input"),
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (viewModel.editEpisodicMemory(target.id, editingFactDraft)) {
+                                editingMemory = null
+                            }
+                        },
+                        modifier = Modifier.testTag("edit_episodic_save_btn"),
+                    ) {
+                        Text("Save")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingMemory = null }) {
+                        Text("Cancel")
+                    }
+                },
+            )
         }
     }
 }
@@ -1160,6 +1316,31 @@ fun DeviceAdminSubBranch(
             onAllowOnLockScreenChanged = viewModel::setAllowOnLockScreen,
             onAllowCallsMessagesOnLockScreenChanged = viewModel::setAllowCallsMessagesOnLockScreen,
         )
+
+        HudSectionLabel(stringResource(R.string.settings_biometric_guard_title))
+        HudGlassCard {
+            val bioConfig = state.settings.biometricGuardConfig
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HudSettingToggleRow(
+                    title = stringResource(R.string.settings_biometric_guard_title),
+                    subtitle = "Require fingerprint, face, or device PIN before destructive or high-impact voice commands.",
+                    checked = bioConfig.masterEnabled,
+                    onCheckedChange = viewModel::setBiometricGuardEnabled,
+                    tag = "biometric_guard_master_switch",
+                )
+                ProtectedCommandAction.entries.forEach { action ->
+                    HudSettingToggleRow(
+                        title = action.label,
+                        subtitle = if (bioConfig.isProtected(action)) "Verification required" else "Runs immediately",
+                        checked = bioConfig.protectedActions.contains(action),
+                        onCheckedChange = { enabled ->
+                            viewModel.setBiometricGuardAction(action, enabled)
+                        },
+                        tag = "biometric_action_${action.name.lowercase(Locale.US)}",
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1293,5 +1474,34 @@ fun PerformanceDiagnosticsSubBranch(
             speechSupported = state.speechSupported,
             onClear = viewModel::clearTranscript,
         )
+
+        HudSectionLabel("On-Device AI & AppFunctions")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Local Engine: ${state.onDeviceAiStatus.availability.name} — ${state.onDeviceAiStatus.detail}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalOrbPalette.current.accent,
+                    modifier = Modifier.testTag("ondevice_ai_status_text"),
+                )
+                OutlinedButton(
+                    onClick = viewModel::refreshOnDeviceAiStatus,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("refresh_ondevice_ai_button"),
+                ) {
+                    Text(
+                        text = "REFRESH ON-DEVICE AI PROBE",
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                    )
+                }
+                Text(
+                    text = "Registered AppFunctions (${ZioAppFunctionRegistry.getSchemas().size}): " +
+                        ZioAppFunctionRegistry.getSchemas().joinToString(", ") { it.displayName },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    modifier = Modifier.testTag("appfunctions_list_text"),
+                )
+            }
+        }
     }
 }

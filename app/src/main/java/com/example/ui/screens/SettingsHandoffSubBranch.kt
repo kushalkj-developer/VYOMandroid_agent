@@ -44,7 +44,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.Switch
 import com.example.R
+import com.example.system.CompanionCommandType
+import com.example.system.PcRemoteCommandType
 import com.example.system.WeatherNavigationClient
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.LocalOrbPalette
@@ -379,6 +384,67 @@ fun DesktopHandoffSubBranch(
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                             color = palette.accent,
                         )
+                    }
+                }
+            }
+        }
+
+        // Companion & XR Devices Bridge (ZioCompanionBridge)
+        HudSectionLabel(stringResource(R.string.settings_companion_xr_title))
+        HudGlassCard {
+            val cb = state.companionBridgeState
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${cb.transportName} · ${if (cb.isConnected) "ONLINE" else "PAUSED"}",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (cb.isConnected) palette.accent else TextMuted,
+                        )
+                        Text(
+                            text = "Packets Synced: ${cb.packetCount} · Last Cmd: ${cb.lastInboundCommandLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                        )
+                    }
+                    Switch(
+                        checked = cb.loopbackEnabled,
+                        onCheckedChange = viewModel::setCompanionLoopbackEnabled,
+                        modifier = Modifier.testTag("companion_loopback_switch"),
+                    )
+                }
+
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.simulateCompanionCommand(CompanionCommandType.TOGGLE_WHISPER) },
+                        shape = CircleShape,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("companion_sim_whisper_btn"),
+                    ) {
+                        Text("TEST WHISPER SYNC", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.simulateCompanionCommand(CompanionCommandType.TRIGGER_VOICE, "status report") },
+                        shape = CircleShape,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("companion_sim_voice_btn"),
+                    ) {
+                        Text("TEST WATCH TRIGGER", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            noticeText = viewModel.dispatchPcRemoteCommand(PcRemoteCommandType.MEDIA_PLAY_PAUSE)
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("pc_remote_play_pause_btn"),
+                    ) {
+                        Text("PC PLAY / PAUSE", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }

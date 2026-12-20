@@ -1,0 +1,659 @@
+package com.example.live
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.system.HudSoundCue
+import com.example.system.HudSoundEngine
+import com.example.system.SoundPack
+import com.example.system.WhisperSfxBehavior
+import com.example.voice.EncryptedApiKeyStore
+import com.example.voice.JarvisAssistantRepository
+import com.example.voice.JarvisNeuralTtsClient
+import com.example.voice.JarvisTtsEngine
+import com.example.voice.SwitchOffWordContract
+import com.example.voice.SwitchOffWordMatcher
+import com.example.voice.VoiceStyleDeliveryEngine
+import com.example.voice.WakeWordContract
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+/**
+ * Play-policy compliant Android 14+ microphone foreground service keeping Z.I.O Live Mode
+ * alive across app switches and screen lock, driving the ongoing notification and the
+ * compact [LowerScreenOrbOverlay].
+ *
+ * NEVER started from BOOT_COMPLETED — launched exclusively from user actions (Live Mode button,
+ * Power-Button Assistant trigger, visible overlay, or Quick Settings tile).
+ */
+class LiveVoiceForegroundService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var snapshotCollectorJob: Job? = null
+    private var overlay: LowerScreenOrbOverlay? = null
+    private var receiverRegistered = false
+    private var modeListener: AudioManager.OnModeChangedListener? = null
+    private var lastNotificationPhase: LiveSessionPhase? = null
+
+    // Standalone engine used only when launched cold (e.g. from Power Button with no ViewModel attached).
+    private var standaloneRecognizer: SpeechRecognizer? = null
+    private var standaloneTts: JarvisTtsEngine? = null
+    private var standaloneNeuralTts: JarvisNeuralTtsClient? = null
+    private var standaloneRepo: JarvisAssistantRepository? = null
+    private var standaloneTurnJob: Job? = null
+
+    private val systemEventReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    LiveSessionController.onScreenOff()
+                    if (!LiveSessionController.hasAttachedHost() &&
+                        !LiveSessionController.snapshot.value.overlaySettings.keepLiveRunningWhenScreenOff
+                    ) {
+                        stopStandaloneRecognition()
+                    }
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    LiveSessionController.onScreenOn()
+                    if (!LiveSessionController.hasAttachedHost() &&
+                        LiveSessionController.snapshot.value.phase == LiveSessionPhase.LISTENING
+                    ) {
+                        startStandaloneRecognitionIfNeeded()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+        val settings = LiveSessionController.loadOverlaySettings(this)
+        LiveSessionController.setOverlaySettings(settings)
+        LiveSessionController.setOverlayPermission(canDrawOverlaysSafe())
+        LiveSessionController.onServiceShutdownRequested = {
+            tearDownAndStopSelf()
+        }
+
+        overlay = LowerScreenOrbOverlay(
+            context = this,
+            onOrbTap = {
+                LiveSessionController.bargeInOrToggleMute()
+                if (!LiveSessionController.hasAttachedHost()) {
+                    syncStandaloneAudioToPhase(LiveSessionController.snapshot.value.phase)
+                }
+            },
+            onMuteToggle = {
+                LiveSessionController.toggleMute()
+                if (!LiveSessionController.hasAttachedHost()) {
+                    syncStandaloneAudioToPhase(LiveSessionController.snapshot.value.phase)
+                }
+            },
+            onEndLive = {
+                if (!LiveSessionController.handleNotificationAction(LiveSessionController.ACTION_END_LIVE)) {
+                    tearDownAndStopSelf()
+                }
+            },
+            onOpenFullApp = {
+                openFullLiveApp()
+            },
+            onOrbLongPress = {
+                com.example.system.TactileHapticEngine.perform(
+                    this,
+                    com.example.system.TactilePattern.ORB_WAKE,
+                )
+                val dictationIntent = Intent(this, com.example.MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
+                    )
+                    putExtra(com.example.system.JarvisQuickTileService.EXTRA_START_DICTATION, true)
+                }
+                startActivity(dictationIntent)
+            },
+        )
+
+        registerSystemHooks()
+        snapshotCollectorJob = serviceScope.launch {
+            LiveSessionController.snapshot.collectLatest { snap ->
+                overlay?.updateSnapshot(snap)
+                if (snap.phase != lastNotificationPhase && snap.isServiceRunning) {
+                    lastNotificationPhase = snap.phase
+                    updateForegroundNotification(snap.phase)
+                }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+
+        // Handle quick-action intents directly from notification buttons.
+        if (action == LiveSessionController.ACTION_TOGGLE_MUTE) {
+            LiveSessionController.handleNotificationAction(action)
+            if (!LiveSessionController.hasAttachedHost()) {
+                syncStandaloneAudioToPhase(LiveSessionController.snapshot.value.phase)
+            }
+            return START_NOT_STICKY
+        }
+
+        if (action == LiveSessionController.ACTION_END_LIVE) {
+            LiveSessionController.handleNotificationAction(action)
+            tearDownAndStopSelf()
+            return START_NOT_STICKY
+        }
+
+        // Immediately promote to foreground with microphone type per Android 14+ requirements.
+        val initialPhase = if (LiveSessionController.snapshot.value.phase == LiveSessionPhase.IDLE ||
+            LiveSessionController.snapshot.value.phase == LiveSessionPhase.STOPPED
+        ) {
+            LiveSessionPhase.LISTENING
+        } else {
+            LiveSessionController.snapshot.value.phase
+        }
+
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            0
+        }
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                buildNotification(initialPhase),
+                fgsType,
+            )
+        } catch (_: Exception) {
+            // If OS denies mic FGS start (e.g. missing permission), fail cleanly.
+            tearDownAndStopSelf()
+            return START_NOT_STICKY
+        }
+
+        LiveSessionController.setOverlaySettings(LiveSessionController.loadOverlaySettings(this))
+        LiveSessionController.setOverlayPermission(canDrawOverlaysSafe())
+
+        val prefs = getSharedPreferences(WakeWordContract.PREFS_NAME, MODE_PRIVATE)
+        val presetId = prefs.getString("voice_active_preset_id", "british_butler").orEmpty()
+        val preset = VoiceStyleDeliveryEngine.findPreset(presetId) ?: VoiceStyleDeliveryEngine.defaultPreset()
+        LiveSessionController.setWhisperMode(preset.muteHudChimes)
+
+        if (action == LiveSessionController.ACTION_START_FROM_ASSIST) {
+            LiveSessionController.setAppLiveScreenVisible(false)
+        }
+        LiveSessionController.startSession(
+            hasOverlayPermission = canDrawOverlaysSafe(),
+            isWhisperMode = preset.muteHudChimes,
+        )
+        overlay?.updateSnapshot(LiveSessionController.snapshot.value)
+
+        // If no ViewModel is currently attached (cold launch from Power button), run standalone loop.
+        if (!LiveSessionController.hasAttachedHost() && hasRecordAudioPermission()) {
+            ensureStandaloneEngineInitialized()
+            startStandaloneRecognitionIfNeeded()
+        }
+
+        return START_NOT_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        LiveSessionController.onServiceShutdownRequested = null
+        unregisterSystemHooks()
+        stopStandaloneEngine()
+        overlay?.hide()
+        overlay = null
+        snapshotCollectorJob?.cancel()
+        serviceScope.cancel()
+        LiveSessionController.setServiceRunning(false)
+        super.onDestroy()
+    }
+
+    private fun tearDownAndStopSelf() {
+        stopStandaloneEngine()
+        overlay?.hide()
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+            // Already stopped.
+        }
+        LiveSessionController.setServiceRunning(false)
+        stopSelf()
+    }
+
+    private fun registerSystemHooks() {
+        if (!receiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            ContextCompat.registerReceiver(this, systemEventReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            receiverRegistered = true
+        }
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && am != null) {
+            val listener = AudioManager.OnModeChangedListener { mode ->
+                val inCall = mode == AudioManager.MODE_RINGTONE ||
+                    mode == AudioManager.MODE_IN_CALL ||
+                    mode == AudioManager.MODE_IN_COMMUNICATION
+                if (inCall) {
+                    LiveSessionController.pauseForIncomingCall()
+                    if (!LiveSessionController.hasAttachedHost()) stopStandaloneRecognition()
+                } else {
+                    LiveSessionController.resumeFromCall()
+                    if (!LiveSessionController.hasAttachedHost() &&
+                        LiveSessionController.snapshot.value.phase == LiveSessionPhase.LISTENING
+                    ) {
+                        startStandaloneRecognitionIfNeeded()
+                    }
+                }
+            }
+            modeListener = listener
+            try {
+                am.addOnModeChangedListener(mainExecutor, listener)
+            } catch (_: Exception) {
+                modeListener = null
+            }
+        }
+    }
+
+    private fun unregisterSystemHooks() {
+        if (receiverRegistered) {
+            try {
+                unregisterReceiver(systemEventReceiver)
+            } catch (_: Exception) {
+                // Already unregistered.
+            }
+            receiverRegistered = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            modeListener?.let {
+                try {
+                    am?.removeOnModeChangedListener(it)
+                } catch (_: Exception) {
+                    // Already removed.
+                }
+            }
+            modeListener = null
+        }
+    }
+
+    private fun ensureStandaloneEngineInitialized() {
+        if (standaloneRepo != null) return
+        val keyStore = EncryptedApiKeyStore(this)
+        standaloneRepo = JarvisAssistantRepository(
+            customApiKeyProvider = { keyStore.loadKey() },
+        )
+        standaloneTts = JarvisTtsEngine(
+            context = this,
+            onQueueFinished = {
+                if (!LiveSessionController.hasAttachedHost() &&
+                    LiveSessionController.snapshot.value.phase == LiveSessionPhase.SPEAKING
+                ) {
+                    LiveSessionController.transitionTo(LiveSessionPhase.LISTENING, "Listening…")
+                    startStandaloneRecognitionIfNeeded()
+                }
+            },
+            onWordPulse = {
+                LiveSessionController.updateAudioLevel(65f)
+            },
+        )
+        standaloneNeuralTts = JarvisNeuralTtsClient(
+            context = this,
+            onSpeakingChanged = { speaking ->
+                if (speaking) LiveSessionController.transitionTo(LiveSessionPhase.SPEAKING)
+            },
+            onAudioLevel = { level -> LiveSessionController.updateAudioLevel(level) },
+            onQueueFinished = {
+                if (!LiveSessionController.hasAttachedHost() &&
+                    LiveSessionController.snapshot.value.phase == LiveSessionPhase.SPEAKING
+                ) {
+                    LiveSessionController.transitionTo(LiveSessionPhase.LISTENING, "Listening…")
+                    startStandaloneRecognitionIfNeeded()
+                }
+            },
+            onFallbackSpeak = { fallback ->
+                standaloneTts?.enqueueChunk(fallback, flushExisting = false)
+            },
+            customApiKeyProvider = { keyStore.loadKey() },
+        )
+    }
+
+    private fun syncStandaloneAudioToPhase(phase: LiveSessionPhase) {
+        when (phase) {
+            LiveSessionPhase.MUTED -> {
+                stopStandaloneRecognition()
+                standaloneTts?.stop()
+                standaloneNeuralTts?.stop()
+            }
+            LiveSessionPhase.LISTENING -> {
+                standaloneTts?.stop()
+                standaloneNeuralTts?.stop()
+                startStandaloneRecognitionIfNeeded()
+            }
+            LiveSessionPhase.STOPPED,
+            LiveSessionPhase.IDLE,
+            -> tearDownAndStopSelf()
+            else -> Unit
+        }
+    }
+
+    private fun startStandaloneRecognitionIfNeeded() {
+        if (!hasRecordAudioPermission() || !SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (LiveSessionController.snapshot.value.phase != LiveSessionPhase.LISTENING) return
+        stopStandaloneRecognition()
+        mainHandler.post {
+            try {
+                val rec = SpeechRecognizer.createSpeechRecognizer(this)
+                standaloneRecognizer = rec
+                rec.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) = Unit
+                    override fun onBeginningOfSpeech() = Unit
+                    override fun onRmsChanged(rmsdB: Float) {
+                        val norm = ((rmsdB + 2f) / 12f * 100f).coerceIn(0f, 100f)
+                        LiveSessionController.updateAudioLevel(norm)
+                    }
+                    override fun onBufferReceived(buffer: ByteArray?) = Unit
+                    override fun onEndOfSpeech() {
+                        LiveSessionController.updateAudioLevel(0f)
+                    }
+                    override fun onError(error: Int) {
+                        if (LiveSessionController.snapshot.value.phase == LiveSessionPhase.LISTENING &&
+                            !LiveSessionController.hasAttachedHost()
+                        ) {
+                            mainHandler.postDelayed({ startStandaloneRecognitionIfNeeded() }, 350L)
+                        }
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull().orEmpty()
+                        if (partial.isNotBlank()) LiveSessionController.updateCaption(partial)
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val text = results
+                            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        if (text.isEmpty()) {
+                            mainHandler.postDelayed({ startStandaloneRecognitionIfNeeded() }, 200L)
+                            return
+                        }
+                        handleStandaloneUtterance(text)
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag())
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                }
+                rec.startListening(intent)
+            } catch (_: Exception) {
+                // Retry gracefully on next user trigger.
+            }
+        }
+    }
+
+    private fun handleStandaloneUtterance(text: String) {
+        val prefs = getSharedPreferences(WakeWordContract.PREFS_NAME, MODE_PRIVATE)
+        val disabledDefaults = prefs.getStringSet(SwitchOffWordContract.KEY_DISABLED_DEFAULT_SWITCH_OFF, emptySet()) ?: emptySet()
+        val customWords = SwitchOffWordMatcher.decodeCustomWords(prefs.getString(SwitchOffWordContract.KEY_CUSTOM_SWITCH_OFF_JSON, null))
+        val matchedOff = SwitchOffWordMatcher.findMatchingSwitchOffWord(text, disabledDefaults, customWords)
+        if (matchedOff != null) {
+            playSoftPowerDownCue()
+            LiveSessionController.endSession("Switch-off word: \"$matchedOff\"")
+            tearDownAndStopSelf()
+            return
+        }
+
+        stopStandaloneRecognition()
+        LiveSessionController.transitionTo(LiveSessionPhase.THINKING, text)
+        standaloneTurnJob?.cancel()
+        standaloneTurnJob = serviceScope.launch {
+            try {
+                val repo = standaloneRepo ?: return@launch
+                val presetId = prefs.getString("voice_active_preset_id", "british_butler").orEmpty()
+                val preset = VoiceStyleDeliveryEngine.findPreset(presetId) ?: VoiceStyleDeliveryEngine.defaultPreset()
+                val voiceName = prefs.getString("voice_active_voice_name", preset.recommendedGeminiVoice).orEmpty()
+                    .ifBlank { preset.recommendedGeminiVoice }
+                standaloneNeuralTts?.setVoiceName(voiceName)
+                standaloneTts?.setOfflineVoiceParams(
+                    voiceId = prefs.getString("voice_offline_voice_id", "").orEmpty(),
+                    pitch = preset.offlinePitch,
+                    speed = preset.offlineSpeed,
+                    volume = preset.volumeScale,
+                )
+                val ctx = com.example.voice.AssistantRuntimeContext(
+                    styleDirective = preset.geminiStyleDirective,
+                    lowLatencyMode = true,
+                )
+                val res = repo.streamReply(
+                    userMessage = text,
+                    history = emptyList(),
+                    context = ctx,
+                    onAttemptReset = {},
+                    onChunk = { _, accumulated ->
+                        LiveSessionController.updateCaption(accumulated.takeLast(90))
+                    },
+                )
+                val reply = res.text.trim()
+                if (reply.isNotEmpty()) {
+                    LiveSessionController.transitionTo(LiveSessionPhase.SPEAKING, reply.take(100))
+                    standaloneTts?.beginTurnStream()
+                    standaloneTts?.enqueueChunk(reply, flushExisting = true)
+                    standaloneTts?.markTurnStreamComplete()
+                } else {
+                    LiveSessionController.transitionTo(LiveSessionPhase.LISTENING, "Listening…")
+                    startStandaloneRecognitionIfNeeded()
+                }
+            } catch (_: Exception) {
+                LiveSessionController.transitionTo(LiveSessionPhase.LISTENING, "Listening…")
+                startStandaloneRecognitionIfNeeded()
+            }
+        }
+    }
+
+    private fun playSoftPowerDownCue() {
+        val prefs = getSharedPreferences(WakeWordContract.PREFS_NAME, MODE_PRIVATE)
+        val packName = prefs.getString("audio_sound_pack", SoundPack.MK2_JARVIS.name)
+        val pack = SoundPack.entries.firstOrNull { it.name == packName } ?: SoundPack.MK2_JARVIS
+        val whisperBehaviorName = prefs.getString("audio_whisper_sfx_behavior", WhisperSfxBehavior.MUTE_ALL.name)
+        val whisperBehavior = WhisperSfxBehavior.entries.firstOrNull { it.name == whisperBehaviorName } ?: WhisperSfxBehavior.MUTE_ALL
+        HudSoundEngine.play(
+            context = this,
+            cue = HudSoundCue.ERROR_ABORT,
+            pack = pack,
+            masterVolume = prefs.getFloat("audio_sfx_volume", 0.85f),
+            globalFxEnabled = prefs.getBoolean("audio_sound_fx_enabled", true),
+            cueToggleEnabled = true,
+            isWhisperMode = LiveSessionController.snapshot.value.isWhisperMode,
+            whisperBehavior = whisperBehavior,
+            respectSilentMode = prefs.getBoolean("audio_respect_phone_silent_mode", true),
+            hapticsEnabled = prefs.getBoolean("audio_haptic_feedback_enabled", true),
+            isInCallOrCapturing = false,
+        )
+    }
+
+    private fun stopStandaloneRecognition() {
+        standaloneRecognizer?.let { rec ->
+            try {
+                rec.cancel()
+                rec.destroy()
+            } catch (_: Exception) {
+                // Already destroyed.
+            }
+        }
+        standaloneRecognizer = null
+    }
+
+    private fun stopStandaloneEngine() {
+        standaloneTurnJob?.cancel()
+        standaloneTurnJob = null
+        stopStandaloneRecognition()
+        standaloneNeuralTts?.shutdown()
+        standaloneNeuralTts = null
+        standaloneTts?.shutdown()
+        standaloneTts = null
+        standaloneRepo = null
+    }
+
+    private fun openFullLiveApp() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
+            )
+            putExtra(EXTRA_OPEN_LIVE_MODE, true)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            // Ignored.
+        }
+    }
+
+    private fun canDrawOverlaysSafe(): Boolean =
+        try {
+            Settings.canDrawOverlays(this)
+        } catch (_: Exception) {
+            false
+        }
+
+    private fun hasRecordAudioPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Z.I.O Background Live Voice",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Ongoing status and controls while Z.I.O Live Mode is running in the background."
+                setShowBadge(false)
+            }
+            mgr.createNotificationChannel(channel)
+        }
+    }
+
+    private fun updateForegroundNotification(phase: LiveSessionPhase) {
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        try {
+            mgr.notify(NOTIF_ID, buildNotification(phase))
+        } catch (_: Exception) {
+            // Ignored.
+        }
+    }
+
+    private fun buildNotification(phase: LiveSessionPhase): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+            putExtra(EXTRA_OPEN_LIVE_MODE, true)
+        }
+        val openPi = PendingIntent.getActivity(
+            this,
+            7301,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val muteIntent = Intent(this, LiveVoiceForegroundService::class.java).apply {
+            action = LiveSessionController.ACTION_TOGGLE_MUTE
+        }
+        val mutePi = PendingIntent.getService(
+            this,
+            7302,
+            muteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val endIntent = Intent(this, LiveVoiceForegroundService::class.java).apply {
+            action = LiveSessionController.ACTION_END_LIVE
+        }
+        val endPi = PendingIntent.getService(
+            this,
+            7303,
+            endIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val muteActionLabel = if (phase == LiveSessionPhase.MUTED) "Resume" else "Mute"
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(LiveSessionController.notificationTitleForPhase(phase))
+            .setContentText("Tap to open Z.I.O Live or use quick controls below")
+            .setOngoing(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openPi)
+            .addAction(0, muteActionLabel, mutePi)
+            .addAction(0, "End Live", endPi)
+            .build()
+    }
+
+    companion object {
+        const val EXTRA_OPEN_LIVE_MODE = "com.example.live.EXTRA_OPEN_LIVE_MODE"
+        private const val CHANNEL_ID = "zio_background_live_voice"
+        private const val NOTIF_ID = 4208
+
+        fun start(context: Context, fromAssist: Boolean = false) {
+            val intent = Intent(context, LiveVoiceForegroundService::class.java).apply {
+                action = if (fromAssist) {
+                    LiveSessionController.ACTION_START_FROM_ASSIST
+                } else {
+                    LiveSessionController.ACTION_START_LIVE
+                }
+            }
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (_: Exception) {
+                // Ignored if restricted by OS state.
+            }
+        }
+
+        fun stop(context: Context) {
+            try {
+                context.stopService(Intent(context, LiveVoiceForegroundService::class.java))
+            } catch (_: Exception) {
+                // Already stopped.
+            }
+            LiveSessionController.setServiceRunning(false)
+        }
+    }
+}

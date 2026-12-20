@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.Settings
+import com.example.macro.MediaSearchPlayRouter
 import java.util.Locale
 
 enum class TravelSearchKind(val label: String) {
@@ -119,6 +120,31 @@ object EverydayDeviceActions {
             context,
             Intent(Intent.ACTION_VIEW, Uri.parse(webUri)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
         )
+    }
+
+    fun playNativeAudioOnApp(context: Context, query: String, targetPackage: String?): Boolean {
+        val clean = query.trim()
+        if (!targetPackage.isNullOrBlank()) {
+            val targeted = MediaSearchPlayRouter.buildNativeAudioPlayIntent(clean, targetPackage)
+            if (startSafely(context, targeted)) return true
+        }
+        val genericMedia = MediaSearchPlayRouter.buildNativeAudioPlayIntent(clean, null)
+        return startSafely(context, genericMedia)
+    }
+
+    fun openYouTubeSearchDeepLink(context: Context, query: String): Boolean {
+        val clean = query.trim()
+        val deepLinkTargeted = MediaSearchPlayRouter.buildYouTubeSearchDeepLinkIntent(
+            query = clean,
+            targetPackage = MediaSearchPlayRouter.YOUTUBE_PACKAGE,
+        )
+        if (startSafely(context, deepLinkTargeted)) return true
+
+        val browserFallback = MediaSearchPlayRouter.buildYouTubeSearchDeepLinkIntent(
+            query = clean,
+            targetPackage = null,
+        )
+        return startSafely(context, browserFallback)
     }
 
     fun openYouTubeQuery(context: Context, query: String): Boolean {

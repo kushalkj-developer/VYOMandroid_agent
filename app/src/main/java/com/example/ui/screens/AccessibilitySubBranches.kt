@@ -42,6 +42,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,8 +68,12 @@ import com.example.ui.theme.MutedDark
 import com.example.ui.theme.TextBody
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
+import com.example.voice.AssistSettingsHelper
 import com.example.voice.GeminiApiKeyHelper
+import com.example.voice.IdleAutoOffOption
 import com.example.voice.SpeechRatePreset
+import com.example.voice.SwitchOffWordContract
+import com.example.voice.SwitchOffWordMatcher
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VoiceUiState
 import com.example.voice.WakeWordContract
@@ -190,6 +195,10 @@ fun VoiceOutputSubBranch(
     val palette = LocalOrbPalette.current
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        VoiceStylePresetsCard(state = state, viewModel = viewModel)
+        CustomStyleBuilderCard(state = state, viewModel = viewModel)
+        VoiceStudioLibraryCard(state = state, viewModel = viewModel)
+
         HudSectionLabel(stringResource(R.string.settings_section_conversation))
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -251,7 +260,7 @@ fun VoiceOutputSubBranch(
                         color = TextBody,
                     )
                     Text(
-                        text = stringResource(R.string.live_voice_style_subtitle),
+                        text = "Legacy Quick Profiles (synced with Gemini TTS)",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
                     )
@@ -456,95 +465,120 @@ fun WakeWordSubBranch(
     val context = LocalContext.current
     val settings = state.settings
     val palette = LocalOrbPalette.current
+    val isDefaultAssistant = remember(context, state.status) {
+        AssistSettingsHelper.isDefaultAssistant(context)
+    }
+    var customWordDraft by remember { mutableStateOf("") }
+    var customWordError by remember { mutableStateOf<String?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        HudSectionLabel(stringResource(R.string.settings_section_wake))
+        // 1. Default Digital Assistant (Power Button) status card
+        HudSectionLabel("DEFAULT DIGITAL ASSISTANT (POWER BUTTON)")
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                HudSettingToggleRow(
-                    title = stringResource(R.string.settings_wake_toggle),
-                    subtitle = stringResource(R.string.settings_wake_toggle_desc),
-                    checked = settings.wakeWordEnabled,
-                    onCheckedChange = onToggleWakeWord,
-                    tag = "wake_word_switch",
-                )
-                Text(
-                    text = stringResource(R.string.settings_wake_unlocked_note),
-                    style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.0.sp),
-                    color = palette.primary.copy(alpha = 0.85f),
-                )
-                OutlinedTextField(
-                    value = phraseDraft,
-                    onValueChange = {
-                        onPhraseDraftChange(it)
-                        if (phraseError && WakeWordMatcher.sanitizePhraseInput(it).isNotEmpty()) {
-                            onPhraseErrorChange(false)
-                        }
-                    },
-                    label = { Text(stringResource(R.string.settings_wake_phrase_label)) },
-                    placeholder = { Text(stringResource(R.string.settings_wake_phrase_placeholder)) },
-                    singleLine = true,
-                    isError = phraseError,
-                    supportingText = if (phraseError) {
-                        { Text(stringResource(R.string.settings_wake_error_blank), color = DestructiveRed) }
-                    } else null,
-                    colors = hudTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth().testTag("wake_phrase_input"),
-                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Button(
-                        onClick = {
-                            val ok = viewModel.setWakePhrase(phraseDraft)
-                            onPhraseErrorChange(!ok)
-                            if (ok) {
-                                onPhraseDraftChange(WakeWordMatcher.sanitizePhraseInput(phraseDraft))
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("wake_phrase_save_button"),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Text(
-                            text = stringResource(R.string.settings_wake_save).uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.6.sp),
+                        Icon(
+                            imageVector = if (isDefaultAssistant) Icons.Rounded.CheckCircle else Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (isDefaultAssistant) palette.accent else palette.primary,
+                            modifier = Modifier.size(22.dp),
                         )
+                        Column {
+                            Text(
+                                text = "Power-Button Activation",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = TextBody,
+                            )
+                            Text(
+                                text = if (isDefaultAssistant) {
+                                    "Z.I.O is your Default Digital Assistant"
+                                } else {
+                                    "Not yet selected in Android Settings"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isDefaultAssistant) palette.accent else TextMuted,
+                            )
+                        }
                     }
-                    TextButton(
-                        onClick = {
-                            viewModel.resetWakePhraseToDefault()
-                            onPhraseDraftChange(WakeWordContract.DEFAULT_WAKE_PHRASE)
-                            onPhraseErrorChange(false)
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("wake_phrase_reset_button"),
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isDefaultAssistant) palette.accent.copy(alpha = 0.16f) else MutedDark,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isDefaultAssistant) palette.accent.copy(alpha = 0.55f) else BorderSubtle,
+                        ),
                     ) {
                         Text(
-                            text = stringResource(R.string.settings_wake_reset).uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.4.sp),
-                            color = TextMuted,
+                            text = if (isDefaultAssistant) "ACTIVE" else "NOT SET",
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
+                            color = if (isDefaultAssistant) palette.accent else TextMuted,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                     }
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+
+                Text(
+                    text = stringResource(R.string.wake_default_assistant_desc),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                    color = TextMuted,
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.primary.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.30f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    WakeWordContract.PRESETS.forEachIndexed { idx, preset ->
-                        HudSelectChip(
-                            label = preset,
-                            selected = settings.wakePhrase.equals(preset, ignoreCase = true),
-                            onClick = {
-                                onPhraseDraftChange(preset)
-                                onPhraseErrorChange(false)
-                                viewModel.setWakePhrase(preset)
-                            },
-                            tag = "wake_preset_$idx",
-                        )
-                    }
+                    Text(
+                        text = "ZERO STANDBY MIC · The microphone never stays open in the background. It starts only when you press the Power button, swipe from a corner, or trigger a Motion Gesture.",
+                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp, letterSpacing = 0.3.sp),
+                        color = palette.primary.copy(alpha = 0.92f),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
                 }
+
+                Button(
+                    onClick = {
+                        context.startActivity(AssistSettingsHelper.buildDefaultAssistantSettingsIntent())
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("wake_default_assistant_button"),
+                ) {
+                    Icon(imageVector = Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.wake_default_assistant_btn).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { viewModel.onAssistTriggered() },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, palette.accentBorderSoft),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("simulate_assist_trigger_button"),
+                ) {
+                    Icon(imageVector = Icons.Rounded.Hearing, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "SIMULATE POWER-BUTTON TRIGGER",
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.4.sp),
+                    )
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -564,65 +598,190 @@ fun WakeWordSubBranch(
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                         Text(
-                            text = stringResource(R.string.settings_wake_overlay_title),
+                            text = "Display Over Other Apps",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = TextBody,
                         )
                         Text(
-                            text = stringResource(R.string.settings_wake_overlay_desc),
+                            text = "Allows VoiceOrb HUD to appear cleanly over active apps",
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                             color = TextMuted,
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = stringResource(
-                                if (overlayGranted) R.string.settings_wake_overlay_granted else R.string.settings_wake_overlay_enable,
-                            ).uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.4.sp),
-                            color = if (overlayGranted) palette.accent else palette.primary,
+                    Text(
+                        text = if (overlayGranted) "GRANTED" else "ENABLE",
+                        style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.2.sp),
+                        color = if (overlayGranted) palette.accent else palette.primary,
+                    )
+                }
+            }
+        }
+
+        // 2. Idle Auto-Switch-Off Safety Timer & Sign-Off
+        HudSectionLabel("IDLE AUTO-SWITCH-OFF SAFETY TIMER")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    text = "If you wake Z.I.O and forget to say a switch-off word, the microphone closes and releases automatically after:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+                val selectedOption = IdleAutoOffOption.fromSeconds(settings.idleAutoOffSeconds)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IdleAutoOffOption.entries.forEach { option ->
+                        HudSelectChip(
+                            label = option.label,
+                            selected = selectedOption == option,
+                            onClick = { viewModel.setIdleAutoOffOption(option) },
+                            tag = "idle_auto_off_${option.name.lowercase(Locale.US)}",
                         )
-                        if (!overlayGranted) {
-                            Icon(imageVector = Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
-                        }
                     }
                 }
-                OutlinedButton(
-                    onClick = { viewModel.onWakeWordTriggered() },
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, palette.accentBorderSoft),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("simulate_wake_trigger_button"),
+                HorizontalDivider(color = BorderSubtle)
+                HudSettingToggleRow(
+                    title = "Speak Brief Sign-Off",
+                    subtitle = "Say \"Standing by.\" when a switch-off word is heard (respects Whisper Mode)",
+                    checked = settings.speakSwitchOffSignOff,
+                    onCheckedChange = { viewModel.setSpeakSwitchOffSignOff(it) },
+                    tag = "switch_off_signoff_toggle",
+                )
+            }
+        }
+
+        // 3. Default Switch-Off Words
+        HudSectionLabel("DEFAULT SWITCH-OFF WORDS")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Tap any built-in phrase to enable or disable it. Matching is case-insensitive and fuzzy for minor speech typos.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(imageVector = Icons.Rounded.Hearing, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
+                    SwitchOffWordContract.DEFAULT_PHRASES.forEachIndexed { idx, phrase ->
+                        val norm = SwitchOffWordMatcher.normalize(phrase)
+                        val isEnabled = settings.disabledDefaultSwitchOffWords.none {
+                            SwitchOffWordMatcher.normalize(it) == norm
+                        }
+                        HudSelectChip(
+                            label = phrase,
+                            selected = isEnabled,
+                            onClick = { viewModel.toggleDefaultSwitchOffWord(phrase) },
+                            tag = "default_switch_off_$idx",
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Custom Switch-Off Words
+        HudSectionLabel("CUSTOM SWITCH-OFF WORDS")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = customWordDraft,
+                    onValueChange = {
+                        customWordDraft = it
+                        customWordError = null
+                    },
+                    label = { Text("Add Custom Switch-Off Phrase") },
+                    placeholder = { Text("e.g., Rest now, Dismiss, Lights out") },
+                    singleLine = true,
+                    isError = customWordError != null,
+                    supportingText = customWordError?.let { err ->
+                        { Text(err, color = DestructiveRed) }
+                    },
+                    colors = hudTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth().testTag("custom_switch_off_input"),
+                )
+                Button(
+                    onClick = {
+                        val added = viewModel.addCustomSwitchOffWord(customWordDraft)
+                        if (added) {
+                            customWordDraft = ""
+                            customWordError = null
+                        } else {
+                            customWordError = if (customWordDraft.isBlank()) {
+                                "Enter a phrase first."
+                            } else {
+                                "That switch-off phrase already exists."
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("add_custom_switch_off_button"),
+                ) {
+                    Icon(imageVector = Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = stringResource(R.string.settings_wake_test_btn).uppercase(Locale.US),
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.6.sp),
+                        text = "ADD PHRASE",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.4.sp),
                     )
                 }
-                OutlinedButton(
-                    onClick = {
-                        val intent = try {
-                            viewModel.buildDefaultAssistantSettingsIntent()
-                        } catch (_: Exception) {
-                            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-                        }
-                        context.startActivity(intent)
-                    },
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, palette.accentBorderSoft),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("wake_default_assistant_button"),
-                ) {
-                    Icon(imageVector = Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
+
+                if (settings.customSwitchOffWords.isEmpty()) {
                     Text(
-                        text = stringResource(R.string.wake_default_assistant_btn).uppercase(Locale.US),
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                        text = "No custom switch-off phrases added yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
                     )
+                } else {
+                    settings.customSwitchOffWords.forEach { word ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MutedDark)
+                                .border(
+                                    1.dp,
+                                    if (word.enabled) palette.borderMed else BorderSubtle,
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clickable { viewModel.toggleCustomSwitchOffWord(word.id) }
+                                    .testTag("toggle_custom_switch_off_${word.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (word.enabled) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                    contentDescription = if (word.enabled) "Enabled" else "Disabled",
+                                    tint = if (word.enabled) palette.accent else TextMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = word.phrase,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (word.enabled) TextBody else TextMuted,
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.deleteCustomSwitchOffWord(word.id) },
+                                modifier = Modifier.testTag("delete_custom_switch_off_${word.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete ${word.phrase}",
+                                    tint = DestructiveRed,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,11 +37,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BubbleChart
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Keyboard
@@ -49,8 +54,10 @@ import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,10 +101,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.ui.a2ui.ZioDynamicHudCard
+import com.example.ui.components.ActivityManagerBar
 import com.example.ui.components.AiErrorRecoveryCard
 import com.example.ui.components.GroundingSourcesRow
 import com.example.ui.components.HudAtmosphere
 import com.example.ui.components.HudTelemetry
+import com.example.ui.components.NotificationDigestHudCard
 import com.example.ui.components.ProModeChip
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.TranscriptPanel
@@ -114,10 +124,13 @@ import com.example.ui.theme.TextDim
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
 import com.example.live.ScreenShareForegroundService
+import com.example.system.BackgroundTaskOrchestrator
 import com.example.system.PendingMessageDraft
+import com.example.voice.DictationStyle
 import com.example.voice.QueryRoute
 import com.example.voice.VoiceEngineStatus
 import com.example.voice.VoiceEngineViewModel
+import com.example.voice.VoiceStyleDeliveryEngine
 import java.util.Locale
 
 @Composable
@@ -140,6 +153,7 @@ fun JarvisHomeScreen(
     var commandDraft by remember { mutableStateOf("") }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var editingCommandText by remember { mutableStateOf<String?>(null) }
+    var showStylePickerDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.micNoticeEventId) {
         if (state.micNoticeEventId > 0) snackbarHostState.showSnackbar(micNoticeText)
@@ -381,37 +395,182 @@ fun JarvisHomeScreen(
                     }
                 }
 
-                val showModeStrip = state.isEffectivelyOffline || settings.busyModeEnabled || state.handoffState.running
-                if (showModeStrip) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp).padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
+                val activePreset = VoiceStyleDeliveryEngine.findPreset(settings.activePresetId)
+                    ?: VoiceStyleDeliveryEngine.defaultPreset()
+                val stylePillLabel = when {
+                    state.isWhisperModeActive -> "WHISPER"
+                    activePreset.id == "british_butler" -> "JARVIS"
+                    activePreset.id == "excited_hype" -> "EXCITED"
+                    activePreset.id == "calm_focus" -> "FOCUS"
+                    activePreset.id == "indian_english" -> "INDIAN"
+                    activePreset.id == "sarcastic_scifi" -> "SCIFI"
+                    else -> activePreset.name.uppercase(Locale.US).take(10)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp).padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .clip(CircleShape)
+                            .background(if (state.isWhisperModeActive) palette.container.copy(alpha = 0.85f) else MutedDark)
+                            .border(
+                                1.dp,
+                                if (state.isWhisperModeActive) palette.accent else palette.primary.copy(alpha = 0.55f),
+                                CircleShape,
+                            )
+                            .clickable { showStylePickerDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                            .testTag("home_style_pill"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (state.isEffectivelyOffline) {
-                            HomeModePill(
-                                text = stringResource(R.string.pill_offline),
-                                tag = "home_offline_pill",
-                            )
+                        Text(
+                            text = stylePillLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                letterSpacing = 1.4.sp,
+                            ),
+                            color = palette.accent,
+                        )
+                    }
+                    if (state.isEffectivelyOffline) {
+                        HomeModePill(
+                            text = stringResource(R.string.pill_offline),
+                            tag = "home_offline_pill",
+                        )
+                    }
+                    if (settings.busyModeEnabled) {
+                        val busyLabel = if (settings.busyContext.isNotBlank()) {
+                            "${stringResource(R.string.pill_busy)} · ${settings.busyContext.take(20)}"
+                        } else {
+                            stringResource(R.string.pill_busy)
                         }
-                        if (settings.busyModeEnabled) {
-                            val busyLabel = if (settings.busyContext.isNotBlank()) {
-                                "${stringResource(R.string.pill_busy)} · ${settings.busyContext.take(20)}"
-                            } else {
-                                stringResource(R.string.pill_busy)
-                            }
+                        HomeModePill(
+                            text = busyLabel,
+                            tag = "home_busy_pill",
+                        )
+                    }
+                    if (settings.autoReply.mode != com.example.system.AutoReplyMode.OFF) {
+                        HomeModePill(
+                            text = "AUTO-REPLY ON",
+                            tag = "home_auto_reply_pill",
+                        )
+                    }
+                    if (state.headsetState.connected && settings.earbudReadout.enabled) {
+                        HomeModePill(
+                            text = "EARBUD LINK",
+                            tag = "home_earbud_link_pill",
+                        )
+                    }
+                    if (state.handoffState.running) {
+                        HomeModePill(
+                            text = stringResource(R.string.pill_lan),
+                            tag = "home_lan_pill",
+                        )
+                    }
+                    if (state.memoryRecalledBadge.isNotBlank()) {
+                        HomeModePill(
+                            text = state.memoryRecalledBadge,
+                            tag = "home_memory_recalled_pill",
+                        )
+                    }
+                    val activeTrace = state.lastPipelineTrace
+                    var showTraceDialog by remember { mutableStateOf(false) }
+                    if (settings.showPipelineTrace && activeTrace != null) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .clickable { showTraceDialog = true }
+                                .testTag("home_pipeline_trace_pill"),
+                        ) {
                             HomeModePill(
-                                text = busyLabel,
-                                tag = "home_busy_pill",
-                            )
-                        }
-                        if (state.handoffState.running) {
-                            HomeModePill(
-                                text = stringResource(R.string.pill_lan),
-                                tag = "home_lan_pill",
+                                text = "PIPELINE",
+                                tag = "home_pipeline_trace_badge",
                             )
                         }
                     }
+                    if (showTraceDialog && activeTrace != null) {
+                        PipelineTraceDialog(
+                            trace = activeTrace,
+                            onDismiss = { showTraceDialog = false },
+                        )
+                    }
+                }
+
+                ActivityManagerBar(
+                    tasks = state.backgroundTasks,
+                    onPause = { BackgroundTaskOrchestrator.pauseTask(it) },
+                    onResume = { BackgroundTaskOrchestrator.resumeTask(it) },
+                    onCancel = { BackgroundTaskOrchestrator.cancelTask(it) },
+                    onDismiss = { BackgroundTaskOrchestrator.dismissTask(it) },
+                    onClearCompleted = { BackgroundTaskOrchestrator.clearCompleted() },
+                    modifier = Modifier.widthIn(max = 600.dp).padding(top = 6.dp),
+                )
+
+                if (showStylePickerDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showStylePickerDialog = false },
+                        containerColor = CardDark,
+                        titleContentColor = palette.accent,
+                        title = { Text("Voice Delivery Style") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                VoiceStyleDeliveryEngine.BUILTIN_PRESETS.forEach { preset ->
+                                    val isSelected = settings.activePresetId == preset.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSelected) palette.container else MutedDark)
+                                            .border(
+                                                1.dp,
+                                                if (isSelected) palette.accent else BorderSubtle,
+                                                RoundedCornerShape(10.dp),
+                                            )
+                                            .clickable {
+                                                viewModel.setActiveStylePreset(preset.id)
+                                                showStylePickerDialog = false
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                            .testTag("hud_quick_style_${preset.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = preset.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = if (isSelected) palette.accent else TextBody,
+                                            )
+                                            Text(
+                                                text = "${preset.category.label} · ${preset.recommendedGeminiVoice}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TextMuted,
+                                            )
+                                        }
+                                        if (isSelected) {
+                                            Text(
+                                                text = "ACTIVE",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.accent,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showStylePickerDialog = false }) {
+                                Text("Close", color = palette.accent)
+                            }
+                        },
+                    )
                 }
 
                 if (settings.showTelemetryOnHome) {
@@ -444,6 +603,8 @@ fun JarvisHomeScreen(
                             audioLevelProvider = { viewModel.liveAudioLevel.value },
                             targetFps = settings.targetFps,
                             highDetail = settings.highDetailOrb,
+                            visualPulse = state.activeVisualPulse,
+                            stealthWhisperMode = state.isWhisperModeActive,
                             modifier = Modifier.widthIn(max = 360.dp),
                         )
                     }
@@ -697,10 +858,125 @@ fun JarvisHomeScreen(
                         )
                     }
 
+                    val a2uiCard = state.latestA2uiCard
+                    if (settings.generativeHudCardsEnabled && a2uiCard != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                            ZioDynamicHudCard(
+                                document = a2uiCard,
+                                onExecuteCommand = { cmd -> viewModel.submitTextQuery(cmd) },
+                            )
+                            IconButton(
+                                onClick = viewModel::dismissLatestA2uiCard,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .testTag("dismiss_a2ui_card_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.error_dismiss_cd),
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.notificationDigestReport != null || state.unreadDigestCount > 0) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        NotificationDigestHudCard(
+                            report = state.notificationDigestReport,
+                            unreadCount = state.unreadDigestCount,
+                            onSummarizeNow = { viewModel.runNotificationDigest(speakAloud = true) },
+                            onMarkDigested = { viewModel.markNotificationsDigested() },
+                            onQuickReplyPrompt = { prompt -> viewModel.submitTextQuery(prompt) },
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
+
+                    val ramble = state.rambleDictationState
+                    if (ramble.active) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardDark.copy(alpha = 0.94f),
+                            border = BorderStroke(1.dp, palette.accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                                .testTag("home_ramble_dictation_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "${stringResource(R.string.ramble_dictation_title)} · ${ramble.style.label.uppercase(Locale.US)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.accent,
+                                    )
+                                    IconButton(
+                                        onClick = viewModel::cancelRambleDictation,
+                                        modifier = Modifier.testTag("ramble_close_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.error_dismiss_cd),
+                                            tint = TextMuted,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                if (ramble.statusBanner.isNotBlank()) {
+                                    Text(
+                                        text = ramble.statusBanner,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMuted,
+                                    )
+                                }
+                                if (ramble.cleanedText.isNotBlank()) {
+                                    Text(
+                                        text = ramble.cleanedText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextBody,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = viewModel::reinjectRambleDictation,
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, palette.accentBorderSoft),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ramble_reinject_button"),
+                                        ) {
+                                            Icon(imageVector = Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(R.string.ramble_reinject_btn),
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         ProModeChip(
                             proModeEnabled = settings.proModeEnabled,
@@ -764,6 +1040,118 @@ fun JarvisHomeScreen(
                                         fontSize = 11.sp,
                                         letterSpacing = 1.1.sp,
                                     ),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = { viewModel.openFocusGuardScreen() },
+                            shape = CircleShape,
+                            color = MutedDark.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, palette.borderSoft),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_study_guard_chip"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shield,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.home_study_guard_chip),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = { viewModel.openInterpreterScreen() },
+                            shape = CircleShape,
+                            color = MutedDark.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, palette.borderSoft),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_interpreter_chip"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Translate,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.home_interpreter_chip),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = { viewModel.openDocumentStudyBuddyScreen() },
+                            shape = CircleShape,
+                            color = MutedDark.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, palette.borderSoft),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_doc_buddy_chip"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.home_doc_buddy_chip),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = { viewModel.dockAsFloatingBubble() },
+                            shape = CircleShape,
+                            color = MutedDark.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, palette.borderSoft),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_bubble_chip"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.BubbleChart,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.home_bubble_chip),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
                                     color = palette.accent,
                                     maxLines = 1,
                                 )
