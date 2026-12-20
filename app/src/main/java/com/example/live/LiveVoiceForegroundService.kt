@@ -66,6 +66,8 @@ class LiveVoiceForegroundService : Service() {
     private var modeListener: AudioManager.OnModeChangedListener? = null
     private var lastNotificationPhase: LiveSessionPhase? = null
 
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
     // Standalone engine used only when launched cold (e.g. from Power Button with no ViewModel attached).
     private var standaloneRecognizer: SpeechRecognizer? = null
     private var standaloneTts: JarvisTtsEngine? = null
@@ -98,6 +100,16 @@ class LiveVoiceForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            val powerManager = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            wakeLock = powerManager.newWakeLock(
+                android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                "ZIO:LiveVoiceWakeLock",
+            ).apply {
+                acquire(4 * 60 * 60 * 1000L)
+            }
+        } catch (_: Exception) {}
+
         ensureNotificationChannel()
         val settings = LiveSessionController.loadOverlaySettings(this)
         LiveSessionController.setOverlaySettings(settings)
@@ -231,6 +243,13 @@ class LiveVoiceForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        try {
+            wakeLock?.let {
+                if (it.isHeld) it.release()
+            }
+        } catch (_: Exception) {}
+        wakeLock = null
+
         LiveSessionController.onServiceShutdownRequested = null
         unregisterSystemHooks()
         stopStandaloneEngine()

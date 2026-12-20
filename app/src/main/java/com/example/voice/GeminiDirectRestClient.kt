@@ -134,60 +134,87 @@ object GeminiDirectRestClient {
         )
 
         var conn: HttpURLConnection? = null
-        try {
-            val endpoint = URL("$BASE_URL/$modelName:streamGenerateContent?alt=sse")
-            conn = (endpoint.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 12_000
-                readTimeout = readTimeoutMs
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("Accept", "text/event-stream")
-                setRequestProperty("x-goog-api-key", cleanKey)
-            }
-            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
-                writer.write(payload)
-                writer.flush()
-            }
+        val modelsToTry = listOfNotNull(
+            modelName,
+            "gemini-helium",
+            "gemini-hydrogen",
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-1.5-flash",
+        ).distinct()
 
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val errBody = runCatching {
-                    conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                }.getOrNull()
-                val msg = GeminiApiKeyHelper.mapHttpFailure(code, extractErrorMessage(errBody))
-                throw GeminiDirectApiException(code, msg)
-            }
+        var lastException: Exception? = null
+        for (tryModel in modelsToTry) {
+            try {
+                val endpoint = URL("$BASE_URL/$tryModel:streamGenerateContent?alt=sse")
+                conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 12_000
+                    readTimeout = readTimeoutMs
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("Accept", "text/event-stream")
+                    setRequestProperty("x-goog-api-key", cleanKey)
+                }
+                OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
+                    writer.write(payload)
+                    writer.flush()
+                }
 
-            val accumulated = StringBuilder()
-            val sourcesMap = LinkedHashMap<String, GroundingSource>()
+                val code = conn.responseCode
+                if (code == 404 || code == 429) {
+                    val errBody = runCatching {
+                        conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                    conn.disconnect()
+                    lastException = GeminiDirectApiException(code, "Model $tryModel unavailable ($code). Trying fallback.")
+                    continue
+                }
 
-            BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
-                var line = reader.readLine()
-                while (line != null) {
-                    coroutineContext.ensureActive()
-                    if (line.startsWith("data:")) {
-                        val jsonPart = line.removePrefix("data:").trim()
-                        if (jsonPart.isNotEmpty() && jsonPart != "[DONE]") {
-                            val parsed = parseSseChunkJson(jsonPart)
-                            parsed.sources.forEach { src -> sourcesMap.putIfAbsent(src.uri, src) }
-                            if (parsed.textDelta.isNotEmpty()) {
-                                accumulated.append(parsed.textDelta)
-                                onChunk(
-                                    parsed.textDelta,
-                                    accumulated.toString(),
-                                    sourcesMap.values.take(6),
-                                )
+                if (code !in 200..299) {
+                    val errBody = runCatching {
+                        conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                    val msg = GeminiApiKeyHelper.mapHttpFailure(code, extractErrorMessage(errBody))
+                    throw GeminiDirectApiException(code, msg)
+                }
+
+                val accumulated = StringBuilder()
+                val sourcesMap = LinkedHashMap<String, GroundingSource>()
+
+                BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                    var line = reader.readLine()
+                    while (line != null) {
+                        coroutineContext.ensureActive()
+                        if (line.startsWith("data:")) {
+                            val jsonPart = line.removePrefix("data:").trim()
+                            if (jsonPart.isNotEmpty() && jsonPart != "[DONE]") {
+                                val parsed = parseSseChunkJson(jsonPart)
+                                parsed.sources.forEach { src -> sourcesMap.putIfAbsent(src.uri, src) }
+                                if (parsed.textDelta.isNotEmpty()) {
+                                    accumulated.append(parsed.textDelta)
+                                    onChunk(
+                                        parsed.textDelta,
+                                        accumulated.toString(),
+                                        sourcesMap.values.take(6),
+                                    )
+                                }
                             }
                         }
+                        line = reader.readLine()
                     }
-                    line = reader.readLine()
+                }
+                return@withContext Pair(accumulated.toString(), sourcesMap.values.toList())
+            } catch (e: Exception) {
+                conn?.disconnect()
+                lastException = e
+                if (tryModel == modelsToTry.last()) {
+                    throw e
                 }
             }
-            accumulated.toString() to sourcesMap.values.take(6)
-        } finally {
-            conn?.disconnect()
         }
+        throw lastException ?: GeminiDirectApiException(500, "All Gemini model endpoints failed.")
     }
 
     suspend fun synthesizeSpeechAudio(

@@ -103,8 +103,20 @@ fun authenticateWithEmail(
             throw e
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Email auth failed", e)
-            onAuthError(e.localizedMessage ?: "Email authentication failed.")
+            val friendly = mapFirebaseAuthConfigError(e)
+            onAuthError(friendly)
         }
+    }
+}
+
+private fun mapFirebaseAuthConfigError(e: Exception): String {
+    val msg = e.message ?: ""
+    return if (msg.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
+               msg.contains("operation-not-allowed", ignoreCase = true) ||
+               msg.contains("disabled", ignoreCase = true)) {
+        "This sign-in provider is disabled in your Firebase console. Please enable it under Firebase Console -> Authentication -> Sign-in method."
+    } else {
+        msg.take(160).ifEmpty { "Authentication failed. Please check your credentials." }
     }
 }
 
@@ -203,7 +215,7 @@ fun onGoogleSignInClicked(
             throw e
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Google Sign-In failed.")
+            onAuthError(mapFirebaseAuthConfigError(e))
         }
     }
 }
