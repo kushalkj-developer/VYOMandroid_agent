@@ -8,6 +8,7 @@ import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -63,6 +64,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Firebase init error", e)
+        }
         // Configure App Check with launch intent before any UI, ViewModel, or Firebase call.
         configureAppCheck(this, intent)
 
@@ -76,6 +84,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val firebaseReady = remember {
                 try {
+                    if (FirebaseApp.getApps(this@MainActivity).isEmpty()) {
+                        FirebaseApp.initializeApp(this@MainActivity)
+                    }
                     FirebaseApp.getApps(this@MainActivity).isNotEmpty()
                 } catch (_: Exception) {
                     false

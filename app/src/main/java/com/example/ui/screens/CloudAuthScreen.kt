@@ -137,6 +137,7 @@ fun CloudAuthScreen(
             checkingSession = false
             errorMessage = context.getString(R.string.auth_firebase_unavailable)
         } else {
+            errorMessage = null
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
