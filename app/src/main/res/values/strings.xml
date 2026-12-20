@@ -243,10 +243,24 @@
     <string name="export_empty_notice">Nothing saved to share yet.</string>
 
     <string name="auth_title">Z.I.O Cloud Link</string>
-    <string name="auth_subtitle">Sign in with Google to sync your persona, saved voice memories, and routines across devices.</string>
+    <string name="auth_subtitle">Sign in with Email or Google to sync your persona, saved voice memories, and routines across devices.</string>
     <string name="auth_google_btn">Sign in with Google</string>
     <string name="auth_signing_in">Authenticating…</string>
     <string name="auth_checking">Verifying session…</string>
+    <string name="auth_tab_sign_in">Sign In</string>
+    <string name="auth_tab_create_account">Create Account</string>
+    <string name="auth_email_label">Email address</string>
+    <string name="auth_password_label">Password</string>
+    <string name="auth_email_submit_sign_in">Sign in with Email</string>
+    <string name="auth_email_submit_create">Create Z.I.O Account</string>
+    <string name="auth_or_divider">OR</string>
+    <string name="auth_continue_offline_btn">Continue Offline</string>
+    <string name="auth_firebase_unavailable">Firebase Auth is unavailable or failed to initialize on this device. You can continue offline.</string>
+    <string name="auth_error_invalid_email">Enter a valid email address.</string>
+    <string name="auth_error_short_password">Password must be at least 6 characters.</string>
+    <string name="auth_cd_show_password">Show password</string>
+    <string name="auth_cd_hide_password">Hide password</string>
+    <string name="app_version_footer">Version %1$s (Build %2$d)</string>
 
     <string name="cloud_account_title">Connected Account</string>
     <string name="cloud_sync_now_btn">Sync Local Data to Cloud</string>

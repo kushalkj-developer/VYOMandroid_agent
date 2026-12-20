@@ -77,6 +77,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.R
 import com.example.ui.components.HudAtmosphere
 import com.example.ui.components.StatusBadge
@@ -609,6 +610,22 @@ fun JarvisSettingsScreen(
                                             )
                                         }
                                     }
+
+                                    Text(
+                                        text = stringResource(
+                                            R.string.app_version_footer,
+                                            BuildConfig.VERSION_NAME,
+                                            BuildConfig.VERSION_CODE,
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                        ),
+                                        color = palette.accent.copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                            .testTag("settings_version_tag"),
+                                    )
                                 }
                             }
 

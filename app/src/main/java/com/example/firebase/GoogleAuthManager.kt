@@ -45,6 +45,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -63,6 +64,50 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+fun authenticateWithEmail(
+    context: Context,
+    email: String,
+    password: String,
+    isCreateAccount: Boolean,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    scope: CoroutineScope,
+) {
+    val trimmedEmail = email.trim()
+    if (trimmedEmail.isEmpty() || !android.util.Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()) {
+        onAuthError(context.getString(R.string.auth_error_invalid_email))
+        return
+    }
+    if (password.length < 6) {
+        onAuthError(context.getString(R.string.auth_error_short_password))
+        return
+    }
+    val ready = try {
+        FirebaseApp.getApps(context).isNotEmpty()
+    } catch (_: Exception) {
+        false
+    }
+    if (!ready) {
+        onAuthError(context.getString(R.string.auth_firebase_unavailable))
+        return
+    }
+    scope.launch {
+        try {
+            if (isCreateAccount) {
+                Firebase.auth.createUserWithEmailAndPassword(trimmedEmail, password).await()
+            } else {
+                Firebase.auth.signInWithEmailAndPassword(trimmedEmail, password).await()
+            }
+            onAuthSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(AUTH_TAG, "Email auth failed", e)
+            onAuthError(e.localizedMessage ?: "Email authentication failed.")
+        }
+    }
+}
+
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
@@ -70,6 +115,15 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope,
 ) {
+    val ready = try {
+        FirebaseApp.getApps(context).isNotEmpty()
+    } catch (_: Exception) {
+        false
+    }
+    if (!ready) {
+        onUnauthenticated()
+        return
+    }
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
         return
@@ -179,6 +233,7 @@ fun signOutFromCloud(
 fun GoogleSignInButton(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -205,7 +260,7 @@ fun GoogleSignInButton(
                 onAuthCancelled = { isLoading = false },
             )
         },
-        enabled = !isLoading,
+        enabled = enabled && !isLoading,
         shape = CircleShape,
         colors = ButtonDefaults.buttonColors(
             containerColor = palette.primary,

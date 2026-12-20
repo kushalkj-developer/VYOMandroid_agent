@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
                     false
                 }
             }
+            var allowOfflineBypass by rememberSaveable { mutableStateOf(false) }
 
             if (firebaseReady) {
                 val auth = remember { Firebase.auth }
@@ -95,15 +96,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val activeUser = currentUser
-                if (activeUser == null) {
-                    VoiceOrbTheme {
-                        CloudAuthScreen(
-                            onAuthSuccess = {
-                                currentUser = auth.currentUser
-                            },
-                        )
-                    }
-                } else {
+                if (activeUser != null) {
                     val uid = activeUser.uid
                     key(uid) {
                         val voiceViewModel: VoiceEngineViewModel = viewModel(key = uid)
@@ -112,10 +105,36 @@ class MainActivity : ComponentActivity() {
                         }
                         AuthenticatedZioApp(voiceViewModel = voiceViewModel)
                     }
+                } else if (allowOfflineBypass) {
+                    val voiceViewModel: VoiceEngineViewModel = viewModel()
+                    AuthenticatedZioApp(voiceViewModel = voiceViewModel)
+                } else {
+                    VoiceOrbTheme {
+                        CloudAuthScreen(
+                            onAuthSuccess = {
+                                allowOfflineBypass = false
+                                currentUser = auth.currentUser
+                            },
+                            firebaseReady = true,
+                            onContinueOffline = {
+                                allowOfflineBypass = true
+                            },
+                        )
+                    }
                 }
-            } else {
+            } else if (allowOfflineBypass) {
                 val voiceViewModel: VoiceEngineViewModel = viewModel()
                 AuthenticatedZioApp(voiceViewModel = voiceViewModel)
+            } else {
+                VoiceOrbTheme {
+                    CloudAuthScreen(
+                        onAuthSuccess = {},
+                        firebaseReady = false,
+                        onContinueOffline = {
+                            allowOfflineBypass = true
+                        },
+                    )
+                }
             }
         }
     }

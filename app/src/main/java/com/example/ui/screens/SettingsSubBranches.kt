@@ -60,6 +60,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.R
 import com.example.admin.ProtectedCommandAction
 import com.example.system.ZioAppFunctionRegistry
@@ -1500,6 +1501,16 @@ fun PerformanceDiagnosticsSubBranch(
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted,
                     modifier = Modifier.testTag("appfunctions_list_text"),
+                )
+                Text(
+                    text = stringResource(
+                        R.string.app_version_footer,
+                        BuildConfig.VERSION_NAME,
+                        BuildConfig.VERSION_CODE,
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LocalOrbPalette.current.accent,
+                    modifier = Modifier.testTag("diagnostics_version_tag"),
                 )
             }
         }
