@@ -187,6 +187,8 @@ data class LiveChatMessage(
     val timestampMillis: Long = System.currentTimeMillis(),
     val card: LiveVisualCard? = null,
     val isStreaming: Boolean = false,
+    val routeBadge: String? = null,
+    val modelName: String? = null,
 )
 
 data class LiveSessionState(

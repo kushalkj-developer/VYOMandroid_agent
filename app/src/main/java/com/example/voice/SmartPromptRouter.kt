@@ -34,29 +34,42 @@ object SmartPromptRouter {
         RegexOption.IGNORE_CASE,
     )
 
+    private val FAST_NEGATION_REGEX = Regex(
+        """\b(?:don'?t\s+(?:do\s+|use\s+)?deep\s+research|do\s+not\s+(?:do\s+|use\s+)?deep\s+research|no\s+deep\s+research|skip\s+deep\s+research|without\s+deep\s+research|no\s+deep\s+think(?:ing)?|don'?t\s+overthink|quick\s+answer|brief\s+answer|short\s+answer|just\s+a\s+quick\s+answer)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val SIMPLE_GREETINGS_REGEX = Regex(
-        """^\s*(?:hi|hello|hey|yo|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you|ok|okay|bye|goodbye|how\s+are\s+you|what'?s\s+up|yes|no|sure|cool|nice|got\s+it)[!.?\s]*$""",
+        """^\s*(?:hi|hello|hey|yo|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you|ok|okay|bye|goodbye|how\s+are\s+you|what'?s\s+up|yes|no|sure|cool|nice|got\s+it)(?:\s+(?:jarvis|zio|z\.?i\.?o\.?))?[!.?\s]*$""",
         RegexOption.IGNORE_CASE,
     )
 
     private val COMPLEX_KEYWORDS = listOf(
         "code", "coding", "kotlin", "python", "javascript", "typescript", "java", "sql",
-        "regex", "debug", "refactor", "algorithm", "architecture", "microservice", "compile",
+        "regex", "debug", "debugging", "refactor", "algorithm", "architecture", "microservice", "compile",
         "function", "script", "docker", "kubernetes", "json schema", "unit test", "gradle",
         "api design", "system design", "database schema", "stack trace", "null pointer",
         "analyze", "analysis", "compare", "contrast", "pros and cons", "tradeoff", "trade-off",
         "step by step", "step-by-step", "roadmap", "strategy", "multi-step", "plan my",
         "create a plan", "design a", "detailed", "in depth", "in-depth", "comprehensive",
-        "research", "deep dive", "explain how", "explain why", "prove ", "derive ",
+        "research", "deep dive", "explain how", "explain why", "prove ", "proof ", "derive ",
+        "derivation", "theorem", "integral", "derivative", "differential", "calculus",
+        "linear algebra", "eigenvalue", "equation", "physics", "quantum", "relativity",
+        "thermodynamics", "electromagnetic", "lagrangian", "hamiltonian",
         "write an essay", "write a report", "write a guide", "breakdown", "walk me through",
-        "difference between", "benchmark", "optimize", "troubleshoot",
+        "difference between", "benchmark", "optimize", "troubleshoot", "stock price",
     )
 
     private val LIVE_SEARCH_KEYWORDS = listOf(
-        "latest", "today", "news", "current", "currently", "right now", "this week",
+        "latest", "today", "news", "headlines", "current", "currently", "right now", "this week",
         "this month", "this year", "2025", "2026", "2027", "price of", "stock price",
         "score", "who won", "winner", "release date", "recent", "recently", "update on",
         "search for", "look up", "live status", "weather in", "trending", "forecast",
+    )
+
+    private val DEEP_LIVE_SEARCH_KEYWORDS = listOf(
+        "stock price", "financial", "earnings", "market cap", "deep research",
+        "comprehensive", "compare", "analysis", "update on",
     )
 
     private val WORD_SPLIT_REGEX = Regex("""\s+""")
@@ -65,7 +78,13 @@ object SmartPromptRouter {
         rawPrompt: String,
         proModeEnabled: Boolean = false,
         hasMultimodal: Boolean = false,
+        fastModelName: String = FAST_MODEL,
+        complexModelName: String = COMPLEX_MODEL,
+        historyCharCount: Int = 0,
+        hasFileAttachment: Boolean = false,
     ): RoutingDecision {
+        val resolvedFast = fastModelName.ifBlank { FAST_MODEL }
+        val resolvedHigh = complexModelName.ifBlank { COMPLEX_MODEL }
         val trimmed = rawPrompt.trim()
         val prefixMatch = DEEP_PREFIX_REGEX.find(trimmed)
         val hasDeepPrefix = prefixMatch != null
@@ -77,12 +96,13 @@ object SmartPromptRouter {
 
         val lower = cleaned.lowercase()
         val needsSearch = needsSearchGrounding(lower)
+        val hasFastNegation = FAST_NEGATION_REGEX.containsMatchIn(lower)
 
         if (proModeEnabled) {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = COMPLEX_MODEL,
+                modelName = resolvedHigh,
                 useSearchGrounding = needsSearch || !SIMPLE_GREETINGS_REGEX.matches(cleaned),
                 forcedByUser = true,
                 reason = "Pro Mode enabled",
@@ -93,21 +113,32 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = COMPLEX_MODEL,
-                useSearchGrounding = needsSearch || true,
+                modelName = resolvedHigh,
+                useSearchGrounding = true,
                 forcedByUser = true,
                 reason = "Deep Think voice prefix",
             )
         }
 
-        if (hasMultimodal) {
+        if (hasFastNegation && !hasMultimodal && !hasFileAttachment) {
+            return RoutingDecision(
+                route = QueryRoute.FAST,
+                cleanedPrompt = cleaned,
+                modelName = resolvedFast,
+                useSearchGrounding = needsSearch,
+                forcedByUser = true,
+                reason = "User requested quick/non-deep answer",
+            )
+        }
+
+        if (hasMultimodal || hasFileAttachment) {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = COMPLEX_MODEL,
+                modelName = resolvedHigh,
                 useSearchGrounding = needsSearch,
                 forcedByUser = false,
-                reason = "Multimodal input analysis",
+                reason = if (hasFileAttachment) "File/document analysis" else "Multimodal input analysis",
             )
         }
 
@@ -115,7 +146,7 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.FAST,
                 cleanedPrompt = cleaned,
-                modelName = FAST_MODEL,
+                modelName = resolvedFast,
                 useSearchGrounding = false,
                 forcedByUser = false,
                 reason = "Simple greeting or acknowledgement",
@@ -127,46 +158,60 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = COMPLEX_MODEL,
+                modelName = resolvedHigh,
                 useSearchGrounding = true,
                 forcedByUser = false,
                 reason = "Complex task keyword: $matchedKeyword",
             )
         }
 
-        if (needsSearch) {
-            return RoutingDecision(
-                route = QueryRoute.COMPLEX,
-                cleanedPrompt = cleaned,
-                modelName = COMPLEX_MODEL,
-                useSearchGrounding = true,
-                forcedByUser = false,
-                reason = "Up-to-date web query",
-            )
-        }
-
         val words = cleaned.split(WORD_SPLIT_REGEX).count { it.isNotBlank() }
         val questionCount = cleaned.count { it == '?' }
         val isMultiLine = cleaned.contains('\n')
-        if (words >= 24 || questionCount >= 2 || (isMultiLine && words >= 10)) {
+        if (words >= 24 || questionCount >= 2 || (isMultiLine && words >= 10) || cleaned.length >= 900 || historyCharCount >= 4500) {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = COMPLEX_MODEL,
+                modelName = resolvedHigh,
                 useSearchGrounding = true,
                 forcedByUser = false,
-                reason = "Multi-part or long-form prompt",
+                reason = if (historyCharCount >= 4500) "Long conversation context" else "Multi-part or long-form prompt",
+            )
+        }
+
+        if (needsSearch) {
+            val isDeepLiveQuery = DEEP_LIVE_SEARCH_KEYWORDS.any { kw -> kw in lower }
+            return RoutingDecision(
+                route = if (isDeepLiveQuery) QueryRoute.COMPLEX else QueryRoute.FAST,
+                cleanedPrompt = cleaned,
+                modelName = if (isDeepLiveQuery) resolvedHigh else resolvedFast,
+                useSearchGrounding = true,
+                forcedByUser = false,
+                reason = if (isDeepLiveQuery) "Up-to-date market/research query" else "Quick live info query",
             )
         }
 
         return RoutingDecision(
             route = QueryRoute.FAST,
             cleanedPrompt = cleaned,
-            modelName = FAST_MODEL,
+            modelName = resolvedFast,
             useSearchGrounding = false,
             forcedByUser = false,
             reason = "Quick conversational query",
         )
+    }
+
+    fun requiresHighCapability(
+        prompt: String,
+        hasMultimodal: Boolean = false,
+        hasFileAttachment: Boolean = false,
+        historyCharCount: Int = 0,
+    ): Boolean {
+        if (hasMultimodal || hasFileAttachment || historyCharCount >= 4500 || prompt.length >= 900) {
+            return true
+        }
+        val lower = prompt.lowercase()
+        return COMPLEX_KEYWORDS.any { it in lower }
     }
 
     fun needsSearchGrounding(lowerPrompt: String): Boolean {

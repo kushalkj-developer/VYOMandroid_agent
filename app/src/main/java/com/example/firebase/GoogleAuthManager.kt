@@ -187,6 +187,11 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {},
 ) {
+    val ready = FirebaseInitializer.ensureInitialized(context)
+    if (!ready) {
+        onAuthError(context.getString(R.string.auth_firebase_unavailable))
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context.")
         return
@@ -212,6 +217,10 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+            onAuthError("Google Sign-In was cancelled or dismissed. If no accounts appeared, ensure Google is enabled in Firebase Console -> Authentication -> Sign-in method with a Support Email.")
+        } catch (e: androidx.credentials.exceptions.NoCredentialException) {
+            Log.w(AUTH_TAG, "No Google credentials available: ${e.message}", e)
+            onAuthError("No Google account credentials available on this device, or Google Sign-In is not enabled in Firebase Console (Authentication -> Sign-in method -> Google).")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

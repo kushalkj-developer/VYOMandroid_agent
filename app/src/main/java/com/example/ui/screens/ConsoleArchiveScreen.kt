@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -680,10 +681,33 @@ private fun ConsoleEntryRow(
             ) {
                 TinyConsolePill(text = entry.kind.label, bg = badgeBg, fg = badgeFg)
                 entry.routeLabel?.let { route ->
+                    val isUpgraded = route.contains("upgraded", ignoreCase = true)
+                    val isHigh = isUpgraded || route == "DEEP" || route.equals("High", ignoreCase = true)
                     TinyConsolePill(
                         text = route,
-                        bg = if (route == "DEEP") palette.primary.copy(alpha = 0.2f) else MutedDark,
-                        fg = if (route == "DEEP") palette.primary else TextMuted,
+                        bg = when {
+                            isUpgraded -> palette.primary.copy(alpha = 0.24f)
+                            isHigh -> palette.container
+                            else -> MutedDark
+                        },
+                        fg = when {
+                            isUpgraded -> palette.primary
+                            isHigh -> palette.accent
+                            else -> TextMuted
+                        },
+                    )
+                }
+                entry.modelName?.takeIf { it.isNotBlank() }?.let { mdl ->
+                    Text(
+                        text = mdl,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        color = TextDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 120.dp),
                     )
                 }
                 if (entry.sourcesCount > 0) {

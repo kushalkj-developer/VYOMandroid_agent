@@ -14,6 +14,7 @@ object FirebaseInitializer {
     private const val PROJECT_ID = "gen-lang-client-0257685633"
     private const val GCM_SENDER_ID = "74780653388"
     private const val STORAGE_BUCKET = "gen-lang-client-0257685633.firebasestorage.app"
+    const val DEFAULT_DATABASE_ID = "ai-studio-android-voiceorb-0ac6c793-8d4d-41fa-89b2-4a6fde07543f"
 
     fun ensureInitialized(context: Context): Boolean {
         return try {

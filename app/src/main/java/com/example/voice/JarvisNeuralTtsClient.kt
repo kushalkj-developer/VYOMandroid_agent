@@ -212,6 +212,9 @@ class JarvisNeuralTtsClient(
 
     fun setVoiceStyle(preset: VoiceStylePreset) {
         voiceStyle = preset
+        customVoiceName = preset.geminiVoiceName
+        cachedModel = null
+        cachedStyle = null
     }
 
     fun setSpeechRate(rate: Float) {

@@ -183,7 +183,7 @@ class VoiceStudioAndSoundTest {
     @Test
     fun `voice style delivery engine presets, prompt injection, and offline mapping are valid`() {
         val presets = VoiceStyleDeliveryEngine.BUILTIN_PRESETS
-        assertEquals(6, presets.size)
+        assertEquals(14, presets.size)
 
         val whisper = VoiceStyleDeliveryEngine.findPreset("whisper_mode")
         assertNotNull(whisper)
@@ -202,7 +202,7 @@ class VoiceStudioAndSoundTest {
 
         val offlineParams = VoiceStyleDeliveryEngine.mapToOfflineParams(whisper)
         assertEquals("en-US", offlineParams.localeTag)
-        assertEquals(0.90f, offlineParams.pitch, 0.001f)
+        assertEquals(0.94f, offlineParams.pitch, 0.001f)
         assertEquals(0.88f, offlineParams.speed, 0.001f)
         assertEquals(0.35f, offlineParams.volumeScale, 0.001f)
         assertTrue(offlineParams.muteChimes)

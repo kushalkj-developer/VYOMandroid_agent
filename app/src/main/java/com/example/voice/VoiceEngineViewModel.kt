@@ -30,11 +30,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.accessibility.AirHandMouseConfig
+import com.example.accessibility.AirHandMouseController
 import com.example.accessibility.ScreenAutomationCommand
 import com.example.accessibility.ScreenAutomationExecutor
 import com.example.accessibility.ScreenControlBus
 import com.example.accessibility.ScrollDistance
 import com.example.accessibility.ZioAccessibilityService
+import com.example.accessibility.ZioGestureAccessibilityService
 import com.example.admin.BiometricCommandGuard
 import com.example.admin.BiometricGuardConfig
 import com.example.admin.DeviceAdminEvents
@@ -225,11 +228,24 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private val apiKeyStore = EncryptedApiKeyStore(application)
     private val initialHasCustomKey = apiKeyStore.hasKey()
     private val initialMaskedKey = if (initialHasCustomKey) apiKeyStore.getMaskedPreview() else ""
+    private val initialAvailableModels = GeminiModelSelector.decodeModelsJson(
+        prefs.getString(KEY_AVAILABLE_GEMINI_MODELS_JSON, null),
+    )
+    private val initialModelsLastRefreshed = prefs.getLong(KEY_MODELS_LAST_REFRESHED, 0L)
     private val assistantRepo = JarvisAssistantRepository(
         customApiKeyProvider = { apiKeyStore.loadKey() },
         engineModeProvider = { _uiState.value.settings.apiEngineMode },
+        fastModelProvider = { _uiState.value.settings.selectedFastModelId },
+        highModelProvider = { _uiState.value.settings.selectedHighModelId },
+        availableModelsProvider = { _uiState.value.availableGeminiModels },
+        onModelsFetched = { fetched ->
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                applyFetchedModels(fetched)
+            }
+        },
     )
     private var apiKeyTestJob: Job? = null
+    private var modelRefreshJob: Job? = null
     private val adminManager = JarvisDeviceAdminManager(application)
     private val capabilities = JarvisDeviceCapabilities(application)
     private val comms = CommunicationsManager(application)
@@ -292,6 +308,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             hasCustomApiKey = initialHasCustomKey,
             maskedApiKeyPreview = initialMaskedKey,
             apiKeyTestStatus = if (initialHasCustomKey) ApiKeyTestStatus.ReadyUntested else ApiKeyTestStatus.Unset,
+            availableGeminiModels = initialAvailableModels,
+            modelsLastRefreshedMillis = initialModelsLastRefreshed,
             settings = initialSettings,
         ),
     )
@@ -795,9 +813,22 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             startProactiveContextScheduler()
         }
         syncMotionDriver()
+        AirHandMouseController.refreshModelState(application)
+        AirHandMouseController.updateConfig(
+            smoothingAlpha = initialSettings.airHandMouseSmoothingAlpha,
+            pinchThreshold = initialSettings.airHandMousePinchThreshold,
+        )
+        viewModelScope.launch {
+            AirHandMouseController.state.collect { airState ->
+                _uiState.update { it.copy(airHandMouseState = airState) }
+            }
+        }
         val savedLastSync = prefs.getLong(KEY_CLOUD_LAST_SYNC, 0L)
         if (savedLastSync > 0L) {
             _uiState.update { it.copy(cloudLastSyncedMillis = savedLastSync) }
+        }
+        if (initialHasCustomKey && initialAvailableModels.isEmpty() && networkMonitor.isOnline.value && !initialSettings.manualOfflineMode) {
+            refreshGeminiModels()
         }
     }
 
@@ -868,11 +899,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     snap.consoleBranches.isNotEmpty()
                 if (hasCloudData) {
                     applyCloudSnapshot(snap)
-                } else if (_uiState.value.savedNotes.isNotEmpty() ||
-                    _uiState.value.tasks.isNotEmpty() ||
-                    _uiState.value.routines.isNotEmpty() ||
-                    _uiState.value.settings.userName.isNotBlank()
-                ) {
+                } else {
                     syncAllDataToCloud()
                 }
             }
@@ -1199,6 +1226,49 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         return Settings.canDrawOverlays(getApplication())
     }
 
+    fun hasGestureAccessibilityEnabled(): Boolean {
+        return ZioGestureAccessibilityService.isAvailable(getApplication())
+    }
+
+    fun refreshAirHandMouseState() {
+        val app = getApplication<Application>()
+        AirHandMouseController.refreshModelState(app)
+        refreshAccessibilityServiceStatus()
+    }
+
+    fun setAirHandMouseEnabled(enabled: Boolean) {
+        val app = getApplication<Application>()
+        if (enabled) {
+            AirHandMouseController.updateConfig(
+                smoothingAlpha = _uiState.value.settings.airHandMouseSmoothingAlpha,
+                pinchThreshold = _uiState.value.settings.airHandMousePinchThreshold,
+            )
+            AirHandMouseController.startAirHandMouse(app)
+        } else {
+            AirHandMouseController.stopAirHandMouse(app)
+        }
+    }
+
+    fun setAirHandMouseSmoothing(alpha: Float) {
+        val clamped = alpha.coerceIn(0.10f, 0.45f)
+        prefs.edit().putFloat(KEY_AIR_MOUSE_SMOOTHING, clamped).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(airHandMouseSmoothingAlpha = clamped)) }
+        AirHandMouseController.updateConfig(
+            smoothingAlpha = clamped,
+            pinchThreshold = _uiState.value.settings.airHandMousePinchThreshold,
+        )
+    }
+
+    fun setAirHandMousePinchThreshold(threshold: Float) {
+        val clamped = threshold.coerceIn(0.030f, 0.095f)
+        prefs.edit().putFloat(KEY_AIR_MOUSE_PINCH_THRESHOLD, clamped).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(airHandMousePinchThreshold = clamped)) }
+        AirHandMouseController.updateConfig(
+            smoothingAlpha = _uiState.value.settings.airHandMouseSmoothingAlpha,
+            pinchThreshold = clamped,
+        )
+    }
+
     fun setTargetFps(targetFps: TargetFps) {
         prefs.edit().putInt(KEY_TARGET_FPS, targetFps.fps).apply()
         _uiState.update { it.copy(settings = it.settings.copy(targetFps = targetFps)) }
@@ -1303,10 +1373,32 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setVoiceStyle(preset: VoiceStylePreset) {
-        prefs.edit().putString(KEY_VOICE_STYLE, preset.name).apply()
-        ttsEngine.setVoiceStyle(preset)
+        val deliveryPreset = VoiceStyleDeliveryEngine.findPresetForVoiceStyle(preset)
+        prefs.edit()
+            .putString(KEY_VOICE_STYLE, preset.name)
+            .putString(KEY_ACTIVE_VOICE_NAME, preset.geminiVoiceName)
+            .putString(KEY_ACTIVE_PRESET_ID, deliveryPreset.id)
+            .apply()
+        neuralTts.setVoiceName(preset.geminiVoiceName)
         neuralTts.setVoiceStyle(preset)
-        _uiState.update { it.copy(settings = it.settings.copy(voiceStyle = preset)) }
+        ttsEngine.setVoiceStyle(preset)
+        ttsEngine.setOfflineVoiceParams(
+            voiceId = _uiState.value.settings.selectedOfflineVoiceId,
+            pitch = deliveryPreset.offlinePitch,
+            speed = deliveryPreset.offlineSpeed,
+            volume = deliveryPreset.volumeScale,
+        )
+        _uiState.update {
+            it.copy(
+                isWhisperModeActive = deliveryPreset.muteHudChimes,
+                settings = it.settings.copy(
+                    voiceStyle = preset,
+                    activeVoiceName = preset.geminiVoiceName,
+                    activePresetId = deliveryPreset.id,
+                ),
+            )
+        }
+        playHudSound(HudSoundCue.CONFIRM_TONE)
         scheduleCloudProfileSync()
     }
 
@@ -1412,15 +1504,26 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
     fun previewPreset(preset: com.example.voice.VoiceStylePreset) {
         val sample = when (preset.id) {
-            "british_butler" -> "Good day. All systems calibrated, sir."
-            "whisper_mode" -> "Systems silent. Standing by in stealth mode."
-            "excited_hype" -> "Systems primed! Ready to launch at maximum power!"
-            "calm_focus" -> "Deep focus initiated. Ready for instructions."
-            "indian_english" -> "Namaste. Voice calibrated and ready to help."
-            "sarcastic_scifi" -> "Oh wonderful. Another routine diagnostic passed."
+            "us_crisp" -> "Good day. US Crisp voice channel online and calibrated."
+            "british_butler", "uk_butler" -> "Good day. All systems calibrated, sir."
+            "australian_calm", "au_calm" -> "G'day. Australian Calm voice profile ready."
+            "indian_english", "in_clear" -> "Namaste. Voice calibrated and ready to help."
+            "deep_tactical" -> "Tactical command audio active. Standing by."
+            "aoede_breezy" -> "Greetings! Aoede breezy voice profile calibrated."
+            "kore_firm" -> "Kore firm voice ready. Ready for your directive."
+            "excited_hype", "puck_upbeat" -> "Systems primed! Ready to launch at maximum power!"
+            "leda_youthful" -> "Hello! Leda youthful voice module active and ready."
+            "zephyr_bright" -> "Hi there! Zephyr bright voice synthesized and ready."
+            "despina_smooth" -> "Good day. Despina smooth voice channel active."
+            "calm_focus", "sulafat_warm" -> "Deep focus initiated. Ready for instructions."
+            "whisper_mode", "enceladus_breathy" -> "Systems silent. Standing by in stealth mode."
+            "gacrux_mature", "sarcastic_scifi" -> "Oh wonderful. Another routine diagnostic passed."
             else -> "Z.I.O online. Voice module calibrated."
         }
+        val livePreset = VoiceStyleDeliveryEngine.mapToLiveVoicePreset(preset)
         neuralTts.setVoiceName(preset.recommendedGeminiVoice)
+        neuralTts.setVoiceStyle(livePreset)
+        ttsEngine.setVoiceStyle(livePreset)
         ttsEngine.setOfflineVoiceParams(
             voiceId = _uiState.value.settings.selectedOfflineVoiceId,
             pitch = preset.offlinePitch,
@@ -1438,12 +1541,17 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setActiveStylePreset(presetId: String) {
         val clean = presetId.trim()
         val preset = VoiceStyleDeliveryEngine.findPreset(clean) ?: VoiceStyleDeliveryEngine.defaultPreset()
+        val livePreset = VoiceStyleDeliveryEngine.mapToLiveVoicePreset(preset)
         prefs.edit()
             .putString(KEY_ACTIVE_PRESET_ID, preset.id)
+            .putString(KEY_ACTIVE_VOICE_NAME, preset.recommendedGeminiVoice)
+            .putString(KEY_VOICE_STYLE, livePreset.name)
             .putString(KEY_PRE_WHISPER_PRESET, "")
             .apply()
         val isWhisper = preset.muteHudChimes
         neuralTts.setVoiceName(preset.recommendedGeminiVoice)
+        neuralTts.setVoiceStyle(livePreset)
+        ttsEngine.setVoiceStyle(livePreset)
         ttsEngine.setOfflineVoiceParams(
             voiceId = _uiState.value.settings.selectedOfflineVoiceId,
             pitch = preset.offlinePitch,
@@ -1456,6 +1564,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 settings = it.settings.copy(
                     activePresetId = preset.id,
                     activeVoiceName = preset.recommendedGeminiVoice,
+                    voiceStyle = livePreset,
                     preWhisperPresetId = "",
                 ),
             )
@@ -1731,6 +1840,18 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         scheduleCloudProfileSync()
     }
 
+    fun setSelectedFastModelId(modelId: String) {
+        val clean = modelId.trim()
+        prefs.edit().putString(KEY_CUSTOM_FAST_MODEL, clean).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(selectedFastModelId = clean)) }
+    }
+
+    fun setSelectedHighModelId(modelId: String) {
+        val clean = modelId.trim()
+        prefs.edit().putString(KEY_CUSTOM_HIGH_MODEL, clean).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(selectedHighModelId = clean)) }
+    }
+
     fun saveGeminiApiKey(rawKey: String): Boolean {
         val clean = GeminiApiKeyHelper.sanitizeInput(rawKey)
         if (!GeminiApiKeyHelper.isPlausibleKey(clean)) return false
@@ -1742,20 +1863,104 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 hasCustomApiKey = true,
                 maskedApiKeyPreview = masked,
                 apiKeyTestStatus = ApiKeyTestStatus.ReadyUntested,
+                modelsRefreshError = null,
                 aiError = null,
             )
         }
+        refreshGeminiModels(clean)
         return true
     }
 
     fun clearGeminiApiKey() {
         apiKeyTestJob?.cancel()
+        modelRefreshJob?.cancel()
         apiKeyStore.clearKey()
+        prefs.edit()
+            .remove(KEY_AVAILABLE_GEMINI_MODELS_JSON)
+            .remove(KEY_MODELS_LAST_REFRESHED)
+            .remove(KEY_CUSTOM_FAST_MODEL)
+            .remove(KEY_CUSTOM_HIGH_MODEL)
+            .apply()
         _uiState.update {
             it.copy(
                 hasCustomApiKey = false,
                 maskedApiKeyPreview = "",
                 apiKeyTestStatus = ApiKeyTestStatus.Unset,
+                availableGeminiModels = emptyList(),
+                modelsRefreshLoading = false,
+                modelsRefreshError = null,
+                modelsLastRefreshedMillis = 0L,
+                settings = it.settings.copy(
+                    selectedFastModelId = "",
+                    selectedHighModelId = "",
+                ),
+            )
+        }
+    }
+
+    fun refreshGeminiModels(overrideDraft: String? = null) {
+        val candidate = overrideDraft?.let { GeminiApiKeyHelper.sanitizeInput(it) }?.takeIf { it.isNotEmpty() }
+            ?: apiKeyStore.loadKey()
+        if (candidate.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    modelsRefreshLoading = false,
+                    modelsRefreshError = "Enter or save a Gemini API key first.",
+                )
+            }
+            return
+        }
+        modelRefreshJob?.cancel()
+        _uiState.update { it.copy(modelsRefreshLoading = true, modelsRefreshError = null) }
+        modelRefreshJob = viewModelScope.launch {
+            GeminiDirectRestClient.fetchAvailableModels(candidate).fold(
+                onSuccess = { models ->
+                    applyFetchedModels(models)
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            modelsRefreshLoading = false,
+                            modelsRefreshError = err.message?.take(140) ?: "Unable to fetch Gemini models.",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    private fun applyFetchedModels(models: List<GeminiAvailableModel>) {
+        val now = System.currentTimeMillis()
+        val encoded = GeminiModelSelector.encodeModelsJson(models)
+        val currentSettings = _uiState.value.settings
+        val currentFast = currentSettings.selectedFastModelId
+        val currentHigh = currentSettings.selectedHighModelId
+        val resolvedFast = if (currentFast.isNotBlank() && models.any { it.id == currentFast }) {
+            currentFast
+        } else {
+            GeminiModelSelector.pickDefaultFastModel(models).orEmpty()
+        }
+        val resolvedHigh = if (currentHigh.isNotBlank() && models.any { it.id == currentHigh }) {
+            currentHigh
+        } else {
+            GeminiModelSelector.pickDefaultHighModel(models).orEmpty()
+        }
+        prefs.edit()
+            .putString(KEY_AVAILABLE_GEMINI_MODELS_JSON, encoded)
+            .putLong(KEY_MODELS_LAST_REFRESHED, now)
+            .putString(KEY_CUSTOM_FAST_MODEL, resolvedFast)
+            .putString(KEY_CUSTOM_HIGH_MODEL, resolvedHigh)
+            .apply()
+        _uiState.update {
+            it.copy(
+                availableGeminiModels = models,
+                modelsRefreshLoading = false,
+                modelsRefreshError = if (models.isEmpty()) "No compatible generateContent models returned for this key." else null,
+                modelsLastRefreshedMillis = now,
+                settings = it.settings.copy(
+                    selectedFastModelId = resolvedFast,
+                    selectedHighModelId = resolvedHigh,
+                ),
             )
         }
     }
@@ -1770,10 +1975,35 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         apiKeyTestJob?.cancel()
-        _uiState.update { it.copy(apiKeyTestStatus = ApiKeyTestStatus.Testing) }
+        _uiState.update {
+            it.copy(
+                apiKeyTestStatus = ApiKeyTestStatus.Testing,
+                modelsRefreshLoading = true,
+                modelsRefreshError = null,
+            )
+        }
         apiKeyTestJob = viewModelScope.launch {
-            val result = GeminiDirectRestClient.verifyApiKey(candidate)
-            _uiState.update { it.copy(apiKeyTestStatus = result) }
+            GeminiDirectRestClient.fetchAvailableModels(candidate).fold(
+                onSuccess = { models ->
+                    applyFetchedModels(models)
+                    val summary = if (models.isNotEmpty()) {
+                        "Key verified · ${models.size} generateContent models available"
+                    } else {
+                        "Key verified · no compatible generateContent models returned"
+                    }
+                    _uiState.update { it.copy(apiKeyTestStatus = ApiKeyTestStatus.Valid(summary)) }
+                },
+                onFailure = { err ->
+                    val msg = err.message?.take(140) ?: "Unable to verify Gemini API key."
+                    _uiState.update {
+                        it.copy(
+                            apiKeyTestStatus = ApiKeyTestStatus.Error(msg),
+                            modelsRefreshLoading = false,
+                            modelsRefreshError = msg,
+                        )
+                    }
+                },
+            )
         }
     }
 
@@ -3089,6 +3319,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         activeQueryRoute = result.route,
                         lastGroundingSources = result.sources,
+                        lastRouteBadge = result.routeBadge,
+                        lastModelUsed = result.modelName,
                         lastFailedPrompt = null,
                     )
                 }
@@ -3096,7 +3328,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
-                    routeLabel = "SCREEN",
+                    routeLabel = result.routeBadge,
                     modelName = result.modelName,
                     sourcesCount = result.sources.size,
                 )
@@ -4005,6 +4237,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         activeQueryRoute = result.route,
                         lastGroundingSources = result.sources,
+                        lastRouteBadge = result.routeBadge,
+                        lastModelUsed = result.modelName,
                         lastFailedPrompt = null,
                     )
                 }
@@ -4014,7 +4248,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
-                    routeLabel = if (result.route == QueryRoute.COMPLEX) "DEEP" else "FAST",
+                    routeLabel = result.routeBadge,
                     modelName = result.modelName,
                     sourcesCount = result.sources.size,
                 )
@@ -4864,11 +5098,14 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val streamingId = appendLiveMessage(sender = LiveMessageSender.JARVIS, text = "", isStreaming = true)
         activeLiveStreamingMsgId = streamingId
 
-        val hasMultimodal = attachedBitmap != null || (fileBytes != null && !fileMimeType.isNullOrBlank())
-        val decision = SmartPromptRouter.route(
+        val hasMultimodal = attachedBitmap != null
+        val hasFileAttachment = fileBytes != null && !fileMimeType.isNullOrBlank()
+        val decision = buildRoutingDecision(
             rawPrompt = aiPrompt,
             proModeEnabled = _uiState.value.settings.proModeEnabled,
             hasMultimodal = hasMultimodal,
+            hasFileAttachment = hasFileAttachment,
+            includeHistory = true,
         )
 
         _uiState.update {
@@ -4877,6 +5114,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 status = VoiceEngineStatus.THINKING,
                 activeQueryRoute = decision.route,
                 lastGroundingSources = emptyList(),
+                lastRouteBadge = "",
+                lastModelUsed = "",
                 lastFailedPrompt = aiPrompt,
                 interim = "",
                 assistantReply = "",
@@ -4953,6 +5192,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     messageId = streamingId,
                     finalText = SpeechTextChunker.cleanForSpeech(reply),
                     card = a2uiDoc?.let { LiveVisualCard.DynamicHudCard(it) },
+                    routeBadge = result.routeBadge,
+                    modelName = result.modelName,
                 )
                 activeLiveStreamingMsgId = null
                 if (rawReply.isBlank()) {
@@ -4965,6 +5206,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     it.copy(
                         activeQueryRoute = result.route,
                         lastGroundingSources = result.sources,
+                        lastRouteBadge = result.routeBadge,
+                        lastModelUsed = result.modelName,
                         lastFailedPrompt = null,
                         latestA2uiCard = a2uiDoc ?: it.latestA2uiCard,
                         isArScanning = false,
@@ -4978,7 +5221,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
-                    routeLabel = if (result.route == QueryRoute.COMPLEX) "DEEP" else "FAST",
+                    routeLabel = result.routeBadge,
                     modelName = result.modelName,
                     sourcesCount = result.sources.size,
                     isLiveSession = true,
@@ -5058,9 +5301,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val liveStreamingId = appendLiveMessage(sender = LiveMessageSender.JARVIS, text = "", isStreaming = true).also {
             activeLiveStreamingMsgId = it
         }
-        val decision = SmartPromptRouter.route(
+        val decision = buildRoutingDecision(
             rawPrompt = aiPrompt,
             proModeEnabled = _uiState.value.settings.proModeEnabled,
+            includeHistory = true,
         )
         _uiState.update {
             it.copy(
@@ -5068,6 +5312,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 status = VoiceEngineStatus.THINKING,
                 activeQueryRoute = decision.route,
                 lastGroundingSources = emptyList(),
+                lastRouteBadge = "",
+                lastModelUsed = "",
                 lastFailedPrompt = aiPrompt,
                 interim = "",
                 assistantReply = "",
@@ -5157,6 +5403,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         messageId = liveStreamingId,
                         finalText = SpeechTextChunker.cleanForSpeech(reply),
                         card = a2uiDoc?.let { LiveVisualCard.DynamicHudCard(it) },
+                        routeBadge = if (relayedResult != null) "LAN-RELAY" else result.routeBadge,
+                        modelName = result.modelName,
                     )
                     activeLiveStreamingMsgId = null
                 }
@@ -5167,10 +5415,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 val mentionedNumber = CommunicationsSafety.extractPhoneFromContext(reply)
+                val finalBadge = if (relayedResult != null) "LAN-RELAY" else result.routeBadge
                 _uiState.update {
                     it.copy(
                         activeQueryRoute = result.route,
                         lastGroundingSources = result.sources,
+                        lastRouteBadge = finalBadge,
+                        lastModelUsed = result.modelName,
                         lastFailedPrompt = null,
                         latestA2uiCard = a2uiDoc ?: it.latestA2uiCard,
                         lastMentionedPlaceOrNumber = mentionedNumber
@@ -5192,11 +5443,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
-                    routeLabel = when {
-                        relayedResult != null -> "LAN-RELAY"
-                        result.route == QueryRoute.COMPLEX -> "DEEP"
-                        else -> "FAST"
-                    },
+                    routeLabel = finalBadge,
                     modelName = result.modelName,
                     sourcesCount = result.sources.size,
                 )
@@ -6798,7 +7045,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 val prompt = "Write a natural, polite, ready-to-send SMS text message to $displayName " +
                     "with the following intent: $instruction. Return ONLY the message body text without quotes or extra commentary."
-                val decision = SmartPromptRouter.route(prompt, proModeEnabled = false)
+                val decision = buildRoutingDecision(prompt, proModeEnabled = false)
                 val res = assistantRepo.streamReply(
                     userMessage = prompt,
                     history = emptyList(),
@@ -7341,7 +7588,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             val cleaned = if (!_uiState.value.isEffectivelyOffline && checkEngineReadyOrReportError(clean)) {
                 runCatching {
                     val prompt = RambleDictationEngine.buildGeminiCleanupPrompt(clean, style)
-                    val decision = SmartPromptRouter.route(prompt, proModeEnabled = false)
+                    val decision = buildRoutingDecision(prompt, proModeEnabled = false)
                     val res = assistantRepo.streamReply(
                         userMessage = prompt,
                         history = emptyList(),
@@ -7988,10 +8235,56 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun buildRoutingDecision(
+        rawPrompt: String,
+        proModeEnabled: Boolean = _uiState.value.settings.proModeEnabled,
+        hasMultimodal: Boolean = false,
+        hasFileAttachment: Boolean = false,
+        includeHistory: Boolean = false,
+    ): RoutingDecision {
+        val state = _uiState.value
+        val useCustom = GeminiApiKeyHelper.resolveEngine(
+            mode = state.settings.apiEngineMode,
+            hasCustomKey = state.hasCustomApiKey,
+        ).useCustomKey
+        val fastModel = if (useCustom) {
+            state.settings.selectedFastModelId.ifBlank {
+                GeminiModelSelector.pickDefaultFastModel(state.availableGeminiModels).orEmpty()
+            }
+        } else {
+            SmartPromptRouter.FAST_MODEL
+        }
+        val highModel = if (useCustom) {
+            state.settings.selectedHighModelId.ifBlank {
+                GeminiModelSelector.pickDefaultHighModel(state.availableGeminiModels).orEmpty()
+            }
+        } else {
+            SmartPromptRouter.COMPLEX_MODEL
+        }
+        val historyChars = if (includeHistory) {
+            conversationHistory.sumOf { content ->
+                content.parts.filterIsInstance<com.google.firebase.ai.type.TextPart>().sumOf { it.text.length }
+            }
+        } else {
+            0
+        }
+        return SmartPromptRouter.route(
+            rawPrompt = rawPrompt,
+            proModeEnabled = proModeEnabled,
+            hasMultimodal = hasMultimodal,
+            fastModelName = fastModel,
+            complexModelName = highModel,
+            historyCharCount = historyChars,
+            hasFileAttachment = hasFileAttachment,
+        )
+    }
+
     private fun finalizeStreamingLiveMessage(
         messageId: String,
         finalText: String,
         card: LiveVisualCard? = null,
+        routeBadge: String? = null,
+        modelName: String? = null,
     ) {
         _uiState.update { current ->
             current.copy(
@@ -8001,6 +8294,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                             text = finalText,
                             card = card ?: msg.card,
                             isStreaming = false,
+                            routeBadge = routeBadge ?: msg.routeBadge,
+                            modelName = modelName ?: msg.modelName,
                         )
                     } else {
                         msg
@@ -8304,6 +8599,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             macroStepTimeout = macroTimeout,
             customAppMacros = CustomAppMacrosCodec.decodeJson(prefs.getString(KEY_CUSTOM_MACROS_JSON, null)),
             apiEngineMode = apiEngineMode,
+            selectedFastModelId = prefs.getString(KEY_CUSTOM_FAST_MODEL, "").orEmpty(),
+            selectedHighModelId = prefs.getString(KEY_CUSTOM_HIGH_MODEL, "").orEmpty(),
             activeVoiceName = prefs.getString(KEY_ACTIVE_VOICE_NAME, "Charon").orEmpty().ifBlank { "Charon" },
             favoriteVoices = prefs.getStringSet(KEY_FAVORITE_VOICES, emptySet()) ?: emptySet(),
             selectedOfflineVoiceId = prefs.getString(KEY_OFFLINE_VOICE_ID, "").orEmpty(),
@@ -8358,6 +8655,14 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             dictationStyle = DictationStyle.entries.firstOrNull {
                 it.name == prefs.getString(KEY_DICTATION_STYLE, DictationStyle.CLEAN_CASUAL.name)
             } ?: DictationStyle.CLEAN_CASUAL,
+            airHandMouseSmoothingAlpha = prefs.getFloat(
+                KEY_AIR_MOUSE_SMOOTHING,
+                AirHandMouseConfig.DEFAULT_EMA_ALPHA,
+            ).coerceIn(0.10f, 0.45f),
+            airHandMousePinchThreshold = prefs.getFloat(
+                KEY_AIR_MOUSE_PINCH_THRESHOLD,
+                AirHandMouseConfig.DEFAULT_PINCH_THRESHOLD,
+            ).coerceIn(0.030f, 0.095f),
         )
     }
 
@@ -8777,6 +9082,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         private const val KEY_MOTION_SHAKE_WAKE = "motion_shake_wake"
         private const val KEY_MOTION_UPRIGHT_DOCK = "motion_upright_dock"
         private const val KEY_MOTION_SENSITIVITY = "motion_sensitivity"
+        private const val KEY_AIR_MOUSE_SMOOTHING = "air_hand_mouse_smoothing_alpha"
+        private const val KEY_AIR_MOUSE_PINCH_THRESHOLD = "air_hand_mouse_pinch_threshold"
         private const val KEY_CALLS_MESSAGES = "skill_calls_messages_enabled"
         private const val KEY_ALLOW_LOCK_SCREEN = "security_allow_on_lock_screen"
         private const val KEY_ALLOW_LOCK_SCREEN_COMMS = "security_allow_calls_messages_on_lock_screen"
@@ -8793,6 +9100,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         private const val KEY_MACRO_TIMEOUT_PRESET = "macro_step_timeout_preset"
         private const val KEY_CUSTOM_MACROS_JSON = "macro_custom_app_macros_json"
         private const val KEY_API_ENGINE_MODE = "ai_api_engine_mode"
+        private const val KEY_CUSTOM_FAST_MODEL = "ai_custom_fast_model"
+        private const val KEY_CUSTOM_HIGH_MODEL = "ai_custom_high_model"
+        private const val KEY_AVAILABLE_GEMINI_MODELS_JSON = "ai_available_gemini_models_json"
+        private const val KEY_MODELS_LAST_REFRESHED = "ai_models_last_refreshed"
         private const val KEY_CLOUD_LAST_SYNC = "cloud_last_synced_millis"
         private const val KEY_SHOPPING_LIST = "jarvis_shopping_list"
         private const val KEY_SAVED_NOTES = "jarvis_memory_notes"

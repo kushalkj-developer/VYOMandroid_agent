@@ -678,6 +678,32 @@ fun JarvisHomeScreen(
                                     .padding(horizontal = 12.dp)
                                     .testTag("live_caption_text"),
                             )
+                            if (!isDeepThinking && state.lastRouteBadge.isNotBlank()) {
+                                val isUpgraded = state.lastRouteBadge.contains("upgraded", ignoreCase = true)
+                                val modelSuffix = state.lastModelUsed.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isUpgraded) palette.primary.copy(alpha = 0.16f) else CardDark.copy(alpha = 0.78f),
+                                    border = BorderStroke(
+                                        width = 0.8.dp,
+                                        color = if (isUpgraded) palette.primary.copy(alpha = 0.55f) else BorderSubtle,
+                                    ),
+                                    modifier = Modifier.testTag("home_route_badge"),
+                                ) {
+                                    Text(
+                                        text = "${state.lastRouteBadge}$modelSuffix",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            letterSpacing = 0.5.sp,
+                                        ),
+                                        color = if (isUpgraded) palette.primary else TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
                         }
                         if (state.lastGroundingSources.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))

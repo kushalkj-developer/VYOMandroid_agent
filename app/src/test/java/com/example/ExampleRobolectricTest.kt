@@ -2112,4 +2112,159 @@ class ExampleRobolectricTest {
         recreated.setApiEngineMode(com.example.voice.ApiEngineMode.AUTO_PREFER_KEY)
         recreated.setVoiceStyle(VoiceStylePreset.US_CRISP)
     }
+
+    @Test
+    fun `parseAvailableModelsJson filters to active generateContent models and excludes deprecated or non-chat models`() {
+        val sampleJson = """
+            {
+              "models": [
+                {
+                  "name": "models/gemini-1.5-flash",
+                  "displayName": "Gemini 1.5 Flash",
+                  "description": "Legacy deprecated model",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/text-embedding-004",
+                  "displayName": "Embedding 004",
+                  "supportedGenerationMethods": ["embedContent"]
+                },
+                {
+                  "name": "models/gemini-2.5-flash-preview-tts",
+                  "displayName": "Gemini 2.5 Flash TTS",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-2.5-flash-lite",
+                  "displayName": "Gemini 2.5 Flash Lite",
+                  "inputTokenLimit": 1000000,
+                  "outputTokenLimit": 65536,
+                  "supportedGenerationMethods": ["generateContent", "countTokens"]
+                },
+                {
+                  "name": "models/gemini-2.5-pro",
+                  "displayName": "Gemini 2.5 Pro",
+                  "inputTokenLimit": 1000000,
+                  "outputTokenLimit": 65536,
+                  "supportedGenerationMethods": ["generateContent", "countTokens"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = com.example.voice.GeminiDirectRestClient.parseAvailableModelsJson(sampleJson)
+        assertEquals(2, parsed.size)
+        assertEquals(listOf("gemini-2.5-flash-lite", "gemini-2.5-pro"), parsed.map { it.id })
+        assertEquals("gemini-2.5-flash-lite", com.example.voice.GeminiModelSelector.pickDefaultFastModel(parsed))
+        assertEquals("gemini-2.5-pro", com.example.voice.GeminiModelSelector.pickDefaultHighModel(parsed))
+
+        val encoded = com.example.voice.GeminiModelSelector.encodeModelsJson(parsed)
+        val decoded = com.example.voice.GeminiModelSelector.decodeModelsJson(encoded)
+        assertEquals(parsed, decoded)
+    }
+
+    @Test
+    fun `smart prompt router honors negations, casual news on Fast, and math or physics on High`() {
+        val negated = com.example.voice.SmartPromptRouter.route(
+            rawPrompt = "Don't do deep research, just explain quantum physics in one sentence",
+            fastModelName = "gemini-2.5-flash-lite",
+            complexModelName = "gemini-2.5-pro",
+        )
+        assertEquals(com.example.voice.QueryRoute.FAST, negated.route)
+        assertEquals("gemini-2.5-flash-lite", negated.modelName)
+        assertTrue(negated.forcedByUser)
+
+        val quickAnswer = com.example.voice.SmartPromptRouter.route(
+            rawPrompt = "Quick answer, no deep research: what is today's news headlines?",
+            fastModelName = "gemini-2.5-flash-lite",
+            complexModelName = "gemini-2.5-pro",
+        )
+        assertEquals(com.example.voice.QueryRoute.FAST, quickAnswer.route)
+        assertTrue(quickAnswer.useSearchGrounding)
+
+        val casualNews = com.example.voice.SmartPromptRouter.route(
+            rawPrompt = "What is the news today?",
+            fastModelName = "gemini-2.5-flash-lite",
+            complexModelName = "gemini-2.5-pro",
+        )
+        assertEquals(com.example.voice.QueryRoute.FAST, casualNews.route)
+        assertTrue(casualNews.useSearchGrounding)
+
+        val physicsDerivation = com.example.voice.SmartPromptRouter.route(
+            rawPrompt = "Derive the time-independent quantum harmonic oscillator equation",
+            fastModelName = "gemini-2.5-flash-lite",
+            complexModelName = "gemini-2.5-pro",
+        )
+        assertEquals(com.example.voice.QueryRoute.COMPLEX, physicsDerivation.route)
+        assertEquals("gemini-2.5-pro", physicsDerivation.modelName)
+
+        val longContext = com.example.voice.SmartPromptRouter.route(
+            rawPrompt = "Summarize what we discussed",
+            historyCharCount = 5000,
+            fastModelName = "gemini-2.5-flash-lite",
+            complexModelName = "gemini-2.5-pro",
+        )
+        assertEquals(com.example.voice.QueryRoute.COMPLEX, longContext.route)
+    }
+
+    @Test
+    fun `model escalation policy detects escalation triggers, resolves available plan, and avoids key loops`() {
+        assertTrue(com.example.voice.ModelEscalationPolicy.shouldEscalateResponse("[[ESCALATE_TO_HIGH]]", null))
+        assertTrue(com.example.voice.ModelEscalationPolicy.shouldEscalateResponse("Partial output", "MAX_TOKENS"))
+        assertTrue(com.example.voice.ModelEscalationPolicy.shouldEscalateResponse("```kotlin\nfun a() {", "STOP"))
+        assertTrue(com.example.voice.ModelEscalationPolicy.shouldEscalateResponse("   ", "STOP"))
+        assertFalse(com.example.voice.ModelEscalationPolicy.shouldEscalateResponse("Here is a concise answer.", "STOP"))
+
+        assertTrue(
+            com.example.voice.ModelEscalationPolicy.shouldEscalateFailure(
+                com.example.voice.GeminiDirectApiException(429, "Quota exceeded", isInvalidKey = false),
+            ),
+        )
+        assertTrue(
+            com.example.voice.ModelEscalationPolicy.shouldEscalateFailure(
+                com.example.voice.GeminiDirectApiException(404, "Model not found", isInvalidKey = false),
+            ),
+        )
+        assertFalse(
+            com.example.voice.ModelEscalationPolicy.shouldEscalateFailure(
+                com.example.voice.GeminiDirectApiException(401, "Invalid API key", isInvalidKey = true),
+            ),
+        )
+
+        val available = listOf(
+            com.example.voice.GeminiAvailableModel("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite"),
+            com.example.voice.GeminiAvailableModel("gemini-2.5-flash", "Gemini 2.5 Flash"),
+            com.example.voice.GeminiAvailableModel("gemini-2.5-pro", "Gemini 2.5 Pro"),
+        )
+        val plan = com.example.voice.ModelEscalationPolicy.resolveCustomModels(
+            configuredFast = "gemini-1.5-flash", // stale unavailable model must not be blindly used
+            configuredHigh = "gemini-2.5-pro",
+            available = available,
+        )
+        assertEquals("gemini-2.5-flash-lite", plan?.fastModel)
+        assertEquals("gemini-2.5-pro", plan?.highModel)
+        assertEquals("gemini-2.5-flash", plan?.otherAvailableModel)
+
+        val fastBadge = com.example.voice.StreamedAiResult("ok", com.example.voice.QueryRoute.FAST, "gemini-2.5-flash-lite", wasAutoUpgraded = false)
+        val upgradedBadge = com.example.voice.StreamedAiResult("ok", com.example.voice.QueryRoute.COMPLEX, "gemini-2.5-pro", wasAutoUpgraded = true)
+        val highBadge = com.example.voice.StreamedAiResult("ok", com.example.voice.QueryRoute.COMPLEX, "gemini-2.5-pro", wasAutoUpgraded = false)
+        assertEquals("Fast", fastBadge.routeBadge)
+        assertEquals("Auto-upgraded to High", upgradedBadge.routeBadge)
+        assertEquals("High", highBadge.routeBadge)
+    }
+
+    @Test
+    fun `viewModel persists selectedFastModelId and selectedHighModelId locally`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = VoiceEngineViewModel(app)
+        vm.setSelectedFastModelId("gemini-2.5-flash-lite")
+        vm.setSelectedHighModelId("gemini-2.5-pro")
+
+        val recreated = VoiceEngineViewModel(app)
+        assertEquals("gemini-2.5-flash-lite", recreated.uiState.value.settings.selectedFastModelId)
+        assertEquals("gemini-2.5-pro", recreated.uiState.value.settings.selectedHighModelId)
+
+        recreated.setSelectedFastModelId("")
+        recreated.setSelectedHighModelId("")
+    }
 }

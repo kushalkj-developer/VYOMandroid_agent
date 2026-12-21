@@ -79,9 +79,7 @@ data class CloudRestoreSnapshot(
 class ZioCloudRepository(private val db: FirebaseFirestore) {
 
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id),
-        ),
+        resolveFirestore(context),
     )
 
     private val auth get() = Firebase.auth
@@ -89,7 +87,7 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
     private fun requireUserId(): String {
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank()) {
-            throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+            throw IllegalStateException("User must be signed in before accessing Firestore.")
         }
         return uid
     }
@@ -784,5 +782,28 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
 
     companion object {
         private val INVALID_ID_CHARS = Regex("[^a-zA-Z0-9_\\-]+")
+
+        fun resolveFirestore(context: Context): FirebaseFirestore {
+            val dbId = try {
+                val resId = context.resources.getIdentifier("firestore_database_id", "string", context.packageName)
+                if (resId != 0) context.getString(resId) else ""
+            } catch (_: Exception) {
+                ""
+            }
+            val resolvedId = if (dbId.isNotBlank()) dbId else FirebaseInitializer.DEFAULT_DATABASE_ID
+            return if (resolvedId.isNotBlank() && resolvedId != "(default)") {
+                try {
+                    FirebaseFirestore.getInstance(resolvedId)
+                } catch (_: Exception) {
+                    try {
+                        FirebaseFirestore.getInstance()
+                    } catch (_: Exception) {
+                        FirebaseFirestore.getInstance()
+                    }
+                }
+            } else {
+                FirebaseFirestore.getInstance()
+            }
+        }
     }
 }

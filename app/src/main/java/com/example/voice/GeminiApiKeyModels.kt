@@ -87,3 +87,92 @@ object GeminiApiKeyHelper {
         }
     }
 }
+
+data class GeminiAvailableModel(
+    val id: String,
+    val displayName: String,
+    val description: String = "",
+    val inputTokenLimit: Int = 0,
+    val outputTokenLimit: Int = 0,
+    val supportedMethods: List<String> = emptyList(),
+)
+
+object GeminiModelSelector {
+    fun pickDefaultFastModel(models: List<GeminiAvailableModel>): String? {
+        if (models.isEmpty()) return null
+        return models.firstOrNull { it.id.contains("flash-lite", ignoreCase = true) }?.id
+            ?: models.firstOrNull {
+                it.id.contains("flash", ignoreCase = true) &&
+                    !it.id.contains("thinking", ignoreCase = true)
+            }?.id
+            ?: models.firstOrNull { it.id.contains("helium", ignoreCase = true) }?.id
+            ?: models.first().id
+    }
+
+    fun pickDefaultHighModel(models: List<GeminiAvailableModel>): String? {
+        if (models.isEmpty()) return null
+        return models.firstOrNull {
+            it.id.contains("-pro", ignoreCase = true) ||
+                it.id.endsWith("pro", ignoreCase = true)
+        }?.id
+            ?: models.firstOrNull { it.id.contains("hydrogen", ignoreCase = true) }?.id
+            ?: models.firstOrNull { it.id.contains("ultra", ignoreCase = true) }?.id
+            ?: models.firstOrNull { it.id.contains("thinking", ignoreCase = true) }?.id
+            ?: models.firstOrNull {
+                it.id.contains("flash", ignoreCase = true) &&
+                    !it.id.contains("lite", ignoreCase = true)
+            }?.id
+            ?: models.last().id
+    }
+
+    fun encodeModelsJson(models: List<GeminiAvailableModel>): String {
+        val arr = org.json.JSONArray()
+        models.forEach { m ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("id", m.id)
+                    .put("displayName", m.displayName)
+                    .put("description", m.description)
+                    .put("inputTokenLimit", m.inputTokenLimit)
+                    .put("outputTokenLimit", m.outputTokenLimit)
+                    .put("supportedMethods", org.json.JSONArray(m.supportedMethods)),
+            )
+        }
+        return arr.toString()
+    }
+
+    fun decodeModelsJson(raw: String?): List<GeminiAvailableModel> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    if (id.isEmpty()) continue
+                    val methodsArr = obj.optJSONArray("supportedMethods")
+                    val methods = buildList {
+                        if (methodsArr != null) {
+                            for (j in 0 until methodsArr.length()) {
+                                val m = methodsArr.optString(j, "").trim()
+                                if (m.isNotEmpty()) add(m)
+                            }
+                        }
+                    }
+                    add(
+                        GeminiAvailableModel(
+                            id = id,
+                            displayName = obj.optString("displayName", id).ifBlank { id },
+                            description = obj.optString("description", ""),
+                            inputTokenLimit = obj.optInt("inputTokenLimit", 0),
+                            outputTokenLimit = obj.optInt("outputTokenLimit", 0),
+                            supportedMethods = methods,
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+}

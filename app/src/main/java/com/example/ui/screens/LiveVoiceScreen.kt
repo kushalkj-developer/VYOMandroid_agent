@@ -875,6 +875,40 @@ private fun LiveMessageRow(
                 )
             }
         }
+        if (!isUser && !message.isStreaming && !message.routeBadge.isNullOrBlank()) {
+            val isUpgraded = message.routeBadge.contains("upgraded", ignoreCase = true)
+            val isHigh = isUpgraded || message.routeBadge.equals("High", ignoreCase = true)
+            val badgeTint = when {
+                isUpgraded -> palette.primary
+                isHigh -> palette.accent
+                else -> TextMuted
+            }
+            val modelSuffix = message.modelName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isUpgraded) palette.primary.copy(alpha = 0.16f) else MutedDark.copy(alpha = 0.85f))
+                    .border(
+                        width = 0.8.dp,
+                        color = if (isUpgraded) palette.primary.copy(alpha = 0.55f) else BorderSubtle,
+                        shape = RoundedCornerShape(6.dp),
+                    )
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                    .testTag("live_msg_route_badge_${message.id}"),
+            ) {
+                Text(
+                    text = "${message.routeBadge}$modelSuffix",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        letterSpacing = 0.4.sp,
+                        fontWeight = if (isUpgraded) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = badgeTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         if (message.card != null) {
             Box(modifier = Modifier.widthIn(max = 320.dp)) {
                 LiveVisualCardView(

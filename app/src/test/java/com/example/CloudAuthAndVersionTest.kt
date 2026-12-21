@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -100,5 +101,32 @@ class CloudAuthAndVersionTest {
             .performScrollTo()
             .assertIsDisplayed()
             .assertTextContains("1.1-20261220-debug", substring = true)
+    }
+
+    @Test
+    fun geminiApiSettingsSubBranch_rendersRefreshAndModelSelectors() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = VoiceEngineViewModel(app)
+        vm.setSelectedFastModelId("gemini-2.5-flash-lite")
+        vm.setSelectedHighModelId("gemini-2.5-pro")
+
+        composeRule.setContent {
+            VoiceOrbTheme {
+                com.example.ui.screens.GeminiApiSettingsSubBranch(
+                    state = vm.uiState.value,
+                    viewModel = vm,
+                    onBackToRoot = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("refresh_models_button").assertExists()
+        composeRule.onNodeWithTag("fast_model_dropdown").assertExists()
+        composeRule.onNodeWithTag("high_model_dropdown").assertExists()
+        composeRule.onNodeWithTag("active_fast_model_label").assertTextEquals("gemini-2.5-flash-lite")
+        composeRule.onNodeWithTag("active_high_model_label").assertTextEquals("gemini-2.5-pro")
+
+        vm.setSelectedFastModelId("")
+        vm.setSelectedHighModelId("")
     }
 }

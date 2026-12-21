@@ -1,6 +1,8 @@
 package com.example.voice
 
 import android.graphics.Bitmap
+import com.example.accessibility.AirHandMouseConfig
+import com.example.accessibility.AirHandMouseStatusSnapshot
 import com.example.accessibility.ScrollDistance
 import com.example.admin.BiometricGuardConfig
 import com.example.admin.DeviceSecuritySnapshot
@@ -145,6 +147,8 @@ data class JarvisSettings(
     val macroStepTimeout: MacroStepTimeoutPreset = MacroStepTimeoutPreset.NORMAL,
     val customAppMacros: List<CustomAppMacro> = emptyList(),
     val apiEngineMode: ApiEngineMode = ApiEngineMode.AUTO_PREFER_KEY,
+    val selectedFastModelId: String = "",
+    val selectedHighModelId: String = "",
     val activeVoiceName: String = "Puck",
     val favoriteVoices: Set<String> = emptySet(),
     val selectedOfflineVoiceId: String = "",
@@ -188,6 +192,8 @@ data class JarvisSettings(
     val generativeHudCardsEnabled: Boolean = true,
     val biometricGuardConfig: BiometricGuardConfig = BiometricGuardConfig(),
     val dictationStyle: DictationStyle = DictationStyle.CLEAN_CASUAL,
+    val airHandMouseSmoothingAlpha: Float = AirHandMouseConfig.DEFAULT_EMA_ALPHA,
+    val airHandMousePinchThreshold: Float = AirHandMouseConfig.DEFAULT_PINCH_THRESHOLD,
 )
 
 data class VoiceUiState(
@@ -247,6 +253,12 @@ data class VoiceUiState(
     val hasCustomApiKey: Boolean = false,
     val maskedApiKeyPreview: String = "",
     val apiKeyTestStatus: ApiKeyTestStatus = ApiKeyTestStatus.Unset,
+    val availableGeminiModels: List<GeminiAvailableModel> = emptyList(),
+    val modelsRefreshLoading: Boolean = false,
+    val modelsRefreshError: String? = null,
+    val modelsLastRefreshedMillis: Long = 0L,
+    val lastRouteBadge: String = "",
+    val lastModelUsed: String = "",
     val cloudUserEmail: String = "",
     val cloudUserName: String = "",
     val cloudSyncActive: Boolean = false,
@@ -284,6 +296,7 @@ data class VoiceUiState(
     val tactilePrimitivesSupported: Boolean = false,
     val pendingNfcWriteUri: String? = null,
     val lastBubbleNotice: String? = null,
+    val airHandMouseState: AirHandMouseStatusSnapshot = AirHandMouseStatusSnapshot(),
     val settings: JarvisSettings = JarvisSettings(),
 ) {
     val isSimulating: Boolean

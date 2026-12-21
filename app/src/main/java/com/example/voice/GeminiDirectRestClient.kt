@@ -23,6 +23,13 @@ import kotlin.coroutines.coroutineContext
 data class ParsedSseChunk(
     val textDelta: String,
     val sources: List<GroundingSource> = emptyList(),
+    val finishReason: String? = null,
+)
+
+data class DirectStreamResult(
+    val text: String,
+    val sources: List<GroundingSource> = emptyList(),
+    val finishReason: String? = null,
 )
 
 data class DirectTtsAudio(
@@ -33,6 +40,7 @@ data class DirectTtsAudio(
 class GeminiDirectApiException(
     val statusCode: Int,
     override val message: String,
+    val isInvalidKey: Boolean = false,
 ) : Exception(message)
 
 data class ExtendedGeminiVoice(
@@ -60,45 +68,167 @@ object GeminiDirectRestClient {
         if (!GeminiApiKeyHelper.isPlausibleKey(apiKey)) {
             return ApiKeyTestStatus.Error("Enter a valid Gemini API key (at least 20 characters).")
         }
-        return withContext(Dispatchers.IO) {
-            var conn: HttpURLConnection? = null
-            try {
-                val url = URL("$BASE_URL?pageSize=5")
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 10_000
-                    readTimeout = 12_000
-                    setRequestProperty("x-goog-api-key", apiKey)
-                    setRequestProperty("Accept", "application/json")
-                }
-                val code = conn.responseCode
-                if (code in 200..299) {
-                    val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-                    val modelCount = try {
-                        JSONObject(body).optJSONArray("models")?.length() ?: 0
-                    } catch (_: Exception) {
-                        0
-                    }
-                    val summary = if (modelCount > 0) {
-                        "Key verified · Gemini models reachable"
-                    } else {
-                        "Key verified and ready"
-                    }
-                    ApiKeyTestStatus.Valid(summary)
+        return fetchAvailableModels(apiKey).fold(
+            onSuccess = { models ->
+                val summary = if (models.isNotEmpty()) {
+                    "Key verified · ${models.size} generateContent models available"
                 } else {
-                    val errBody = runCatching {
-                        conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                    }.getOrNull()
-                    val serverMsg = extractErrorMessage(errBody)
-                    ApiKeyTestStatus.Error(GeminiApiKeyHelper.mapHttpFailure(code, serverMsg))
+                    "Key verified · no compatible generateContent models returned"
                 }
+                ApiKeyTestStatus.Valid(summary)
+            },
+            onFailure = { err ->
+                ApiKeyTestStatus.Error(err.message?.take(140) ?: "Unable to verify Gemini API key.")
+            },
+        )
+    }
+
+    suspend fun fetchAvailableModels(rawKey: String): Result<List<GeminiAvailableModel>> {
+        val apiKey = GeminiApiKeyHelper.sanitizeInput(rawKey)
+        if (!GeminiApiKeyHelper.isPlausibleKey(apiKey)) {
+            return Result.failure(GeminiDirectApiException(400, "Enter a valid Gemini API key (at least 20 characters).", isInvalidKey = true))
+        }
+        return withContext(Dispatchers.IO) {
+            val collected = LinkedHashMap<String, GeminiAvailableModel>()
+            var pageToken: String? = null
+            var pages = 0
+            try {
+                do {
+                    var conn: HttpURLConnection? = null
+                    try {
+                        val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
+                        val tokenQuery = pageToken?.takeIf { it.isNotBlank() }?.let {
+                            "&pageToken=${java.net.URLEncoder.encode(it, "UTF-8")}"
+                        }.orEmpty()
+                        val url = URL("$BASE_URL?key=$encodedKey&pageSize=100$tokenQuery")
+                        conn = (url.openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 10_000
+                            readTimeout = 14_000
+                            setRequestProperty("Accept", "application/json")
+                        }
+                        val code = conn.responseCode
+                        if (code !in 200..299) {
+                            val errBody = runCatching {
+                                conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                            }.getOrNull()
+                            val serverMsg = extractErrorMessage(errBody)
+                            val invalidKey = code in 401..403 ||
+                                (code == 400 && (serverMsg?.contains("API_KEY", ignoreCase = true) == true || serverMsg?.contains("api key", ignoreCase = true) == true))
+                            return@withContext Result.failure(
+                                GeminiDirectApiException(code, GeminiApiKeyHelper.mapHttpFailure(code, serverMsg), isInvalidKey = invalidKey),
+                            )
+                        }
+                        val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                        parseAvailableModelsJson(body).forEach { model ->
+                            collected.putIfAbsent(model.id, model)
+                        }
+                        pageToken = runCatching {
+                            JSONObject(body).optString("nextPageToken", "").takeIf { it.isNotBlank() }
+                        }.getOrNull()
+                        pages++
+                    } finally {
+                        conn?.disconnect()
+                    }
+                } while (!pageToken.isNullOrBlank() && pages < 5)
+
+                Result.success(sortModelsForDisplay(collected.values.toList()))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                ApiKeyTestStatus.Error(e.localizedMessage?.take(120) ?: "Network error while verifying key.")
-            } finally {
-                conn?.disconnect()
+                Result.failure(
+                    GeminiDirectApiException(
+                        statusCode = 0,
+                        message = e.localizedMessage?.take(120) ?: "Network error while fetching Gemini models.",
+                    ),
+                )
             }
+        }
+    }
+
+    private val EXCLUDED_MODEL_SUBSTRINGS = listOf(
+        "gemini-1.5",
+        "gemini-1.0",
+        "gemini-pro-vision",
+        "embedding",
+        "aqa",
+        "imagen",
+        "veo",
+        "-tts",
+        "native-audio",
+        "robotics",
+        "computer-use",
+        "bisect",
+    )
+
+    private val DEPRECATED_DESCRIPTION_WORDS = listOf(
+        "deprecated",
+        "discontinued",
+        "shut down",
+        "retired",
+        "legacy model",
+    )
+
+    fun parseAvailableModelsJson(jsonBody: String): List<GeminiAvailableModel> {
+        return try {
+            val root = JSONObject(jsonBody)
+            val arr = root.optJSONArray("models") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val rawName = obj.optString("name", "").trim()
+                    if (rawName.isEmpty()) continue
+                    val id = rawName.removePrefix("models/").trim()
+                    val lowerId = id.lowercase(java.util.Locale.US)
+                    if (EXCLUDED_MODEL_SUBSTRINGS.any { it in lowerId }) continue
+
+                    val methodsArr = obj.optJSONArray("supportedGenerationMethods") ?: continue
+                    val methods = buildList {
+                        for (j in 0 until methodsArr.length()) {
+                            val m = methodsArr.optString(j, "").trim()
+                            if (m.isNotEmpty()) add(m)
+                        }
+                    }
+                    if (!methods.any { it.equals("generateContent", ignoreCase = true) }) continue
+
+                    val desc = obj.optString("description", "").trim()
+                    val lowerDesc = desc.lowercase(java.util.Locale.US)
+                    if (DEPRECATED_DESCRIPTION_WORDS.any { it in lowerDesc }) continue
+
+                    val displayName = obj.optString("displayName", id).trim().ifEmpty { id }
+                    add(
+                        GeminiAvailableModel(
+                            id = id,
+                            displayName = displayName,
+                            description = desc,
+                            inputTokenLimit = obj.optInt("inputTokenLimit", 0),
+                            outputTokenLimit = obj.optInt("outputTokenLimit", 0),
+                            supportedMethods = methods,
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun sortModelsForDisplay(models: List<GeminiAvailableModel>): List<GeminiAvailableModel> {
+        return models.sortedWith(
+            compareByDescending<GeminiAvailableModel> { it.id.startsWith("gemini-", ignoreCase = true) }
+                .thenBy { modelSortRank(it.id) }
+                .thenBy { it.id },
+        )
+    }
+
+    private fun modelSortRank(id: String): Int {
+        val lower = id.lowercase(java.util.Locale.US)
+        return when {
+            lower.contains("3.5") || lower.contains("3.1") || lower.contains("3-") -> 1
+            lower.contains("2.5") -> 2
+            lower.contains("4-") || lower.contains("hydrogen") || lower.contains("helium") -> 0
+            lower.contains("2.0") -> 3
+            else -> 4
         }
     }
 
@@ -115,14 +245,18 @@ object GeminiDirectRestClient {
         useSearchGrounding: Boolean = false,
         readTimeoutMs: Int = 45_000,
         onChunk: (delta: String, accumulated: String, sources: List<GroundingSource>) -> Unit,
-    ): Pair<String, List<GroundingSource>> = withContext(Dispatchers.IO) {
+    ): DirectStreamResult = withContext(Dispatchers.IO) {
         val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
         if (cleanKey.isEmpty()) {
-            throw GeminiDirectApiException(401, "No Gemini API key is configured.")
+            throw GeminiDirectApiException(401, "No Gemini API key is configured.", isInvalidKey = true)
+        }
+        val targetModel = modelName.removePrefix("models/").trim()
+        if (targetModel.isEmpty()) {
+            throw GeminiDirectApiException(400, "No Gemini model is selected.")
         }
 
         val payload = buildChatPayloadJson(
-            modelName = modelName,
+            modelName = targetModel,
             thinkingLevel = thinkingLevel,
             systemInstruction = systemInstruction,
             history = history,
@@ -134,87 +268,71 @@ object GeminiDirectRestClient {
         )
 
         var conn: HttpURLConnection? = null
-        val modelsToTry = listOfNotNull(
-            modelName,
-            "gemini-helium",
-            "gemini-hydrogen",
-            "gemini-3.5-flash-lite",
-            "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
-            "gemini-1.5-flash",
-        ).distinct()
+        try {
+            val endpoint = URL("$BASE_URL/$targetModel:streamGenerateContent?alt=sse")
+            conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 12_000
+                readTimeout = readTimeoutMs
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "text/event-stream")
+                setRequestProperty("x-goog-api-key", cleanKey)
+            }
+            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
+                writer.write(payload)
+                writer.flush()
+            }
 
-        var lastException: Exception? = null
-        for (tryModel in modelsToTry) {
-            try {
-                val endpoint = URL("$BASE_URL/$tryModel:streamGenerateContent?alt=sse")
-                conn = (endpoint.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    doOutput = true
-                    connectTimeout = 12_000
-                    readTimeout = readTimeoutMs
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    setRequestProperty("Accept", "text/event-stream")
-                    setRequestProperty("x-goog-api-key", cleanKey)
-                }
-                OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
-                    writer.write(payload)
-                    writer.flush()
-                }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errBody = runCatching {
+                    conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+                val serverMsg = extractErrorMessage(errBody)
+                val invalidKey = code in 401..403 ||
+                    (code == 400 && (serverMsg?.contains("API_KEY", ignoreCase = true) == true || serverMsg?.contains("api key", ignoreCase = true) == true))
+                val msg = GeminiApiKeyHelper.mapHttpFailure(code, serverMsg)
+                throw GeminiDirectApiException(code, msg, isInvalidKey = invalidKey)
+            }
 
-                val code = conn.responseCode
-                if (code == 404 || code == 429) {
-                    val errBody = runCatching {
-                        conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                    }.getOrNull()
-                    conn.disconnect()
-                    lastException = GeminiDirectApiException(code, "Model $tryModel unavailable ($code). Trying fallback.")
-                    continue
-                }
+            val accumulated = StringBuilder()
+            val sourcesMap = LinkedHashMap<String, GroundingSource>()
+            var lastFinishReason: String? = null
 
-                if (code !in 200..299) {
-                    val errBody = runCatching {
-                        conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                    }.getOrNull()
-                    val msg = GeminiApiKeyHelper.mapHttpFailure(code, extractErrorMessage(errBody))
-                    throw GeminiDirectApiException(code, msg)
-                }
-
-                val accumulated = StringBuilder()
-                val sourcesMap = LinkedHashMap<String, GroundingSource>()
-
-                BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
-                    var line = reader.readLine()
-                    while (line != null) {
-                        coroutineContext.ensureActive()
-                        if (line.startsWith("data:")) {
-                            val jsonPart = line.removePrefix("data:").trim()
-                            if (jsonPart.isNotEmpty() && jsonPart != "[DONE]") {
-                                val parsed = parseSseChunkJson(jsonPart)
-                                parsed.sources.forEach { src -> sourcesMap.putIfAbsent(src.uri, src) }
-                                if (parsed.textDelta.isNotEmpty()) {
-                                    accumulated.append(parsed.textDelta)
-                                    onChunk(
-                                        parsed.textDelta,
-                                        accumulated.toString(),
-                                        sourcesMap.values.take(6),
-                                    )
-                                }
+            BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    coroutineContext.ensureActive()
+                    if (line.startsWith("data:")) {
+                        val jsonPart = line.removePrefix("data:").trim()
+                        if (jsonPart.isNotEmpty() && jsonPart != "[DONE]") {
+                            val parsed = parseSseChunkJson(jsonPart)
+                            if (!parsed.finishReason.isNullOrBlank()) {
+                                lastFinishReason = parsed.finishReason
+                            }
+                            parsed.sources.forEach { src -> sourcesMap.putIfAbsent(src.uri, src) }
+                            if (parsed.textDelta.isNotEmpty()) {
+                                accumulated.append(parsed.textDelta)
+                                onChunk(
+                                    parsed.textDelta,
+                                    accumulated.toString(),
+                                    sourcesMap.values.take(6),
+                                )
                             }
                         }
-                        line = reader.readLine()
                     }
-                }
-                return@withContext Pair(accumulated.toString(), sourcesMap.values.toList())
-            } catch (e: Exception) {
-                conn?.disconnect()
-                lastException = e
-                if (tryModel == modelsToTry.last()) {
-                    throw e
+                    line = reader.readLine()
                 }
             }
+            DirectStreamResult(
+                text = accumulated.toString(),
+                sources = sourcesMap.values.toList(),
+                finishReason = lastFinishReason,
+            )
+        } finally {
+            conn?.disconnect()
         }
-        throw lastException ?: GeminiDirectApiException(500, "All Gemini model endpoints failed.")
     }
 
     suspend fun synthesizeSpeechAudio(
@@ -375,21 +493,30 @@ object GeminiDirectRestClient {
             if (useSearchGrounding) {
                 put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
             }
-            // Match thinkingLevel safely to each model's supported values.
-            val safeLevel = if (modelName.contains("flash-lite", ignoreCase = true)) {
-                thinkingLevel
-            } else if (thinkingLevel.equals("MINIMAL", ignoreCase = true)) {
-                "LOW"
-            } else {
-                thinkingLevel
+            // Match thinkingConfig safely to models that support thinkingLevel.
+            val lowerModel = modelName.lowercase(java.util.Locale.US)
+            val supportsThinkingLevel = lowerModel.contains("2.5") ||
+                lowerModel.contains("gemini-3") ||
+                lowerModel.contains("gemini-4") ||
+                lowerModel.contains("helium") ||
+                lowerModel.contains("hydrogen") ||
+                lowerModel.contains("thinking")
+            if (supportsThinkingLevel) {
+                val safeLevel = if (lowerModel.contains("flash-lite")) {
+                    thinkingLevel
+                } else if (thinkingLevel.equals("MINIMAL", ignoreCase = true)) {
+                    "LOW"
+                } else {
+                    thinkingLevel
+                }
+                put(
+                    "generationConfig",
+                    JSONObject().put(
+                        "thinkingConfig",
+                        JSONObject().put("thinkingLevel", safeLevel.uppercase()),
+                    ),
+                )
             }
-            put(
-                "generationConfig",
-                JSONObject().put(
-                    "thinkingConfig",
-                    JSONObject().put("thinkingLevel", safeLevel.uppercase()),
-                ),
-            )
         }
         return root.toString()
     }
@@ -451,7 +578,12 @@ object GeminiDirectRestClient {
                     sources.add(GroundingSource(title = title, uri = uri))
                 }
             }
-            ParsedSseChunk(textDelta = textBuf.toString(), sources = sources)
+            val finishReason = first.optString("finishReason", "").takeIf { it.isNotBlank() }
+            ParsedSseChunk(
+                textDelta = textBuf.toString(),
+                sources = sources,
+                finishReason = finishReason,
+            )
         } catch (_: Exception) {
             ParsedSseChunk("")
         }

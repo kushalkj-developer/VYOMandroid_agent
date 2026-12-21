@@ -334,8 +334,27 @@ class LiveVoiceForegroundService : Service() {
     private fun ensureStandaloneEngineInitialized() {
         if (standaloneRepo != null) return
         val keyStore = EncryptedApiKeyStore(this)
+        val prefs = getSharedPreferences(WakeWordContract.PREFS_NAME, MODE_PRIVATE)
         standaloneRepo = JarvisAssistantRepository(
             customApiKeyProvider = { keyStore.loadKey() },
+            engineModeProvider = {
+                val raw = prefs.getString("ai_api_engine_mode", com.example.voice.ApiEngineMode.AUTO_PREFER_KEY.name)
+                com.example.voice.ApiEngineMode.entries.firstOrNull { it.name == raw }
+                    ?: com.example.voice.ApiEngineMode.AUTO_PREFER_KEY
+            },
+            fastModelProvider = { prefs.getString("ai_custom_fast_model", "").orEmpty() },
+            highModelProvider = { prefs.getString("ai_custom_high_model", "").orEmpty() },
+            availableModelsProvider = {
+                com.example.voice.GeminiModelSelector.decodeModelsJson(
+                    prefs.getString("ai_available_gemini_models_json", null),
+                )
+            },
+            onModelsFetched = { fetched ->
+                prefs.edit()
+                    .putString("ai_available_gemini_models_json", com.example.voice.GeminiModelSelector.encodeModelsJson(fetched))
+                    .putLong("ai_models_last_refreshed", System.currentTimeMillis())
+                    .apply()
+            },
         )
         standaloneTts = JarvisTtsEngine(
             context = this,

@@ -800,6 +800,9 @@ fun MotionGestureSubBranch(
     val palette = LocalOrbPalette.current
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        HudSectionLabel(stringResource(R.string.air_mouse_section_title))
+        AirHandMouseCard(state = state, viewModel = viewModel)
+
         HudSectionLabel(stringResource(R.string.motion_section_title))
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {

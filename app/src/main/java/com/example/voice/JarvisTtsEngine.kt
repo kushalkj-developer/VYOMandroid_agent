@@ -220,6 +220,7 @@ class JarvisTtsEngine(
 
     fun setVoiceStyle(preset: VoiceStylePreset) {
         voiceStyle = preset
+        customOfflinePitch = preset.pitch
         val engine = tts
         if (ready.get() && engine != null) {
             applyVoiceStyle(engine, preset)

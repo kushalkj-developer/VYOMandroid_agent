@@ -4,7 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,23 +21,31 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,22 +58,27 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.CardDark
 import com.example.ui.theme.DestructiveRed
 import com.example.ui.theme.LocalOrbPalette
 import com.example.ui.theme.MutedDark
 import com.example.ui.theme.TextBody
+import com.example.ui.theme.TextDim
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
 import com.example.voice.ApiEngineMode
 import com.example.voice.ApiKeyTestStatus
 import com.example.voice.GeminiApiKeyHelper
+import com.example.voice.GeminiAvailableModel
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VoiceUiState
 import java.util.Locale
@@ -409,6 +424,15 @@ fun GeminiApiSettingsSubBranch(
             }
         }
 
+        HudSectionLabel(stringResource(R.string.api_engine_section_models))
+        LiveModelSelectionCard(
+            state = state,
+            keyDraft = keyDraft,
+            onRefreshModels = { viewModel.refreshGeminiModels(keyDraft.takeIf { it.isNotBlank() }) },
+            onSelectFastModel = viewModel::setSelectedFastModelId,
+            onSelectHighModel = viewModel::setSelectedHighModelId,
+        )
+
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -447,6 +471,335 @@ fun GeminiApiSettingsSubBranch(
                         text = stringResource(R.string.api_engine_privacy_note),
                         style = MaterialTheme.typography.bodySmall,
                         color = TextMuted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveModelSelectionCard(
+    state: VoiceUiState,
+    keyDraft: String,
+    onRefreshModels: () -> Unit,
+    onSelectFastModel: (String) -> Unit,
+    onSelectHighModel: (String) -> Unit,
+) {
+    val palette = LocalOrbPalette.current
+    val models = state.availableGeminiModels
+    val fastId = state.settings.selectedFastModelId
+    val highId = state.settings.selectedHighModelId
+    val canRefresh = !state.modelsRefreshLoading && (state.hasCustomApiKey || keyDraft.isNotBlank())
+
+    HudGlassCard {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = stringResource(R.string.api_engine_models_title),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                    )
+                    Text(
+                        text = if (models.isNotEmpty()) {
+                            "${models.size} generateContent models loaded"
+                        } else {
+                            "No live models fetched yet"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 0.6.sp,
+                        ),
+                        color = if (models.isNotEmpty()) palette.accent else TextMuted,
+                        modifier = Modifier.testTag("models_status_summary"),
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onRefreshModels,
+                    enabled = canRefresh,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("refresh_models_button"),
+                ) {
+                    if (state.modelsRefreshLoading) {
+                        CircularProgressIndicator(
+                            strokeWidth = 1.8.dp,
+                            color = palette.accent,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(
+                            if (state.modelsRefreshLoading) R.string.api_engine_refreshing_models_btn
+                            else R.string.api_engine_refresh_models_btn,
+                        ).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.sp,
+                            letterSpacing = 1.0.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.api_engine_models_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+            )
+
+            if (!state.modelsRefreshError.isNullOrBlank()) {
+                Text(
+                    text = state.modelsRefreshError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DestructiveRed,
+                    modifier = Modifier.testTag("models_refresh_error"),
+                )
+            } else if (models.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.api_engine_models_empty),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextDim,
+                )
+            }
+
+            // Active selection summary badges displayed on the settings card
+            if (fastId.isNotBlank() || highId.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(VoidBlack.copy(alpha = 0.55f))
+                        .border(1.dp, BorderSubtle.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ACTIVE FAST",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                letterSpacing = 1.1.sp,
+                            ),
+                            color = TextMuted,
+                        )
+                        Text(
+                            text = fastId.ifBlank { "Auto" },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = palette.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("active_fast_model_label"),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ACTIVE HIGH",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                letterSpacing = 1.1.sp,
+                            ),
+                            color = TextMuted,
+                        )
+                        Text(
+                            text = highId.ifBlank { "Auto" },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = palette.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("active_high_model_label"),
+                        )
+                    }
+                }
+            }
+
+            ModelDropdownSelector(
+                label = stringResource(R.string.api_engine_fast_model_label),
+                description = stringResource(R.string.api_engine_fast_model_desc),
+                icon = Icons.Rounded.Bolt,
+                selectedModelId = fastId,
+                models = models,
+                accentColor = palette.accent,
+                dropdownTag = "fast_model_dropdown",
+                optionTagPrefix = "fast_model_option_",
+                onSelectModel = onSelectFastModel,
+            )
+
+            ModelDropdownSelector(
+                label = stringResource(R.string.api_engine_high_model_label),
+                description = stringResource(R.string.api_engine_high_model_desc),
+                icon = Icons.Rounded.AutoAwesome,
+                selectedModelId = highId,
+                models = models,
+                accentColor = palette.primary,
+                dropdownTag = "high_model_dropdown",
+                optionTagPrefix = "high_model_option_",
+                onSelectModel = onSelectHighModel,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelDropdownSelector(
+    label: String,
+    description: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selectedModelId: String,
+    models: List<GeminiAvailableModel>,
+    accentColor: Color,
+    dropdownTag: String,
+    optionTagPrefix: String,
+    onSelectModel: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedObj = remember(models, selectedModelId) {
+        models.firstOrNull { it.id == selectedModelId }
+    }
+    val displayTitle = selectedObj?.displayName ?: selectedModelId.ifBlank {
+        stringResource(R.string.api_engine_model_unselected)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+            )
+        }
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextMuted,
+        )
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = VoidBlack.copy(alpha = 0.65f),
+                border = BorderStroke(
+                    1.dp,
+                    if (selectedModelId.isNotBlank()) accentColor.copy(alpha = 0.55f) else BorderSubtle,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = models.isNotEmpty()) { expanded = true }
+                    .testTag(dropdownTag),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = displayTitle,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = if (selectedModelId.isNotBlank()) TextBody else TextDim,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (selectedModelId.isNotBlank()) {
+                            Text(
+                                text = selectedModelId,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = accentColor.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowDropDown,
+                        contentDescription = label,
+                        tint = if (models.isNotEmpty()) accentColor else TextDim,
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                containerColor = CardDark,
+            ) {
+                models.forEach { model ->
+                    val isSelected = model.id == selectedModelId
+                    DropdownMenuItem(
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = model.displayName,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    ),
+                                    color = if (isSelected) accentColor else TextBody,
+                                )
+                                val ctxLabel = if (model.inputTokenLimit > 0) {
+                                    " · ${model.inputTokenLimit / 1000}K ctx"
+                                } else {
+                                    ""
+                                }
+                                Text(
+                                    text = "${model.id}$ctxLabel",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = TextMuted,
+                                )
+                            }
+                        },
+                        trailingIcon = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = accentColor,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectModel(model.id)
+                        },
+                        modifier = Modifier.testTag("$optionTagPrefix${model.id}"),
                     )
                 }
             }
