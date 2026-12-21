@@ -146,29 +146,6 @@ object GeminiDirectRestClient {
         }
     }
 
-    private val EXCLUDED_MODEL_SUBSTRINGS = listOf(
-        "gemini-1.5",
-        "gemini-1.0",
-        "gemini-pro-vision",
-        "embedding",
-        "aqa",
-        "imagen",
-        "veo",
-        "-tts",
-        "native-audio",
-        "robotics",
-        "computer-use",
-        "bisect",
-    )
-
-    private val DEPRECATED_DESCRIPTION_WORDS = listOf(
-        "deprecated",
-        "discontinued",
-        "shut down",
-        "retired",
-        "legacy model",
-    )
-
     fun parseAvailableModelsJson(jsonBody: String): List<GeminiAvailableModel> {
         return try {
             val root = JSONObject(jsonBody)
@@ -179,8 +156,6 @@ object GeminiDirectRestClient {
                     val rawName = obj.optString("name", "").trim()
                     if (rawName.isEmpty()) continue
                     val id = rawName.removePrefix("models/").trim()
-                    val lowerId = id.lowercase(java.util.Locale.US)
-                    if (EXCLUDED_MODEL_SUBSTRINGS.any { it in lowerId }) continue
 
                     val methodsArr = obj.optJSONArray("supportedGenerationMethods") ?: continue
                     val methods = buildList {
@@ -192,10 +167,17 @@ object GeminiDirectRestClient {
                     if (!methods.any { it.equals("generateContent", ignoreCase = true) }) continue
 
                     val desc = obj.optString("description", "").trim()
-                    val lowerDesc = desc.lowercase(java.util.Locale.US)
-                    if (DEPRECATED_DESCRIPTION_WORDS.any { it in lowerDesc }) continue
-
                     val displayName = obj.optString("displayName", id).trim().ifEmpty { id }
+                    val state = obj.optString("state", "").trim()
+                    val deprecatedFlag = obj.optBoolean("deprecated", false)
+                    if (deprecatedFlag ||
+                        state.equals("DEPRECATED", ignoreCase = true) ||
+                        state.equals("DISABLED", ignoreCase = true) ||
+                        GeminiModelSelector.isBlockedOrLegacyModel(id, displayName, desc)
+                    ) {
+                        continue
+                    }
+
                     add(
                         GeminiAvailableModel(
                             id = id,
@@ -224,11 +206,10 @@ object GeminiDirectRestClient {
     private fun modelSortRank(id: String): Int {
         val lower = id.lowercase(java.util.Locale.US)
         return when {
-            lower.contains("3.5") || lower.contains("3.1") || lower.contains("3-") -> 1
+            lower.contains("3.8") || lower.contains("3.5") || lower.contains("3.1") || lower.contains("3-") -> 0
+            lower.contains("4-hydrogen") || lower.contains("hydrogen") || lower.contains("helium") -> 1
             lower.contains("2.5") -> 2
-            lower.contains("4-") || lower.contains("hydrogen") || lower.contains("helium") -> 0
-            lower.contains("2.0") -> 3
-            else -> 4
+            else -> 3
         }
     }
 
@@ -253,6 +234,9 @@ object GeminiDirectRestClient {
         val targetModel = modelName.removePrefix("models/").trim()
         if (targetModel.isEmpty()) {
             throw GeminiDirectApiException(400, "No Gemini model is selected.")
+        }
+        if (GeminiModelSelector.isBlockedOrLegacyModel(targetModel)) {
+            throw GeminiDirectApiException(404, "Model '$targetModel' is deprecated or unavailable.")
         }
 
         val payload = buildChatPayloadJson(

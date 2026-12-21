@@ -162,6 +162,11 @@
             android:exported="false"
             android:foregroundServiceType="camera" />
 
+        <service
+            android:name=".accessibility.AutoWakeForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="camera|microphone" />
+
         <activity
             android:name=".system.QuickCallTrampolineActivity"
             android:excludeFromRecents="true"

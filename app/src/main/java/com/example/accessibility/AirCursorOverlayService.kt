@@ -383,6 +383,7 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
         when (event) {
             is AirGestureEvent.Tap -> ZioGestureAccessibilityService.performTap(event.x, event.y)
             is AirGestureEvent.LongPress -> ZioGestureAccessibilityService.performLongPress(event.x, event.y)
+            AirGestureEvent.Grab -> Unit
             AirGestureEvent.ScrollDown -> ZioGestureAccessibilityService.performSwipe(
                 startX = w * 0.5f,
                 startY = h * 0.72f,
@@ -398,16 +399,16 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
                 durationMs = ZioGestureAccessibilityService.DEFAULT_SWIPE_DURATION_MS,
             )
             AirGestureEvent.SwipeLeft -> ZioGestureAccessibilityService.performSwipe(
-                startX = w * 0.80f,
+                startX = w * 0.78f,
                 startY = h * 0.5f,
-                endX = w * 0.20f,
+                endX = w * 0.22f,
                 endY = h * 0.5f,
                 durationMs = ZioGestureAccessibilityService.DEFAULT_SWIPE_DURATION_MS,
             )
             AirGestureEvent.SwipeRight -> ZioGestureAccessibilityService.performSwipe(
-                startX = w * 0.20f,
+                startX = w * 0.22f,
                 startY = h * 0.5f,
-                endX = w * 0.80f,
+                endX = w * 0.78f,
                 endY = h * 0.5f,
                 durationMs = ZioGestureAccessibilityService.DEFAULT_SWIPE_DURATION_MS,
             )
@@ -681,18 +682,18 @@ private class AirCursorReticleView(context: Context) : View(context) {
         )
         canvas.drawCircle(cx, cy, glowR, glowPaint)
 
-        // Outer MK.II tactical reticle ring + crosshair ticks (highlights during two-finger scroll lock)
+        // Outer MK.II tactical reticle ring + crosshair ticks (highlights during Pinch & Drag scrolling)
         val ringR = when {
+            activeMode == AirHandMode.DRAGGING -> 17f
             pinched -> 11f
-            activeMode == AirHandMode.TWO_FINGER_SCROLL -> 17f
             else -> 15f
         } * density
         ringPaint.color = when (activeMode) {
-            AirHandMode.TWO_FINGER_SCROLL -> Color.argb((245 * alphaScale).roundToInt(), 255, 224, 130)
+            AirHandMode.DRAGGING -> Color.argb((245 * alphaScale).roundToInt(), 255, 224, 130)
             AirHandMode.FIST_HOLDING -> Color.argb((245 * alphaScale).roundToInt(), 255, 160, 0)
             else -> Color.argb((235 * alphaScale).roundToInt(), 255, 193, 7)
         }
-        ringPaint.strokeWidth = (if (activeMode == AirHandMode.TWO_FINGER_SCROLL) 2.6f else 2.2f) * density
+        ringPaint.strokeWidth = (if (activeMode == AirHandMode.DRAGGING) 2.6f else 2.2f) * density
         canvas.drawCircle(cx, cy, ringR, ringPaint)
 
         val tickInner = ringR + 2.5f * density

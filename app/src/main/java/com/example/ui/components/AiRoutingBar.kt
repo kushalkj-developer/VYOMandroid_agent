@@ -145,7 +145,7 @@ fun AiErrorRecoveryCard(
                 text = message,
                 style = MaterialTheme.typography.bodySmall,
                 color = TextBody,
-                maxLines = 2,
+                maxLines = 5,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )

@@ -86,7 +86,24 @@ data class ResolvedCustomModelPlan(
     val fastModel: String,
     val highModel: String,
     val otherAvailableModel: String?,
+    val fallbackModels: List<String> = listOfNotNull(otherAvailableModel),
 )
+
+data class ModelAttemptFailure(
+    val modelName: String,
+    val statusCode: Int?,
+    val detail: String,
+    val isFallback: Boolean = false,
+) {
+    fun shortLabel(): String {
+        val codeTag = when (statusCode) {
+            null, 0 -> "Error"
+            408 -> "Timeout"
+            else -> "HTTP $statusCode"
+        }
+        return "$modelName ($codeTag)"
+    }
+}
 
 object ModelEscalationPolicy {
     const val ESCALATE_TAG = "[[ESCALATE_TO_HIGH]]"
@@ -98,6 +115,15 @@ object ModelEscalationPolicy {
         "need a stronger model",
         "too complex for a quick response",
         "context length exceeded",
+    )
+
+    private val UNAVAILABLE_MODEL_PHRASES = listOf(
+        "no longer available",
+        "not available to new users",
+        "is not found",
+        "not supported for generatecontent",
+        "deprecated",
+        "cannot be called",
     )
 
     fun isEscalationTagPrefixCandidate(text: String): Boolean {
@@ -144,7 +170,7 @@ object ModelEscalationPolicy {
         }
         if (error is GeminiDirectApiException) {
             if (error.isInvalidKey) return false
-            return error.statusCode in listOf(0, 400, 404, 429) || error.statusCode in 500..599
+            return error.statusCode in listOf(0, 400, 404, 408, 429) || error.statusCode in 500..599
         }
         if (error is ServerException) {
             val msg = error.message.orEmpty().lowercase()
@@ -154,25 +180,82 @@ object ModelEscalationPolicy {
         return false
     }
 
+    fun isModelUnavailableOrDeprecatedError(error: Throwable): Boolean {
+        if (error is GeminiDirectApiException && error.statusCode == 404) return true
+        val msg = error.message.orEmpty().lowercase(java.util.Locale.US)
+        return UNAVAILABLE_MODEL_PHRASES.any { it in msg }
+    }
+
+    fun toAttemptFailure(
+        modelName: String,
+        error: Throwable,
+        isFallback: Boolean = false,
+    ): ModelAttemptFailure = when (error) {
+        is TimeoutCancellationException, is RequestTimeoutException -> ModelAttemptFailure(
+            modelName = modelName,
+            statusCode = 408,
+            detail = "Request timed out",
+            isFallback = isFallback,
+        )
+        is GeminiDirectApiException -> ModelAttemptFailure(
+            modelName = modelName,
+            statusCode = error.statusCode.takeIf { it > 0 },
+            detail = error.message.take(140),
+            isFallback = isFallback,
+        )
+        else -> ModelAttemptFailure(
+            modelName = modelName,
+            statusCode = null,
+            detail = error.localizedMessage?.take(140)?.ifBlank { error::class.java.simpleName }
+                ?: "Request failed",
+            isFallback = isFallback,
+        )
+    }
+
+    fun formatFailureBannerMessage(failures: List<ModelAttemptFailure>): Pair<Int, String> {
+        if (failures.isEmpty()) {
+            return 502 to "No Gemini model route succeeded."
+        }
+        val primary = failures.firstOrNull { !it.isFallback } ?: failures.first()
+        val triedLabels = failures.distinctBy { it.modelName }.joinToString(" -> ") { it.shortLabel() }
+        val statusCode = primary.statusCode ?: 502
+        val message = if (failures.distinctBy { it.modelName }.size == 1) {
+            "${primary.shortLabel()}: ${primary.detail}"
+        } else {
+            "Tried $triedLabels — ${primary.modelName}: ${primary.detail}"
+        }
+        return statusCode to message
+    }
+
     fun resolveCustomModels(
         configuredFast: String,
         configuredHigh: String,
         available: List<GeminiAvailableModel>,
     ): ResolvedCustomModelPlan? {
+        val activeAvailable = GeminiModelSelector.filterActiveModels(available)
         val cleanFast = configuredFast.trim()
+            .takeUnless { GeminiModelSelector.isBlockedOrLegacyModel(it) }
+            .orEmpty()
         val cleanHigh = configuredHigh.trim()
-        if (available.isNotEmpty()) {
-            val fast = cleanFast.takeIf { id -> id.isNotEmpty() && available.any { it.id == id } }
-                ?: GeminiModelSelector.pickDefaultFastModel(available)
+            .takeUnless { GeminiModelSelector.isBlockedOrLegacyModel(it) }
+            .orEmpty()
+
+        if (activeAvailable.isNotEmpty()) {
+            val fast = cleanFast.takeIf { id -> id.isNotEmpty() && activeAvailable.any { it.id == id } }
+                ?: GeminiModelSelector.pickDefaultFastModel(activeAvailable)
                 ?: return null
-            val high = cleanHigh.takeIf { id -> id.isNotEmpty() && available.any { it.id == id } }
-                ?: GeminiModelSelector.pickDefaultHighModel(available)
+            val high = cleanHigh.takeIf { id -> id.isNotEmpty() && activeAvailable.any { it.id == id } }
+                ?: GeminiModelSelector.pickDefaultHighModel(activeAvailable)
                 ?: fast
-            val other = available.firstOrNull { it.id != fast && it.id != high }?.id
+            val fallbacks = GeminiModelSelector.pickFallbackModels(
+                available = activeAvailable,
+                excludeIds = setOf(fast, high),
+            )
             return ResolvedCustomModelPlan(
                 fastModel = fast,
                 highModel = high,
-                otherAvailableModel = other,
+                otherAvailableModel = fallbacks.firstOrNull(),
+                fallbackModels = fallbacks,
             )
         }
         if (cleanFast.isEmpty() && cleanHigh.isEmpty()) return null
@@ -182,6 +265,7 @@ object ModelEscalationPolicy {
             fastModel = fast,
             highModel = high,
             otherAvailableModel = null,
+            fallbackModels = emptyList(),
         )
     }
 }
@@ -200,9 +284,55 @@ class JarvisAssistantRepository(
 ) {
 
     private var cachedSignature: String? = null
+    private var cachedFastModelName: String = SmartPromptRouter.FAST_MODEL
+    private var cachedHighModelName: String = SmartPromptRouter.COMPLEX_MODEL
     private var cachedFastModel: GenerativeModel? = null
     private var cachedComplexGroundedModel: GenerativeModel? = null
     private var cachedComplexStandardModel: GenerativeModel? = null
+
+    private fun resolvedBuiltInFastModelName(): String =
+        fastModelProvider().trim()
+            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
+            ?: SmartPromptRouter.FAST_MODEL
+
+    private fun resolvedBuiltInHighModelName(): String =
+        highModelProvider().trim()
+            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
+            ?: SmartPromptRouter.COMPLEX_MODEL
+
+    private fun buildConfiguredRoutingDecision(
+        rawPrompt: String,
+        context: AssistantRuntimeContext,
+        hasMultimodal: Boolean = false,
+        hasFileAttachment: Boolean = false,
+    ): RoutingDecision {
+        val useCustom = runCatching { resolveActiveCustomKey() != null }.getOrDefault(false)
+        val activeAvailable = if (useCustom) {
+            GeminiModelSelector.filterActiveModels(availableModelsProvider())
+        } else {
+            emptyList()
+        }
+        val configuredFast = fastModelProvider().trim()
+            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
+        val configuredHigh = highModelProvider().trim()
+            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
+
+        val fast = configuredFast
+            ?: (if (useCustom) GeminiModelSelector.pickDefaultFastModel(activeAvailable) else null)
+            ?: SmartPromptRouter.FAST_MODEL
+        val high = configuredHigh
+            ?: (if (useCustom) GeminiModelSelector.pickDefaultHighModel(activeAvailable) else null)
+            ?: SmartPromptRouter.COMPLEX_MODEL
+
+        return SmartPromptRouter.route(
+            rawPrompt = rawPrompt,
+            proModeEnabled = context.proModeEnabled,
+            hasMultimodal = hasMultimodal,
+            fastModelName = fast,
+            complexModelName = high,
+            hasFileAttachment = hasFileAttachment,
+        )
+    }
 
     private fun buildProfileSuffix(ctx: AssistantRuntimeContext): String = buildString {
         if (ctx.userName.isNotBlank()) {
@@ -298,7 +428,9 @@ class JarvisAssistantRepository(
         content { text(buildComplexSystemInstructionText(ctx)) }
 
     private fun ensureModels(ctx: AssistantRuntimeContext) {
-        val signature = "${ctx.userName}|${ctx.userCity}|${ctx.tone.name}|${ctx.savedNotes.joinToString("||")}|${ctx.recalledMemories.joinToString("||")}|${ctx.rollingSummary}|${ctx.customMasterPrompt}|${ctx.memoryContextBlock}|${ctx.activeRulesBlock}|${ctx.etiquetteDirective}|${ctx.styleDirective}|${ctx.generativeHudCardsEnabled}"
+        val fastName = resolvedBuiltInFastModelName()
+        val highName = resolvedBuiltInHighModelName()
+        val signature = "${fastName}|${highName}|${ctx.userName}|${ctx.userCity}|${ctx.tone.name}|${ctx.savedNotes.joinToString("||")}|${ctx.recalledMemories.joinToString("||")}|${ctx.rollingSummary}|${ctx.customMasterPrompt}|${ctx.memoryContextBlock}|${ctx.activeRulesBlock}|${ctx.etiquetteDirective}|${ctx.styleDirective}|${ctx.generativeHudCardsEnabled}"
         if (cachedSignature == signature &&
             cachedFastModel != null &&
             cachedComplexGroundedModel != null &&
@@ -310,7 +442,7 @@ class JarvisAssistantRepository(
         val complexSys = buildComplexSystemInstruction(ctx)
 
         cachedFastModel = Firebase.ai.generativeModel(
-            modelName = SmartPromptRouter.FAST_MODEL,
+            modelName = fastName,
             systemInstruction = fastSys,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
@@ -321,7 +453,7 @@ class JarvisAssistantRepository(
         )
 
         cachedComplexGroundedModel = Firebase.ai.generativeModel(
-            modelName = SmartPromptRouter.COMPLEX_MODEL,
+            modelName = highName,
             systemInstruction = complexSys,
             tools = listOf(Tool.googleSearch()),
             generationConfig = generationConfig {
@@ -333,7 +465,7 @@ class JarvisAssistantRepository(
         )
 
         cachedComplexStandardModel = Firebase.ai.generativeModel(
-            modelName = SmartPromptRouter.COMPLEX_MODEL,
+            modelName = highName,
             systemInstruction = complexSys,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
@@ -343,6 +475,8 @@ class JarvisAssistantRepository(
             requestOptions = RequestOptions(timeoutInMillis = 65_000L),
         )
 
+        cachedFastModelName = fastName
+        cachedHighModelName = highName
         cachedSignature = signature
     }
 
@@ -370,7 +504,7 @@ class JarvisAssistantRepository(
         return SEARCH_TOOL_UNSUPPORTED_PHRASES.any { phrase -> phrase in message }
     }
 
-    private data class DirectAttempt(
+    internal data class DirectAttempt(
         val modelName: String,
         val route: QueryRoute,
         val thinkingLevel: String,
@@ -392,10 +526,10 @@ class JarvisAssistantRepository(
         onAttemptReset: () -> Unit,
         onChunk: (delta: String, accumulated: String) -> Unit,
     ): StreamedAiResult {
-        var available = availableModelsProvider()
+        var available = GeminiModelSelector.filterActiveModels(availableModelsProvider())
         if (available.isEmpty()) {
             val fetched = GeminiDirectRestClient.fetchAvailableModels(apiKey)
-            val fetchedList = fetched.getOrNull().orEmpty()
+            val fetchedList = GeminiModelSelector.filterActiveModels(fetched.getOrNull().orEmpty())
             if (fetchedList.isNotEmpty()) {
                 available = fetchedList
                 onModelsFetched(fetchedList)
@@ -419,11 +553,16 @@ class JarvisAssistantRepository(
         val fastSys = buildFastSystemInstructionText(ctx)
         val complexSys = buildComplexSystemInstructionText(ctx)
 
-        suspend fun runAttempt(attempt: DirectAttempt): DirectStreamResult {
+        return executeCustomModelChain(
+            plan = plan,
+            decision = decision,
+            fastSystemInstruction = fastSys,
+            complexSystemInstruction = complexSys,
+        ) { attempt ->
             onAttemptReset()
             var heldBack = true
             var leakedEscalationTag = false
-            return withTimeout(attempt.timeoutMs) {
+            withTimeout(attempt.timeoutMs) {
                 GeminiDirectRestClient.streamGenerateContent(
                     apiKey = apiKey,
                     modelName = attempt.modelName,
@@ -461,13 +600,20 @@ class JarvisAssistantRepository(
                 )
             }
         }
+    }
 
-        // Track visited alternate models to strictly prevent infinite loops.
+    internal suspend fun executeCustomModelChain(
+        plan: ResolvedCustomModelPlan,
+        decision: RoutingDecision,
+        fastSystemInstruction: String,
+        complexSystemInstruction: String,
+        streamInvoker: suspend (DirectAttempt) -> DirectStreamResult,
+    ): StreamedAiResult {
         val fastAttempt = DirectAttempt(
             modelName = plan.fastModel,
             route = QueryRoute.FAST,
             thinkingLevel = "MINIMAL",
-            systemInstruction = fastSys,
+            systemInstruction = fastSystemInstruction,
             useSearchGrounding = decision.useSearchGrounding,
             timeoutMs = FAST_PRIMARY_TIMEOUT_MS,
             wasAutoUpgraded = false,
@@ -477,252 +623,191 @@ class JarvisAssistantRepository(
             modelName = plan.highModel,
             route = QueryRoute.COMPLEX,
             thinkingLevel = if (decision.route == QueryRoute.COMPLEX) "HIGH" else "LOW",
-            systemInstruction = complexSys,
+            systemInstruction = complexSystemInstruction,
             useSearchGrounding = decision.useSearchGrounding,
             timeoutMs = COMPLEX_PRIMARY_TIMEOUT_MS,
             wasAutoUpgraded = decision.route == QueryRoute.FAST,
             guardEscalateTag = false,
         )
-        val otherFallbackModel = plan.otherAvailableModel
-            ?: if (decision.route == QueryRoute.COMPLEX && plan.fastModel != plan.highModel) plan.fastModel else null
 
-        if (decision.route == QueryRoute.FAST) {
-            // 1. Primary Fast attempt
-            var fastError: Exception? = null
-            try {
-                val res = runAttempt(fastAttempt)
-                if (!ModelEscalationPolicy.shouldEscalateResponse(res.text, res.finishReason)) {
-                    return StreamedAiResult(
-                        text = ModelEscalationPolicy.stripEscalationTags(res.text),
-                        route = QueryRoute.FAST,
-                        modelName = fastAttempt.modelName,
-                        sources = res.sources,
-                        wasAutoUpgraded = false,
+        val orderedAttempts = buildList {
+            if (decision.route == QueryRoute.FAST) {
+                add(fastAttempt to false)
+                if (plan.highModel != plan.fastModel) {
+                    add(highAttempt to false)
+                }
+            } else {
+                add(highAttempt to false)
+                if (plan.fastModel != plan.highModel) {
+                    add(
+                        fastAttempt.copy(
+                            route = QueryRoute.COMPLEX,
+                            thinkingLevel = "LOW",
+                            systemInstruction = complexSystemInstruction,
+                            timeoutMs = COMPLEX_FALLBACK_TIMEOUT_MS,
+                            guardEscalateTag = false,
+                        ) to false,
                     )
                 }
-                Log.i(TAG, "Fast model ${fastAttempt.modelName} signaled unreliable/incomplete output; escalating to High ${plan.highModel}")
+            }
+            val alreadyInChain = map { it.first.modelName.lowercase(java.util.Locale.US) }.toSet()
+            plan.fallbackModels
+                .filter { it.lowercase(java.util.Locale.US) !in alreadyInChain }
+                .take(2)
+                .forEach { fallbackId ->
+                    add(
+                        DirectAttempt(
+                            modelName = fallbackId,
+                            route = QueryRoute.COMPLEX,
+                            thinkingLevel = "LOW",
+                            systemInstruction = complexSystemInstruction,
+                            useSearchGrounding = false,
+                            timeoutMs = if (decision.route == QueryRoute.FAST) FAST_FALLBACK_TIMEOUT_MS else COMPLEX_FALLBACK_TIMEOUT_MS,
+                            wasAutoUpgraded = decision.route == QueryRoute.FAST,
+                            guardEscalateTag = false,
+                        ) to true,
+                    )
+                }
+        }
+
+        val recordedFailures = mutableListOf<ModelAttemptFailure>()
+
+        for ((attempt, isFallback) in orderedAttempts) {
+            if (GeminiModelSelector.isBlockedOrLegacyModel(attempt.modelName)) continue
+            try {
+                val res = streamInvoker(attempt)
+                if (attempt.guardEscalateTag &&
+                    ModelEscalationPolicy.shouldEscalateResponse(res.text, res.finishReason)
+                ) {
+                    Log.i(TAG, "Fast model ${attempt.modelName} signaled unreliable/incomplete output; escalating")
+                    recordedFailures.add(
+                        ModelAttemptFailure(
+                            modelName = attempt.modelName,
+                            statusCode = 422,
+                            detail = "Model output was empty or required escalation",
+                            isFallback = isFallback,
+                        ),
+                    )
+                    continue
+                }
+                val cleaned = if (attempt.guardEscalateTag) {
+                    ModelEscalationPolicy.stripEscalationTags(res.text)
+                } else {
+                    res.text.trim()
+                }
+                if (cleaned.isNotEmpty()) {
+                    return StreamedAiResult(
+                        text = cleaned,
+                        route = attempt.route,
+                        modelName = attempt.modelName,
+                        sources = res.sources,
+                        wasAutoUpgraded = attempt.wasAutoUpgraded,
+                    )
+                }
+                recordedFailures.add(
+                    ModelAttemptFailure(
+                        modelName = attempt.modelName,
+                        statusCode = 204,
+                        detail = "Returned empty response",
+                        isFallback = isFallback,
+                    ),
+                )
             } catch (e: CancellationException) {
                 if (e is TimeoutCancellationException) {
                     currentCoroutineContext().ensureActive()
-                    fastError = e
-                    Log.w(TAG, "Fast model ${fastAttempt.modelName} timed out; escalating to High ${plan.highModel}")
+                    Log.w(TAG, "Model ${attempt.modelName} timed out after ${attempt.timeoutMs}ms")
+                    recordedFailures.add(ModelEscalationPolicy.toAttemptFailure(attempt.modelName, e, isFallback))
                 } else {
                     throw e
                 }
             } catch (e: Exception) {
-                if (e is GeminiDirectApiException && e.isInvalidKey) throw e
-                if (fastAttempt.useSearchGrounding && isSearchToolRejection(e)) {
+                if (e is GeminiDirectApiException && e.isInvalidKey) {
+                    throw GeminiDirectApiException(
+                        statusCode = e.statusCode,
+                        message = "${attempt.modelName} (HTTP ${e.statusCode}): ${e.message}",
+                        isInvalidKey = true,
+                    )
+                }
+                if (attempt.useSearchGrounding && isSearchToolRejection(e)) {
                     try {
-                        val ungroundedRes = runAttempt(fastAttempt.copy(useSearchGrounding = false))
-                        if (!ModelEscalationPolicy.shouldEscalateResponse(ungroundedRes.text, ungroundedRes.finishReason)) {
+                        val ungroundedAttempt = attempt.copy(
+                            useSearchGrounding = false,
+                            timeoutMs = if (attempt.route == QueryRoute.COMPLEX) COMPLEX_UNGROUNDED_TIMEOUT_MS else attempt.timeoutMs,
+                        )
+                        val ungrounded = streamInvoker(ungroundedAttempt)
+                        if (attempt.guardEscalateTag &&
+                            ModelEscalationPolicy.shouldEscalateResponse(ungrounded.text, ungrounded.finishReason)
+                        ) {
+                            recordedFailures.add(
+                                ModelAttemptFailure(
+                                    modelName = attempt.modelName,
+                                    statusCode = 422,
+                                    detail = "Model output required escalation",
+                                    isFallback = isFallback,
+                                ),
+                            )
+                            continue
+                        }
+                        val cleaned = if (attempt.guardEscalateTag) {
+                            ModelEscalationPolicy.stripEscalationTags(ungrounded.text)
+                        } else {
+                            ungrounded.text.trim()
+                        }
+                        if (cleaned.isNotEmpty()) {
                             return StreamedAiResult(
-                                text = ModelEscalationPolicy.stripEscalationTags(ungroundedRes.text),
-                                route = QueryRoute.FAST,
-                                modelName = fastAttempt.modelName,
-                                sources = ungroundedRes.sources,
-                                wasAutoUpgraded = false,
+                                text = cleaned,
+                                route = attempt.route,
+                                modelName = attempt.modelName,
+                                sources = ungrounded.sources,
+                                wasAutoUpgraded = attempt.wasAutoUpgraded,
                             )
                         }
                     } catch (inner: CancellationException) {
                         if (inner is TimeoutCancellationException) {
                             currentCoroutineContext().ensureActive()
-                            fastError = inner
+                            recordedFailures.add(ModelEscalationPolicy.toAttemptFailure(attempt.modelName, inner, isFallback))
+                            continue
                         } else {
                             throw inner
                         }
                     } catch (inner: Exception) {
-                        if (inner is GeminiDirectApiException && inner.isInvalidKey) throw inner
-                        fastError = inner
-                    }
-                } else {
-                    fastError = e
-                    if (!ModelEscalationPolicy.shouldEscalateFailure(e)) throw e
-                }
-                Log.w(TAG, "Fast model ${fastAttempt.modelName} failed; escalating to High ${plan.highModel}", fastError)
-            }
-
-            // 2. At most 1 automatic upgrade attempt (Fast -> High)
-            var highError: Exception? = fastError
-            if (plan.highModel != plan.fastModel) {
-                try {
-                    val res = runAttempt(highAttempt)
-                    val cleaned = res.text.trim()
-                    if (cleaned.isNotEmpty()) {
-                        return StreamedAiResult(
-                            text = cleaned,
-                            route = QueryRoute.COMPLEX,
-                            modelName = highAttempt.modelName,
-                            sources = res.sources,
-                            wasAutoUpgraded = true,
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    if (e is TimeoutCancellationException) {
-                        currentCoroutineContext().ensureActive()
-                        highError = e
-                    } else {
-                        throw e
-                    }
-                } catch (e: Exception) {
-                    if (e is GeminiDirectApiException && e.isInvalidKey) throw e
-                    if (highAttempt.useSearchGrounding && isSearchToolRejection(e)) {
-                        try {
-                            val res = runAttempt(highAttempt.copy(useSearchGrounding = false))
-                            val cleaned = res.text.trim()
-                            if (cleaned.isNotEmpty()) {
-                                return StreamedAiResult(
-                                    text = cleaned,
-                                    route = QueryRoute.COMPLEX,
-                                    modelName = highAttempt.modelName,
-                                    sources = res.sources,
-                                    wasAutoUpgraded = true,
-                                )
-                            }
-                        } catch (inner: CancellationException) {
-                            if (inner is TimeoutCancellationException) {
-                                currentCoroutineContext().ensureActive()
-                                highError = inner
-                            } else {
-                                throw inner
-                            }
-                        } catch (inner: Exception) {
-                            if (inner is GeminiDirectApiException && inner.isInvalidKey) throw inner
-                            highError = inner
+                        if (inner is GeminiDirectApiException && inner.isInvalidKey) {
+                            throw GeminiDirectApiException(
+                                statusCode = inner.statusCode,
+                                message = "${attempt.modelName} (HTTP ${inner.statusCode}): ${inner.message}",
+                                isInvalidKey = true,
+                            )
                         }
-                    } else {
-                        highError = e
+                        if (isFallback && ModelEscalationPolicy.isModelUnavailableOrDeprecatedError(inner)) {
+                            Log.w(TAG, "Skipping unavailable fallback ${attempt.modelName} without masking primary error")
+                            continue
+                        }
+                        recordedFailures.add(ModelEscalationPolicy.toAttemptFailure(attempt.modelName, inner, isFallback))
+                        if (!isFallback && !ModelEscalationPolicy.shouldEscalateFailure(inner)) break
+                        continue
                     }
                 }
-            }
 
-            // 3. If High model also failed, try 1 other working model from fetched available list
-            if (!otherFallbackModel.isNullOrBlank()) {
-                val otherAttempt = DirectAttempt(
-                    modelName = otherFallbackModel,
-                    route = QueryRoute.COMPLEX,
-                    thinkingLevel = "LOW",
-                    systemInstruction = complexSys,
-                    useSearchGrounding = false,
-                    timeoutMs = FAST_FALLBACK_TIMEOUT_MS,
-                    wasAutoUpgraded = true,
-                    guardEscalateTag = false,
-                )
-                try {
-                    val res = runAttempt(otherAttempt)
-                    val cleaned = res.text.trim()
-                    if (cleaned.isNotEmpty()) {
-                        return StreamedAiResult(
-                            text = cleaned,
-                            route = QueryRoute.COMPLEX,
-                            modelName = otherAttempt.modelName,
-                            sources = res.sources,
-                            wasAutoUpgraded = true,
-                        )
-                    }
-                } catch (e: CancellationException) {
-                    if (e is TimeoutCancellationException) {
-                        currentCoroutineContext().ensureActive()
-                        highError = e
-                    } else {
-                        throw e
-                    }
-                } catch (e: Exception) {
-                    highError = e
+                // If a fallback model returns 404 or "no longer available", immediately skip it
+                // without overwriting or masking the real error from the Fast/High model.
+                if (isFallback && ModelEscalationPolicy.isModelUnavailableOrDeprecatedError(e)) {
+                    Log.w(TAG, "Skipping unavailable fallback ${attempt.modelName} without masking primary error")
+                    continue
                 }
-            }
 
-            throw highError ?: GeminiDirectApiException(502, "Both ${plan.fastModel} and ${plan.highModel} failed to produce a reliable response.")
-        }
-
-        // COMPLEX start route: try High model, strip grounding once if rejected, then try 1 other available model.
-        var lastComplexError: Exception? = null
-        try {
-            val res = runAttempt(highAttempt)
-            val cleaned = res.text.trim()
-            if (cleaned.isNotEmpty()) {
-                return StreamedAiResult(
-                    text = cleaned,
-                    route = QueryRoute.COMPLEX,
-                    modelName = highAttempt.modelName,
-                    sources = res.sources,
-                    wasAutoUpgraded = false,
-                )
-            }
-        } catch (e: CancellationException) {
-            if (e is TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                lastComplexError = e
-            } else {
-                throw e
-            }
-        } catch (e: Exception) {
-            if (e is GeminiDirectApiException && e.isInvalidKey) throw e
-            if (highAttempt.useSearchGrounding && isSearchToolRejection(e)) {
-                try {
-                    val ungrounded = runAttempt(highAttempt.copy(useSearchGrounding = false, timeoutMs = COMPLEX_UNGROUNDED_TIMEOUT_MS))
-                    val cleaned = ungrounded.text.trim()
-                    if (cleaned.isNotEmpty()) {
-                        return StreamedAiResult(
-                            text = cleaned,
-                            route = QueryRoute.COMPLEX,
-                            modelName = highAttempt.modelName,
-                            sources = ungrounded.sources,
-                            wasAutoUpgraded = false,
-                        )
-                    }
-                } catch (inner: CancellationException) {
-                    if (inner is TimeoutCancellationException) {
-                        currentCoroutineContext().ensureActive()
-                        lastComplexError = inner
-                    } else {
-                        throw inner
-                    }
-                } catch (inner: Exception) {
-                    if (inner is GeminiDirectApiException && inner.isInvalidKey) throw inner
-                    lastComplexError = inner
-                }
-            } else {
-                lastComplexError = e
-                if (!ModelEscalationPolicy.shouldEscalateFailure(e)) throw e
+                recordedFailures.add(ModelAttemptFailure(
+                    modelName = attempt.modelName,
+                    statusCode = ModelEscalationPolicy.toAttemptFailure(attempt.modelName, e, isFallback).statusCode,
+                    detail = ModelEscalationPolicy.toAttemptFailure(attempt.modelName, e, isFallback).detail,
+                    isFallback = isFallback,
+                ))
+                Log.w(TAG, "Model ${attempt.modelName} failed (fallback=$isFallback)", e)
+                if (!isFallback && !ModelEscalationPolicy.shouldEscalateFailure(e)) break
             }
         }
 
-        if (!otherFallbackModel.isNullOrBlank()) {
-            val fallbackAttempt = DirectAttempt(
-                modelName = otherFallbackModel,
-                route = QueryRoute.COMPLEX,
-                thinkingLevel = "LOW",
-                systemInstruction = complexSys,
-                useSearchGrounding = false,
-                timeoutMs = COMPLEX_FALLBACK_TIMEOUT_MS,
-                wasAutoUpgraded = false,
-                guardEscalateTag = false,
-            )
-            try {
-                val res = runAttempt(fallbackAttempt)
-                val cleaned = res.text.trim()
-                if (cleaned.isNotEmpty()) {
-                    return StreamedAiResult(
-                        text = cleaned,
-                        route = QueryRoute.COMPLEX,
-                        modelName = fallbackAttempt.modelName,
-                        sources = res.sources,
-                        wasAutoUpgraded = false,
-                    )
-                }
-            } catch (e: CancellationException) {
-                if (e is TimeoutCancellationException) {
-                    currentCoroutineContext().ensureActive()
-                    lastComplexError = e
-                } else {
-                    throw e
-                }
-            } catch (e: Exception) {
-                lastComplexError = e
-            }
-        }
-
-        throw lastComplexError ?: IllegalStateException("No Gemini REST route succeeded.")
+        val (statusCode, bannerMessage) = ModelEscalationPolicy.formatFailureBannerMessage(recordedFailures)
+        throw GeminiDirectApiException(statusCode = statusCode, message = bannerMessage)
     }
 
     private fun resolveActiveCustomKey(): String? {
@@ -770,21 +855,21 @@ class JarvisAssistantRepository(
 
         val attempts: List<Pair<Triple<GenerativeModel, Long, String>, QueryRoute>> = when {
             decision.route == QueryRoute.COMPLEX && decision.useSearchGrounding -> listOf(
-                Triple(complexGrounded, COMPLEX_PRIMARY_TIMEOUT_MS, SmartPromptRouter.COMPLEX_MODEL) to QueryRoute.COMPLEX,
-                Triple(complexStandard, COMPLEX_UNGROUNDED_TIMEOUT_MS, SmartPromptRouter.COMPLEX_MODEL) to QueryRoute.COMPLEX,
-                Triple(fastModel, COMPLEX_FALLBACK_TIMEOUT_MS, SmartPromptRouter.FAST_MODEL) to QueryRoute.COMPLEX,
+                Triple(complexGrounded, COMPLEX_PRIMARY_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
+                Triple(complexStandard, COMPLEX_UNGROUNDED_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
+                Triple(fastModel, COMPLEX_FALLBACK_TIMEOUT_MS, cachedFastModelName) to QueryRoute.COMPLEX,
             )
             decision.route == QueryRoute.COMPLEX -> listOf(
-                Triple(complexStandard, COMPLEX_UNGROUNDED_TIMEOUT_MS, SmartPromptRouter.COMPLEX_MODEL) to QueryRoute.COMPLEX,
-                Triple(fastModel, COMPLEX_FALLBACK_TIMEOUT_MS, SmartPromptRouter.FAST_MODEL) to QueryRoute.COMPLEX,
+                Triple(complexStandard, COMPLEX_UNGROUNDED_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
+                Triple(fastModel, COMPLEX_FALLBACK_TIMEOUT_MS, cachedFastModelName) to QueryRoute.COMPLEX,
             )
             else -> listOf(
-                Triple(fastModel, FAST_PRIMARY_TIMEOUT_MS, SmartPromptRouter.FAST_MODEL) to QueryRoute.FAST,
-                Triple(complexStandard, FAST_FALLBACK_TIMEOUT_MS, SmartPromptRouter.COMPLEX_MODEL) to QueryRoute.COMPLEX,
+                Triple(fastModel, FAST_PRIMARY_TIMEOUT_MS, cachedFastModelName) to QueryRoute.FAST,
+                Triple(complexStandard, FAST_FALLBACK_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
             )
         }
 
-        var lastError: Exception? = null
+        val failures = mutableListOf<ModelAttemptFailure>()
         attempts.forEachIndexed { idx, (triple, attemptRoute) ->
             val (model, timeoutMs, modelName) = triple
             val hasNext = idx < attempts.lastIndex
@@ -812,47 +897,56 @@ class JarvisAssistantRepository(
                 }
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
-                lastError = e
+                failures.add(ModelAttemptFailure(modelName, 408, "Request timed out", isFallback = idx > 0))
                 Log.w(TAG, "Model $modelName timed out after ${timeoutMs}ms (attempt ${idx + 1}/${attempts.size})", e)
-                if (!hasNext) throw e
+                if (!hasNext) {
+                    val (code, msg) = ModelEscalationPolicy.formatFailureBannerMessage(failures)
+                    throw GeminiDirectApiException(code, msg)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                lastError = e
+                val isFallback = idx > 0
+                if (!(isFallback && ModelEscalationPolicy.isModelUnavailableOrDeprecatedError(e))) {
+                    failures.add(ModelEscalationPolicy.toAttemptFailure(modelName, e, isFallback = isFallback))
+                }
                 val retryable = isTransientAiFailure(e) || (idx == 0 && decision.useSearchGrounding && isSearchToolRejection(e))
                 if (!hasNext || !retryable) {
-                    throw e
+                    val (code, msg) = ModelEscalationPolicy.formatFailureBannerMessage(failures)
+                    throw GeminiDirectApiException(code, msg)
                 }
                 Log.w(TAG, "Model $modelName failed transiently (attempt ${idx + 1}/${attempts.size}); trying next route", e)
             }
         }
-        throw lastError ?: IllegalStateException("No model route succeeded.")
+        val (code, msg) = ModelEscalationPolicy.formatFailureBannerMessage(failures)
+        throw GeminiDirectApiException(code, msg)
     }
 
     suspend fun streamReply(
         userMessage: String,
         history: List<Content>,
         context: AssistantRuntimeContext,
-        decision: RoutingDecision = SmartPromptRouter.route(userMessage, proModeEnabled = context.proModeEnabled),
+        decision: RoutingDecision? = null,
         onAttemptReset: () -> Unit,
         onChunk: (delta: String, accumulated: String) -> Unit,
     ): StreamedAiResult {
+        val effectiveDecision = decision ?: buildConfiguredRoutingDecision(userMessage, context)
         val customKey = resolveActiveCustomKey()
         if (customKey != null) {
             return executeDirectRestStream(
                 apiKey = customKey,
                 ctx = context,
-                decision = decision,
+                decision = effectiveDecision,
                 history = history,
                 onAttemptReset = onAttemptReset,
                 onChunk = onChunk,
             )
         }
         val safeHistory = normalizeContentHistoryForFirebase(history)
-        return executeRoutedStream(context, decision, onAttemptReset) { model, onMeta ->
+        return executeRoutedStream(context, effectiveDecision, onAttemptReset) { model, onMeta ->
             val chat = model.startChat(history = safeHistory)
             val accumulated = StringBuilder()
-            chat.sendMessageStream(decision.cleanedPrompt).collect { chunk ->
+            chat.sendMessageStream(effectiveDecision.cleanedPrompt).collect { chunk ->
                 onMeta(chunk)
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
@@ -915,18 +1009,19 @@ class JarvisAssistantRepository(
             append("Assistant: ").append(replyText.take(240))
         }
         return try {
+            val fastDecision = buildConfiguredRoutingDecision(
+                rawPrompt = prompt,
+                context = AssistantRuntimeContext(lowLatencyMode = true),
+            ).copy(
+                route = QueryRoute.FAST,
+                useSearchGrounding = false,
+                reason = "Memory extraction",
+            )
             val res = streamReply(
                 userMessage = prompt,
                 history = emptyList(),
                 context = AssistantRuntimeContext(lowLatencyMode = true),
-                decision = RoutingDecision(
-                    route = QueryRoute.FAST,
-                    cleanedPrompt = prompt,
-                    useSearchGrounding = false,
-                    modelName = SmartPromptRouter.FAST_MODEL,
-                    forcedByUser = false,
-                    reason = "Memory extraction",
-                ),
+                decision = fastDecision,
                 onAttemptReset = {},
                 onChunk = { _, _ -> },
             )
@@ -974,20 +1069,23 @@ class JarvisAssistantRepository(
         attachedBitmap: Bitmap? = null,
         fileBytes: ByteArray? = null,
         fileMimeType: String? = null,
-        decision: RoutingDecision = SmartPromptRouter.route(
-            rawPrompt = prompt,
-            proModeEnabled = context.proModeEnabled,
-            hasMultimodal = attachedBitmap != null || (fileBytes != null && !fileMimeType.isNullOrBlank()),
-        ),
+        decision: RoutingDecision? = null,
         onAttemptReset: () -> Unit,
         onChunk: (delta: String, accumulated: String) -> Unit,
     ): StreamedAiResult {
+        val hasMultimodal = attachedBitmap != null || (fileBytes != null && !fileMimeType.isNullOrBlank())
+        val effectiveDecision = decision ?: buildConfiguredRoutingDecision(
+            rawPrompt = prompt,
+            context = context,
+            hasMultimodal = hasMultimodal,
+            hasFileAttachment = fileBytes != null && !fileMimeType.isNullOrBlank(),
+        )
         val customKey = resolveActiveCustomKey()
         if (customKey != null) {
             return executeDirectRestStream(
                 apiKey = customKey,
                 ctx = context,
-                decision = decision,
+                decision = effectiveDecision,
                 history = history,
                 attachedBitmap = attachedBitmap,
                 fileBytes = fileBytes,
@@ -996,9 +1094,8 @@ class JarvisAssistantRepository(
                 onChunk = onChunk,
             )
         }
-        val hasMultimodal = attachedBitmap != null || (fileBytes != null && !fileMimeType.isNullOrBlank())
         val safeHistory = normalizeContentHistoryForFirebase(history)
-        return executeRoutedStream(context, decision, onAttemptReset) { model, onMeta ->
+        return executeRoutedStream(context, effectiveDecision, onAttemptReset) { model, onMeta ->
             val accumulated = StringBuilder()
             val flow = if (hasMultimodal) {
                 val turnContent = content("user") {
@@ -1008,11 +1105,11 @@ class JarvisAssistantRepository(
                     if (fileBytes != null && !fileMimeType.isNullOrBlank()) {
                         inlineData(fileBytes, fileMimeType)
                     }
-                    text(decision.cleanedPrompt)
+                    text(effectiveDecision.cleanedPrompt)
                 }
                 model.startChat(history = safeHistory).sendMessageStream(turnContent)
             } else {
-                model.startChat(history = safeHistory).sendMessageStream(decision.cleanedPrompt)
+                model.startChat(history = safeHistory).sendMessageStream(effectiveDecision.cleanedPrompt)
             }
             flow.collect { chunk ->
                 onMeta(chunk)
@@ -1033,9 +1130,9 @@ class JarvisAssistantRepository(
         onAttemptReset: () -> Unit,
         onChunk: (delta: String, accumulated: String) -> Unit,
     ): StreamedAiResult {
-        val decision = SmartPromptRouter.route(
+        val decision = buildConfiguredRoutingDecision(
             rawPrompt = prompt,
-            proModeEnabled = context.proModeEnabled,
+            context = context,
             hasMultimodal = true,
         )
         val customKey = resolveActiveCustomKey()

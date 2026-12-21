@@ -3,6 +3,8 @@ package com.example.voice
 import android.graphics.Bitmap
 import com.example.accessibility.AirHandMouseConfig
 import com.example.accessibility.AirHandMouseStatusSnapshot
+import com.example.accessibility.AutoWakeConfig
+import com.example.accessibility.AutoWakeSnapshot
 import com.example.accessibility.ScrollDistance
 import com.example.admin.BiometricGuardConfig
 import com.example.admin.DeviceSecuritySnapshot
@@ -195,6 +197,7 @@ data class JarvisSettings(
     val airHandMouseSmoothingAlpha: Float = AirHandMouseConfig.DEFAULT_EMA_ALPHA,
     val airHandMousePinchThreshold: Float = AirHandMouseConfig.DEFAULT_PINCH_THRESHOLD,
     val airHandMouseExtraGesturesEnabled: Boolean = true,
+    val autoWakeConfig: AutoWakeConfig = AutoWakeConfig(),
 )
 
 data class VoiceUiState(
@@ -298,6 +301,7 @@ data class VoiceUiState(
     val pendingNfcWriteUri: String? = null,
     val lastBubbleNotice: String? = null,
     val airHandMouseState: AirHandMouseStatusSnapshot = AirHandMouseStatusSnapshot(),
+    val autoWakeState: AutoWakeSnapshot = AutoWakeSnapshot(),
     val settings: JarvisSettings = JarvisSettings(),
 ) {
     val isSimulating: Boolean

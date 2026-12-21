@@ -162,8 +162,31 @@ class JarvisNotificationListenerService : NotificationListenerService() {
         SupervisorJob() + Dispatchers.IO,
     )
     private val keyStore by lazy { com.example.voice.EncryptedApiKeyStore(this) }
+    private val prefs by lazy {
+        getSharedPreferences(com.example.voice.WakeWordContract.PREFS_NAME, MODE_PRIVATE)
+    }
     private val assistantRepo by lazy {
-        com.example.voice.JarvisAssistantRepository(customApiKeyProvider = { keyStore.loadKey() })
+        com.example.voice.JarvisAssistantRepository(
+            customApiKeyProvider = { keyStore.loadKey() },
+            engineModeProvider = {
+                val raw = prefs.getString("ai_api_engine_mode", com.example.voice.ApiEngineMode.AUTO_PREFER_KEY.name)
+                com.example.voice.ApiEngineMode.entries.firstOrNull { it.name == raw }
+                    ?: com.example.voice.ApiEngineMode.AUTO_PREFER_KEY
+            },
+            fastModelProvider = { prefs.getString("ai_custom_fast_model", "").orEmpty() },
+            highModelProvider = { prefs.getString("ai_custom_high_model", "").orEmpty() },
+            availableModelsProvider = {
+                com.example.voice.GeminiModelSelector.decodeModelsJson(
+                    prefs.getString("ai_available_gemini_models_json", null),
+                )
+            },
+            onModelsFetched = { fetched ->
+                prefs.edit()
+                    .putString("ai_available_gemini_models_json", com.example.voice.GeminiModelSelector.encodeModelsJson(fetched))
+                    .putLong("ai_models_last_refreshed", System.currentTimeMillis())
+                    .apply()
+            },
+        )
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {

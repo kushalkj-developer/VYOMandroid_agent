@@ -32,6 +32,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.accessibility.AirHandMouseConfig
 import com.example.accessibility.AirHandMouseController
+import com.example.accessibility.AutoWakeAction
+import com.example.accessibility.AutoWakeConfig
+import com.example.accessibility.AutoWakeController
 import com.example.accessibility.ScreenAutomationCommand
 import com.example.accessibility.ScreenAutomationExecutor
 import com.example.accessibility.ScreenControlBus
@@ -824,6 +827,20 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update { it.copy(airHandMouseState = airState) }
             }
         }
+        AutoWakeController.init(application)
+        AutoWakeController.saveConfigToPrefs(prefs, initialSettings.autoWakeConfig)
+        viewModelScope.launch {
+            AutoWakeController.snapshot.collect { wakeState ->
+                _uiState.update { it.copy(autoWakeState = wakeState) }
+            }
+        }
+        viewModelScope.launch {
+            AutoWakeController.voiceLiveWakeRequests.collect {
+                if (!_uiState.value.liveState.active) {
+                    enterLiveMode()
+                }
+            }
+        }
         val savedLastSync = prefs.getLong(KEY_CLOUD_LAST_SYNC, 0L)
         if (savedLastSync > 0L) {
             _uiState.update { it.copy(cloudLastSyncedMillis = savedLastSync) }
@@ -1287,6 +1304,56 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             pinchThreshold = clamped,
             extraGesturesEnabled = s.airHandMouseExtraGesturesEnabled,
         )
+    }
+
+    private fun updateAutoWakeConfig(transform: (AutoWakeConfig) -> AutoWakeConfig) {
+        val next = transform(_uiState.value.settings.autoWakeConfig).let { cfg ->
+            cfg.copy(
+                windowDurationSeconds = cfg.windowDurationSeconds.coerceIn(
+                    AutoWakeConfig.MIN_WINDOW_SECONDS,
+                    AutoWakeConfig.MAX_WINDOW_SECONDS,
+                ),
+            )
+        }
+        AutoWakeController.saveConfigToPrefs(prefs, next)
+        _uiState.update { it.copy(settings = it.settings.copy(autoWakeConfig = next)) }
+    }
+
+    fun setAutoWakeEnabled(enabled: Boolean) {
+        updateAutoWakeConfig { it.copy(enabled = enabled) }
+        if (!enabled) {
+            AutoWakeController.dismissWakeWindow(getApplication())
+        }
+    }
+
+    fun setAutoWakeDurationSeconds(seconds: Int) {
+        updateAutoWakeConfig { it.copy(windowDurationSeconds = seconds) }
+    }
+
+    fun setAutoWakeVoiceTrigger(enabled: Boolean) {
+        updateAutoWakeConfig { it.copy(voiceTriggerEnabled = enabled) }
+    }
+
+    fun setAutoWakeHandTrigger(enabled: Boolean) {
+        updateAutoWakeConfig { it.copy(handTriggerEnabled = enabled) }
+    }
+
+    fun setAutoWakeAction(action: AutoWakeAction) {
+        updateAutoWakeConfig { it.copy(actionOnWake = action) }
+    }
+
+    fun setAutoWakeSkipLowBattery(skip: Boolean) {
+        updateAutoWakeConfig { it.copy(skipWhenLowBattery = skip) }
+    }
+
+    fun buildAppBatterySettingsIntent(): Intent {
+        val pkg = getApplication<Application>().packageName
+        return Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.parse("package:$pkg"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
 
     fun setTargetFps(targetFps: TargetFps) {
@@ -1861,13 +1928,15 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setSelectedFastModelId(modelId: String) {
-        val clean = modelId.trim()
+        val clean = modelId.removePrefix("models/").trim()
+        if (clean.isNotEmpty() && GeminiModelSelector.isBlockedOrLegacyModel(clean)) return
         prefs.edit().putString(KEY_CUSTOM_FAST_MODEL, clean).apply()
         _uiState.update { it.copy(settings = it.settings.copy(selectedFastModelId = clean)) }
     }
 
     fun setSelectedHighModelId(modelId: String) {
-        val clean = modelId.trim()
+        val clean = modelId.removePrefix("models/").trim()
+        if (clean.isNotEmpty() && GeminiModelSelector.isBlockedOrLegacyModel(clean)) return
         prefs.edit().putString(KEY_CUSTOM_HIGH_MODEL, clean).apply()
         _uiState.update { it.copy(settings = it.settings.copy(selectedHighModelId = clean)) }
     }
@@ -8267,19 +8336,22 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             mode = state.settings.apiEngineMode,
             hasCustomKey = state.hasCustomApiKey,
         ).useCustomKey
+        val activeModels = GeminiModelSelector.filterActiveModels(state.availableGeminiModels)
+        val savedFast = state.settings.selectedFastModelId.trim()
+            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
+        val savedHigh = state.settings.selectedHighModelId.trim()
+            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
         val fastModel = if (useCustom) {
-            state.settings.selectedFastModelId.ifBlank {
-                GeminiModelSelector.pickDefaultFastModel(state.availableGeminiModels).orEmpty()
-            }
+            savedFast
+                ?: GeminiModelSelector.pickDefaultFastModel(activeModels).orEmpty()
         } else {
-            SmartPromptRouter.FAST_MODEL
+            savedFast ?: SmartPromptRouter.FAST_MODEL
         }
         val highModel = if (useCustom) {
-            state.settings.selectedHighModelId.ifBlank {
-                GeminiModelSelector.pickDefaultHighModel(state.availableGeminiModels).orEmpty()
-            }
+            savedHigh
+                ?: GeminiModelSelector.pickDefaultHighModel(activeModels).orEmpty()
         } else {
-            SmartPromptRouter.COMPLEX_MODEL
+            savedHigh ?: SmartPromptRouter.COMPLEX_MODEL
         }
         val historyChars = if (includeHistory) {
             conversationHistory.sumOf { content ->
@@ -8619,8 +8691,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             macroStepTimeout = macroTimeout,
             customAppMacros = CustomAppMacrosCodec.decodeJson(prefs.getString(KEY_CUSTOM_MACROS_JSON, null)),
             apiEngineMode = apiEngineMode,
-            selectedFastModelId = prefs.getString(KEY_CUSTOM_FAST_MODEL, "").orEmpty(),
-            selectedHighModelId = prefs.getString(KEY_CUSTOM_HIGH_MODEL, "").orEmpty(),
+            selectedFastModelId = prefs.getString(KEY_CUSTOM_FAST_MODEL, "").orEmpty().trim()
+                .takeUnless { GeminiModelSelector.isBlockedOrLegacyModel(it) }.orEmpty(),
+            selectedHighModelId = prefs.getString(KEY_CUSTOM_HIGH_MODEL, "").orEmpty().trim()
+                .takeUnless { GeminiModelSelector.isBlockedOrLegacyModel(it) }.orEmpty(),
             activeVoiceName = prefs.getString(KEY_ACTIVE_VOICE_NAME, "Charon").orEmpty().ifBlank { "Charon" },
             favoriteVoices = prefs.getStringSet(KEY_FAVORITE_VOICES, emptySet()) ?: emptySet(),
             selectedOfflineVoiceId = prefs.getString(KEY_OFFLINE_VOICE_ID, "").orEmpty(),
@@ -8687,6 +8761,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 KEY_AIR_MOUSE_EXTRA_GESTURES,
                 true,
             ),
+            autoWakeConfig = AutoWakeController.loadConfigFromPrefs(prefs),
         )
     }
 

@@ -730,7 +730,26 @@
     <string name="air_mouse_stop_action">Stop Air Mouse</string>
     <string name="air_mouse_notif_title">Z.I.O Air Hand Mouse Active</string>
     <string name="air_mouse_notif_body">Tracking palm &amp; air gestures. Tap Stop to release camera.</string>
-    <string name="air_mouse_extra_gestures_title">Extra Air Gestures (Scroll, Swipe &amp; Nav)</string>
-    <string name="air_mouse_extra_gestures_desc">Long-press, two-finger scroll/swipe, middle-pinch Back, ring-pinch Recents &amp; fist Home</string>
+    <string name="air_mouse_extra_gestures_title">Extra Air Gestures (Pinch Drag &amp; Nav)</string>
+    <string name="air_mouse_extra_gestures_desc">Pinch &amp; drag scroll/swipe, middle-pinch Back, ring-pinch Recents &amp; fist Home (Tap &amp; Hold always active)</string>
     <string name="air_mouse_last_gesture_fmt">Last gesture: %1$s</string>
+
+    <string name="auto_wake_section_title">Auto-Wake on Unlock (10s Window)</string>
+    <string name="auto_wake_title">Auto-Wake on Unlock</string>
+    <string name="auto_wake_desc">Listen briefly after phone unlock for “Z.I.O” or a held hand gesture, then shut down cleanly if idle.</string>
+    <string name="auto_wake_toggle_title">Enable Auto-Wake on Unlock</string>
+    <string name="auto_wake_toggle_desc">Arm a short countdown pill on unlock (skipped during calls, low battery, or 5s cooldown)</string>
+    <string name="auto_wake_duration_label">Wake Window Duration</string>
+    <string name="auto_wake_triggers_label">Trigger Sources</string>
+    <string name="auto_wake_trigger_voice">Voice (“Z.I.O”)</string>
+    <string name="auto_wake_trigger_hand">Hand Gesture (Open Palm or Pinch)</string>
+    <string name="auto_wake_action_label">Action on Wake</string>
+    <string name="auto_wake_low_battery_title">Skip When Battery Is Low</string>
+    <string name="auto_wake_low_battery_desc">Automatically pause unlock wake below 15% battery</string>
+    <string name="auto_wake_perms_title">Permissions &amp; Background Reliability</string>
+    <string name="auto_wake_perm_a11y">Accessibility Service</string>
+    <string name="auto_wake_perm_overlay">Display Over Apps</string>
+    <string name="auto_wake_perm_mic">Microphone</string>
+    <string name="auto_wake_perm_camera">Front Camera</string>
+    <string name="auto_wake_battery_btn">Open App Battery Settings (Unrestricted)</string>
 </resources>

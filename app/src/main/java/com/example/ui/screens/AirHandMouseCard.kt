@@ -176,7 +176,8 @@ fun AirHandMouseCard(
                 val statusLabel = when {
                     airState.modelState is HandLandmarkerModelState.Downloading ->
                         "${airState.modelState.progressPercent}%"
-                    airState.running && airState.mode == AirHandMode.TWO_FINGER_SCROLL -> "SCROLL MODE"
+                    airState.running && airState.mode == AirHandMode.DRAGGING -> "DRAGGING"
+                    airState.running && airState.mode == AirHandMode.LONG_PRESSED -> "HOLD"
                     airState.running && airState.mode == AirHandMode.FIST_HOLDING -> "FIST HOLD"
                     airState.running && airState.isPinched -> "PINCH"
                     airState.running && airState.handDetected -> "TRACKING"

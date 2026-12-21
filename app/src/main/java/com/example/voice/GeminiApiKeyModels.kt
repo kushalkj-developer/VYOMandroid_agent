@@ -98,36 +98,136 @@ data class GeminiAvailableModel(
 )
 
 object GeminiModelSelector {
+
+    val KNOWN_ACTIVE_FREE_TIER_ORDER = listOf(
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen",
+    )
+
+    private val BLOCKED_MODEL_SUBSTRINGS = listOf(
+        "gemini-4-argon",
+        "gemini-1.5",
+        "gemini-1.0",
+        "gemini-2.0",
+        "gemini-pro-vision",
+        "embedding",
+        "aqa",
+        "imagen",
+        "veo",
+        "-tts",
+        "native-audio",
+        "robotics",
+        "computer-use",
+        "bisect",
+        "deprecated",
+        "legacy",
+    )
+
+    private val DEPRECATED_TEXT_MARKERS = listOf(
+        "deprecated",
+        "discontinued",
+        "shut down",
+        "shutdown",
+        "retired",
+        "legacy",
+        "no longer available",
+        "not available to new users",
+    )
+
+    fun isBlockedOrLegacyModel(
+        modelId: String,
+        displayName: String = "",
+        description: String = "",
+    ): Boolean {
+        val id = modelId.removePrefix("models/").trim().lowercase(java.util.Locale.US)
+        if (id.isEmpty()) return true
+        if (id == "gemini-pro" || id.startsWith("gemini-pro-")) return true
+        if (BLOCKED_MODEL_SUBSTRINGS.any { it in id }) return true
+        val lowerDisplay = displayName.lowercase(java.util.Locale.US)
+        val lowerDesc = description.lowercase(java.util.Locale.US)
+        return DEPRECATED_TEXT_MARKERS.any { it in lowerDisplay || it in lowerDesc }
+    }
+
+    fun isBlockedOrLegacyModel(model: GeminiAvailableModel): Boolean =
+        isBlockedOrLegacyModel(
+            modelId = model.id,
+            displayName = model.displayName,
+            description = model.description,
+        )
+
+    fun filterActiveModels(models: List<GeminiAvailableModel>): List<GeminiAvailableModel> =
+        models.filterNot { isBlockedOrLegacyModel(it) }
+
+    fun isKnownFreeTierActiveModel(modelId: String): Boolean {
+        val lower = modelId.removePrefix("models/").trim().lowercase(java.util.Locale.US)
+        if (isBlockedOrLegacyModel(lower)) return false
+        return KNOWN_ACTIVE_FREE_TIER_ORDER.any { it.equals(lower, ignoreCase = true) } ||
+            lower.contains("flash-lite") ||
+            lower.contains("flash") ||
+            lower.contains("hydrogen") ||
+            lower.contains("helium")
+    }
+
+    fun pickFallbackModels(
+        available: List<GeminiAvailableModel>,
+        excludeIds: Set<String>,
+    ): List<String> {
+        val cleanExcluded = excludeIds.map { it.removePrefix("models/").trim().lowercase(java.util.Locale.US) }.toSet()
+        val candidates = filterActiveModels(available).filter { m ->
+            m.id.lowercase(java.util.Locale.US) !in cleanExcluded &&
+                isKnownFreeTierActiveModel(m.id)
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        val ordered = mutableListOf<String>()
+        for (preferred in KNOWN_ACTIVE_FREE_TIER_ORDER) {
+            candidates.firstOrNull { it.id.equals(preferred, ignoreCase = true) }?.id?.let { id ->
+                if (id !in ordered) ordered.add(id)
+            }
+        }
+        candidates.forEach { m ->
+            if (m.id !in ordered) ordered.add(m.id)
+        }
+        return ordered
+    }
+
     fun pickDefaultFastModel(models: List<GeminiAvailableModel>): String? {
-        if (models.isEmpty()) return null
-        return models.firstOrNull { it.id.contains("flash-lite", ignoreCase = true) }?.id
-            ?: models.firstOrNull {
+        val active = filterActiveModels(models)
+        if (active.isEmpty()) return null
+        return active.firstOrNull { it.id.equals("gemini-3.5-flash-lite", ignoreCase = true) }?.id
+            ?: active.firstOrNull { it.id.contains("flash-lite", ignoreCase = true) }?.id
+            ?: active.firstOrNull { it.id.equals("gemini-4-hydrogen", ignoreCase = true) }?.id
+            ?: active.firstOrNull { it.id.equals("gemini-3.8-flash", ignoreCase = true) }?.id
+            ?: active.firstOrNull {
                 it.id.contains("flash", ignoreCase = true) &&
                     !it.id.contains("thinking", ignoreCase = true)
             }?.id
-            ?: models.firstOrNull { it.id.contains("helium", ignoreCase = true) }?.id
-            ?: models.first().id
+            ?: active.firstOrNull { it.id.contains("helium", ignoreCase = true) }?.id
+            ?: active.first().id
     }
 
     fun pickDefaultHighModel(models: List<GeminiAvailableModel>): String? {
-        if (models.isEmpty()) return null
-        return models.firstOrNull {
+        val active = filterActiveModels(models)
+        if (active.isEmpty()) return null
+        return active.firstOrNull {
             it.id.contains("-pro", ignoreCase = true) ||
                 it.id.endsWith("pro", ignoreCase = true)
         }?.id
-            ?: models.firstOrNull { it.id.contains("hydrogen", ignoreCase = true) }?.id
-            ?: models.firstOrNull { it.id.contains("ultra", ignoreCase = true) }?.id
-            ?: models.firstOrNull { it.id.contains("thinking", ignoreCase = true) }?.id
-            ?: models.firstOrNull {
+            ?: active.firstOrNull { it.id.equals("gemini-3.8-flash", ignoreCase = true) }?.id
+            ?: active.firstOrNull { it.id.contains("hydrogen", ignoreCase = true) }?.id
+            ?: active.firstOrNull { it.id.contains("ultra", ignoreCase = true) }?.id
+            ?: active.firstOrNull { it.id.contains("thinking", ignoreCase = true) }?.id
+            ?: active.firstOrNull {
                 it.id.contains("flash", ignoreCase = true) &&
                     !it.id.contains("lite", ignoreCase = true)
             }?.id
-            ?: models.last().id
+            ?: active.last().id
     }
 
     fun encodeModelsJson(models: List<GeminiAvailableModel>): String {
         val arr = org.json.JSONArray()
-        models.forEach { m ->
+        filterActiveModels(models).forEach { m ->
             arr.put(
                 org.json.JSONObject()
                     .put("id", m.id)
@@ -150,6 +250,9 @@ object GeminiModelSelector {
                     val obj = arr.optJSONObject(i) ?: continue
                     val id = obj.optString("id", "").trim()
                     if (id.isEmpty()) continue
+                    val displayName = obj.optString("displayName", id).ifBlank { id }
+                    val description = obj.optString("description", "")
+                    if (isBlockedOrLegacyModel(id, displayName, description)) continue
                     val methodsArr = obj.optJSONArray("supportedMethods")
                     val methods = buildList {
                         if (methodsArr != null) {
@@ -162,8 +265,8 @@ object GeminiModelSelector {
                     add(
                         GeminiAvailableModel(
                             id = id,
-                            displayName = obj.optString("displayName", id).ifBlank { id },
-                            description = obj.optString("description", ""),
+                            displayName = displayName,
+                            description = description,
                             inputTokenLimit = obj.optInt("inputTokenLimit", 0),
                             outputTokenLimit = obj.optInt("outputTokenLimit", 0),
                             supportedMethods = methods,

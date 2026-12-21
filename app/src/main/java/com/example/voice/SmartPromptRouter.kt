@@ -27,7 +27,7 @@ data class RoutingDecision(
  */
 object SmartPromptRouter {
     const val FAST_MODEL = "gemini-3.5-flash-lite"
-    const val COMPLEX_MODEL = "gemini-4-hydrogen"
+    const val COMPLEX_MODEL = "gemini-3.8-flash"
 
     private val DEEP_PREFIX_REGEX = Regex(
         """^\s*(?:deep\s+think|think\s+deeply|deep\s+reasoning|pro\s+mode|research\s+mode|use\s+pro)\s*(?:[:,.\-]\s*|\s+)""",
@@ -83,8 +83,12 @@ object SmartPromptRouter {
         historyCharCount: Int = 0,
         hasFileAttachment: Boolean = false,
     ): RoutingDecision {
-        val resolvedFast = fastModelName.ifBlank { FAST_MODEL }
-        val resolvedHigh = complexModelName.ifBlank { COMPLEX_MODEL }
+        val resolvedFast = fastModelName.trim()
+            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
+            ?: FAST_MODEL
+        val resolvedHigh = complexModelName.trim()
+            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
+            ?: COMPLEX_MODEL
         val trimmed = rawPrompt.trim()
         val prefixMatch = DEEP_PREFIX_REGEX.find(trimmed)
         val hasDeepPrefix = prefixMatch != null

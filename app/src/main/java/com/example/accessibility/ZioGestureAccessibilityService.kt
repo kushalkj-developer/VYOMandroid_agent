@@ -2,8 +2,10 @@ package com.example.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Path
 import android.os.Build
 import android.os.Handler
@@ -15,6 +17,7 @@ import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 
 /**
  * Dedicated AccessibilityService for executing Air Hand Mouse gestures anywhere on Android:
@@ -23,15 +26,32 @@ import android.widget.Toast
  * - performSwipe(startX, startY, endX, endY, durationMs = 260L)
  * - performBack() / performHome() / performRecents() -> performGlobalAction(...)
  *
+ * Also hosts a dynamically registered unlock/screen-off receiver for Z.I.O's optional
+ * Auto-Wake on Unlock (10s window) feature (Android 14+ compliant).
+ *
  * All dispatchGesture / performGlobalAction calls are marshaled onto the Main Thread and
  * clamped strictly inside physical screen bounds (1f..realWidth-1f, 1f..realHeight-1f).
  */
 class ZioGestureAccessibilityService : AccessibilityService() {
 
+    private var unlockReceiverRegistered = false
+
+    private val unlockScreenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val ctx = context?.applicationContext ?: applicationContext
+            when (intent?.action) {
+                Intent.ACTION_USER_PRESENT -> AutoWakeController.onUserUnlocked(ctx)
+                Intent.ACTION_SCREEN_OFF -> AutoWakeController.onScreenOff(ctx)
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         appContext = applicationContext
+        AutoWakeController.init(applicationContext)
+        registerUnlockReceiver()
         Log.i(TAG, "ZioGestureAccessibilityService connected")
     }
 
@@ -44,6 +64,8 @@ class ZioGestureAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        unregisterUnlockReceiver()
+        AutoWakeController.onScreenOff(applicationContext)
         if (instance === this) {
             instance = null
         }
@@ -52,10 +74,40 @@ class ZioGestureAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        unregisterUnlockReceiver()
+        AutoWakeController.onScreenOff(applicationContext)
         if (instance === this) {
             instance = null
         }
         super.onDestroy()
+    }
+
+    private fun registerUnlockReceiver() {
+        if (unlockReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                unlockScreenReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            unlockReceiverRegistered = true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to register unlock/screen receiver: ${t.message}")
+        }
+    }
+
+    private fun unregisterUnlockReceiver() {
+        if (!unlockReceiverRegistered) return
+        try {
+            unregisterReceiver(unlockScreenReceiver)
+        } catch (_: Throwable) {
+        }
+        unlockReceiverRegistered = false
     }
 
     internal fun dispatchGestureWithCallback(

@@ -803,6 +803,9 @@ fun MotionGestureSubBranch(
         HudSectionLabel(stringResource(R.string.air_mouse_section_title))
         AirHandMouseCard(state = state, viewModel = viewModel)
 
+        HudSectionLabel(stringResource(R.string.auto_wake_section_title))
+        AutoWakeOnUnlockCard(state = state, viewModel = viewModel)
+
         HudSectionLabel(stringResource(R.string.motion_section_title))
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
