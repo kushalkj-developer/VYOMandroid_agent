@@ -50,7 +50,7 @@ class CloudAuthAndVersionTest {
         composeRule.onNodeWithTag("auth_mode_create_chip").assertIsDisplayed()
         composeRule.onNodeWithTag("auth_email_input").assertIsDisplayed()
         composeRule.onNodeWithTag("auth_password_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("email_auth_submit_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("email_auth_submit_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("auth_version_footer")
             .performScrollTo()

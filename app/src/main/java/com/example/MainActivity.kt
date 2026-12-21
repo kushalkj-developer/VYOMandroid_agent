@@ -64,13 +64,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        try {
-            if (FirebaseApp.getApps(this).isEmpty()) {
-                FirebaseApp.initializeApp(this)
-            }
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Firebase init error", e)
-        }
+        com.example.firebase.FirebaseInitializer.ensureInitialized(this)
         // Configure App Check with launch intent before any UI, ViewModel, or Firebase call.
         configureAppCheck(this, intent)
 
@@ -83,14 +77,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val firebaseReady = remember {
-                try {
-                    if (FirebaseApp.getApps(this@MainActivity).isEmpty()) {
-                        FirebaseApp.initializeApp(this@MainActivity)
-                    }
-                    FirebaseApp.getApps(this@MainActivity).isNotEmpty()
-                } catch (_: Exception) {
-                    false
-                }
+                com.example.firebase.FirebaseInitializer.ensureInitialized(this@MainActivity)
             }
             var allowOfflineBypass by rememberSaveable { mutableStateOf(false) }
 

@@ -82,11 +82,7 @@ fun authenticateWithEmail(
         onAuthError(context.getString(R.string.auth_error_short_password))
         return
     }
-    val ready = try {
-        FirebaseApp.getApps(context).isNotEmpty()
-    } catch (_: Exception) {
-        false
-    }
+    val ready = FirebaseInitializer.ensureInitialized(context)
     if (!ready) {
         onAuthError(context.getString(R.string.auth_firebase_unavailable))
         return
@@ -127,11 +123,7 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope,
 ) {
-    val ready = try {
-        FirebaseApp.getApps(context).isNotEmpty()
-    } catch (_: Exception) {
-        false
-    }
+    val ready = FirebaseInitializer.ensureInitialized(context)
     if (!ready) {
         onUnauthenticated()
         return
@@ -174,14 +166,17 @@ fun attemptAutoSignIn(
     }
 }
 
+private const val FALLBACK_WEB_CLIENT_ID = "74780653388-hra5db61fqgc54hkldekm40ic4upj70c.apps.googleusercontent.com"
+
 private fun getWebClientId(context: Context): String? {
     val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    if (resId == 0) return null
-    return try {
-        context.getString(resId)
-    } catch (_: Exception) {
-        null
+    if (resId != 0) {
+        try {
+            val resStr = context.getString(resId)
+            if (resStr.isNotBlank()) return resStr
+        } catch (_: Exception) {}
     }
+    return FALLBACK_WEB_CLIENT_ID
 }
 
 fun onGoogleSignInClicked(
