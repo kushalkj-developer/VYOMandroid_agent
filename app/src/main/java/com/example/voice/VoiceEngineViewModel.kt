@@ -817,6 +817,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         AirHandMouseController.updateConfig(
             smoothingAlpha = initialSettings.airHandMouseSmoothingAlpha,
             pinchThreshold = initialSettings.airHandMousePinchThreshold,
+            extraGesturesEnabled = initialSettings.airHandMouseExtraGesturesEnabled,
         )
         viewModelScope.launch {
             AirHandMouseController.state.collect { airState ->
@@ -1239,9 +1240,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setAirHandMouseEnabled(enabled: Boolean) {
         val app = getApplication<Application>()
         if (enabled) {
+            val s = _uiState.value.settings
             AirHandMouseController.updateConfig(
-                smoothingAlpha = _uiState.value.settings.airHandMouseSmoothingAlpha,
-                pinchThreshold = _uiState.value.settings.airHandMousePinchThreshold,
+                smoothingAlpha = s.airHandMouseSmoothingAlpha,
+                pinchThreshold = s.airHandMousePinchThreshold,
+                extraGesturesEnabled = s.airHandMouseExtraGesturesEnabled,
             )
             AirHandMouseController.startAirHandMouse(app)
         } else {
@@ -1249,13 +1252,28 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun setAirHandMouseExtraGesturesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AIR_MOUSE_EXTRA_GESTURES, enabled).apply()
+        _uiState.update {
+            it.copy(settings = it.settings.copy(airHandMouseExtraGesturesEnabled = enabled))
+        }
+        val s = _uiState.value.settings
+        AirHandMouseController.updateConfig(
+            smoothingAlpha = s.airHandMouseSmoothingAlpha,
+            pinchThreshold = s.airHandMousePinchThreshold,
+            extraGesturesEnabled = enabled,
+        )
+    }
+
     fun setAirHandMouseSmoothing(alpha: Float) {
         val clamped = alpha.coerceIn(0.10f, 0.45f)
         prefs.edit().putFloat(KEY_AIR_MOUSE_SMOOTHING, clamped).apply()
         _uiState.update { it.copy(settings = it.settings.copy(airHandMouseSmoothingAlpha = clamped)) }
+        val s = _uiState.value.settings
         AirHandMouseController.updateConfig(
             smoothingAlpha = clamped,
-            pinchThreshold = _uiState.value.settings.airHandMousePinchThreshold,
+            pinchThreshold = s.airHandMousePinchThreshold,
+            extraGesturesEnabled = s.airHandMouseExtraGesturesEnabled,
         )
     }
 
@@ -1263,9 +1281,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val clamped = threshold.coerceIn(0.030f, 0.095f)
         prefs.edit().putFloat(KEY_AIR_MOUSE_PINCH_THRESHOLD, clamped).apply()
         _uiState.update { it.copy(settings = it.settings.copy(airHandMousePinchThreshold = clamped)) }
+        val s = _uiState.value.settings
         AirHandMouseController.updateConfig(
-            smoothingAlpha = _uiState.value.settings.airHandMouseSmoothingAlpha,
+            smoothingAlpha = s.airHandMouseSmoothingAlpha,
             pinchThreshold = clamped,
+            extraGesturesEnabled = s.airHandMouseExtraGesturesEnabled,
         )
     }
 
@@ -8663,6 +8683,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 KEY_AIR_MOUSE_PINCH_THRESHOLD,
                 AirHandMouseConfig.DEFAULT_PINCH_THRESHOLD,
             ).coerceIn(0.030f, 0.095f),
+            airHandMouseExtraGesturesEnabled = prefs.getBoolean(
+                KEY_AIR_MOUSE_EXTRA_GESTURES,
+                true,
+            ),
         )
     }
 
@@ -9084,6 +9108,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         private const val KEY_MOTION_SENSITIVITY = "motion_sensitivity"
         private const val KEY_AIR_MOUSE_SMOOTHING = "air_hand_mouse_smoothing_alpha"
         private const val KEY_AIR_MOUSE_PINCH_THRESHOLD = "air_hand_mouse_pinch_threshold"
+        private const val KEY_AIR_MOUSE_EXTRA_GESTURES = "air_hand_mouse_extra_gestures"
         private const val KEY_CALLS_MESSAGES = "skill_calls_messages_enabled"
         private const val KEY_ALLOW_LOCK_SCREEN = "security_allow_on_lock_screen"
         private const val KEY_ALLOW_LOCK_SCREEN_COMMS = "security_allow_calls_messages_on_lock_screen"

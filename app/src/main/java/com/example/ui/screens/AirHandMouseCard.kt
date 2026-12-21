@@ -54,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.accessibility.AirHandMode
 import com.example.accessibility.HandLandmarkerModelState
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.DestructiveRed
@@ -175,6 +176,8 @@ fun AirHandMouseCard(
                 val statusLabel = when {
                     airState.modelState is HandLandmarkerModelState.Downloading ->
                         "${airState.modelState.progressPercent}%"
+                    airState.running && airState.mode == AirHandMode.TWO_FINGER_SCROLL -> "SCROLL MODE"
+                    airState.running && airState.mode == AirHandMode.FIST_HOLDING -> "FIST HOLD"
                     airState.running && airState.isPinched -> "PINCH"
                     airState.running && airState.handDetected -> "TRACKING"
                     airState.running -> "ARMED"
@@ -200,12 +203,29 @@ fun AirHandMouseCard(
                 }
             }
 
+            if (airState.lastGestureLabel.isNotBlank()) {
+                Text(
+                    text = stringResource(R.string.air_mouse_last_gesture_fmt, airState.lastGestureLabel),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
+                    modifier = Modifier.testTag("air_mouse_last_gesture_badge"),
+                )
+            }
+
             HudSettingToggleRow(
                 title = stringResource(R.string.air_mouse_toggle_title),
                 subtitle = stringResource(R.string.air_mouse_toggle_desc),
                 checked = airState.enabled,
                 onCheckedChange = onMainToggle,
                 tag = "air_mouse_toggle_switch",
+            )
+
+            HudSettingToggleRow(
+                title = stringResource(R.string.air_mouse_extra_gestures_title),
+                subtitle = stringResource(R.string.air_mouse_extra_gestures_desc),
+                checked = settings.airHandMouseExtraGesturesEnabled,
+                onCheckedChange = viewModel::setAirHandMouseExtraGesturesEnabled,
+                tag = "air_mouse_extra_gestures_switch",
             )
 
             // Model download & cache indicator

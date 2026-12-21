@@ -609,6 +609,25 @@ class ZioAccessibilityService : AccessibilityService() {
         }
     }
 
+    internal fun dispatchStrokeOnMain(path: Path, durationMs: Long, label: String) {
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(1L)))
+            .build()
+        val cb = object : GestureResultCallback() {
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                android.util.Log.w("ZioAccessibility", "$label gesture cancelled")
+            }
+        }
+        try {
+            val ok = dispatchGesture(gesture, cb, android.os.Handler(android.os.Looper.getMainLooper()))
+            if (!ok) {
+                android.util.Log.w("ZioAccessibility", "$label dispatchGesture returned false")
+            }
+        } catch (t: Throwable) {
+            android.util.Log.e("ZioAccessibility", "$label gesture error: ${t.message}", t)
+        }
+    }
+
     fun scrollScreen(
         direction: ScrollDirection,
         distance: ScrollDistance,

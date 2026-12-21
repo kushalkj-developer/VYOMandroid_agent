@@ -729,5 +729,8 @@
     <string name="air_mouse_model_downloading">Downloading Hand Landmarker model… %1$d%%</string>
     <string name="air_mouse_stop_action">Stop Air Mouse</string>
     <string name="air_mouse_notif_title">Z.I.O Air Hand Mouse Active</string>
-    <string name="air_mouse_notif_body">Tracking palm &amp; pinch gestures. Tap Stop to release camera.</string>
+    <string name="air_mouse_notif_body">Tracking palm &amp; air gestures. Tap Stop to release camera.</string>
+    <string name="air_mouse_extra_gestures_title">Extra Air Gestures (Scroll, Swipe &amp; Nav)</string>
+    <string name="air_mouse_extra_gestures_desc">Long-press, two-finger scroll/swipe, middle-pinch Back, ring-pinch Recents &amp; fist Home</string>
+    <string name="air_mouse_last_gesture_fmt">Last gesture: %1$s</string>
 </resources>

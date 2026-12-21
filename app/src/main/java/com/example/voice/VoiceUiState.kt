@@ -194,6 +194,7 @@ data class JarvisSettings(
     val dictationStyle: DictationStyle = DictationStyle.CLEAN_CASUAL,
     val airHandMouseSmoothingAlpha: Float = AirHandMouseConfig.DEFAULT_EMA_ALPHA,
     val airHandMousePinchThreshold: Float = AirHandMouseConfig.DEFAULT_PINCH_THRESHOLD,
+    val airHandMouseExtraGesturesEnabled: Boolean = true,
 )
 
 data class VoiceUiState(

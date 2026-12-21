@@ -18,10 +18,13 @@ data class AirHandMouseStatusSnapshot(
     val running: Boolean = false,
     val handDetected: Boolean = false,
     val isPinched: Boolean = false,
+    val mode: AirHandMode = AirHandMode.CURSOR,
+    val lastGestureLabel: String = "",
     val statusText: String = "Off",
     val modelState: HandLandmarkerModelState = HandLandmarkerModelState.NotDownloaded,
     val smoothingAlpha: Float = AirHandMouseConfig.DEFAULT_EMA_ALPHA,
     val pinchThreshold: Float = AirHandMouseConfig.DEFAULT_PINCH_THRESHOLD,
+    val extraGesturesEnabled: Boolean = true,
 )
 
 /**
@@ -46,11 +49,16 @@ object AirHandMouseController {
         _state.update { it.copy(modelState = nextModelState) }
     }
 
-    fun updateConfig(smoothingAlpha: Float, pinchThreshold: Float) {
+    fun updateConfig(
+        smoothingAlpha: Float,
+        pinchThreshold: Float,
+        extraGesturesEnabled: Boolean = _state.value.extraGesturesEnabled,
+    ) {
         _state.update {
             it.copy(
                 smoothingAlpha = smoothingAlpha.coerceIn(0.10f, 0.45f),
                 pinchThreshold = pinchThreshold.coerceIn(0.030f, 0.095f),
+                extraGesturesEnabled = extraGesturesEnabled,
             )
         }
     }
@@ -62,6 +70,7 @@ object AirHandMouseController {
             emaAlpha = st.smoothingAlpha,
             deadzoneDp = AirHandMouseConfig.DEFAULT_DEADZONE_DP,
             pinchThreshold = st.pinchThreshold,
+            extraGesturesEnabled = st.extraGesturesEnabled,
         )
     }
 
@@ -77,6 +86,7 @@ object AirHandMouseController {
             return
         }
         val appContext = context.applicationContext
+        ZioGestureAccessibilityService.setHostContext(appContext)
         _state.update { it.copy(enabled = true) }
 
         if (HandLandmarkerModelManager.isModelReady(appContext)) {
@@ -146,6 +156,7 @@ object AirHandMouseController {
                 running = false,
                 handDetected = false,
                 isPinched = false,
+                mode = AirHandMode.CURSOR,
                 statusText = "Off",
             )
         }
@@ -165,15 +176,34 @@ object AirHandMouseController {
                 running = running,
                 handDetected = if (running) it.handDetected else false,
                 isPinched = if (running) it.isPinched else false,
+                mode = if (running) it.mode else AirHandMode.CURSOR,
                 statusText = statusText,
             )
         }
     }
 
-    internal fun onHandStateUpdated(handDetected: Boolean, isPinched: Boolean) {
+    internal fun onHandStateUpdated(
+        handDetected: Boolean,
+        isPinched: Boolean,
+        mode: AirHandMode = AirHandMode.CURSOR,
+        gestureLabel: String? = null,
+    ) {
         _state.update {
-            if (it.handDetected == handDetected && it.isPinched == isPinched) it
-            else it.copy(handDetected = handDetected, isPinched = isPinched)
+            val nextBadge = gestureLabel ?: it.lastGestureLabel
+            if (it.handDetected == handDetected &&
+                it.isPinched == isPinched &&
+                it.mode == mode &&
+                it.lastGestureLabel == nextBadge
+            ) {
+                it
+            } else {
+                it.copy(
+                    handDetected = handDetected,
+                    isPinched = isPinched,
+                    mode = mode,
+                    lastGestureLabel = nextBadge,
+                )
+            }
         }
     }
 

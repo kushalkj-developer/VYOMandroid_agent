@@ -17,14 +17,15 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -54,8 +55,9 @@ import kotlin.math.roundToInt
 /**
  * Foreground camera service that tracks front-camera hand landmarks via MediaPipe
  * HandLandmarker (LIVE_STREAM mode), renders a glowing MK.II amber/gold Z.I.O reticle
- * cursor in a non-touchable TYPE_APPLICATION_OVERLAY window, and dispatches instant 50ms
- * pinch clicks via [ZioGestureAccessibilityService.performTap].
+ * cursor + gesture feedback badge in a non-touchable TYPE_APPLICATION_OVERLAY window
+ * aligned 1:1 with real physical display coordinates, and dispatches full multi-gesture
+ * actions through [ZioGestureAccessibilityService].
  */
 class AirCursorOverlayService : Service(), LifecycleOwner {
 
@@ -91,6 +93,7 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
     override fun onCreate() {
         super.onCreate()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        ZioGestureAccessibilityService.setHostContext(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         density = resources.displayMetrics.density.coerceAtLeast(1f)
         updateScreenBounds()
@@ -183,20 +186,9 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
     }
 
     private fun updateScreenBounds() {
-        val wm = windowManager
-        if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            if (bounds.width() > 0 && bounds.height() > 0) {
-                screenWidthPx = bounds.width()
-                screenHeightPx = bounds.height()
-                return
-            }
-        }
-        val dm = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        wm?.defaultDisplay?.getRealMetrics(dm)
-        screenWidthPx = dm.widthPixels.coerceAtLeast(resources.displayMetrics.widthPixels.coerceAtLeast(1080))
-        screenHeightPx = dm.heightPixels.coerceAtLeast(resources.displayMetrics.heightPixels.coerceAtLeast(2200))
+        val (w, h) = ZioGestureAccessibilityService.getRealScreenBounds(this)
+        screenWidthPx = w
+        screenHeightPx = h
     }
 
     private fun initHandLandmarker(modelFile: java.io.File): Boolean {
@@ -322,36 +314,44 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
     private fun onHandLandmarkerResult(result: HandLandmarkerResult) {
         if (isShuttingDown) return
         val firstHand = result.landmarks().firstOrNull()
-        if (firstHand == null || firstHand.size <= AirHandMouseTracker.LANDMARK_PALM_CENTER) {
-            AirHandMouseController.onHandStateUpdated(handDetected = false, isPinched = false)
+        if (firstHand == null || firstHand.size < AirHandMouseTracker.MIN_LANDMARK_COUNT) {
+            AirHandMouseController.onHandStateUpdated(
+                handDetected = false,
+                isPinched = false,
+                mode = AirHandMode.CURSOR,
+            )
             mainHandler.post {
-                reticleView?.setTrackingActive(active = false, pinched = false)
+                reticleView?.setTrackingState(
+                    active = false,
+                    pinched = false,
+                    mode = AirHandMode.CURSOR,
+                    preferBadgeOnLeft = cursorX > screenWidthPx * 0.65f,
+                )
             }
             return
         }
 
-        val palm = firstHand[AirHandMouseTracker.LANDMARK_PALM_CENTER]
-        val indexTip = firstHand[AirHandMouseTracker.LANDMARK_INDEX_TIP]
-        val thumbTip = firstHand[AirHandMouseTracker.LANDMARK_THUMB_TIP]
+        val points = firstHand.map { lm ->
+            HandLandmarkPoint(x = lm.x(), y = lm.y(), z = lm.z())
+        }
 
         updateScreenBounds()
         val config = AirHandMouseController.currentConfig()
-        val update = tracker.processLandmarks(
-            palmX = palm.x(),
-            palmY = palm.y(),
-            indexTipX = indexTip.x(),
-            indexTipY = indexTip.y(),
-            thumbTipX = thumbTip.x(),
-            thumbTipY = thumbTip.y(),
+        val nowMs = SystemClock.uptimeMillis()
+        val update = tracker.processHandLandmarks(
+            landmarks = points,
             screenWidth = screenWidthPx.toFloat(),
             screenHeight = screenHeightPx.toFloat(),
             density = density,
+            timestampMs = nowMs,
             config = config,
         )
 
         AirHandMouseController.onHandStateUpdated(
             handDetected = true,
             isPinched = update.isPinched,
+            mode = update.mode,
+            gestureLabel = update.gestureEvent?.badgeLabel,
         )
 
         mainHandler.post {
@@ -361,19 +361,69 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
                 cursorY = update.cursorY
                 moveReticleWindow(cursorX, cursorY)
             }
-            reticleView?.setTrackingActive(active = true, pinched = update.isPinched)
-            if (update.pinchTriggered) {
-                reticleView?.triggerClickPulse()
-                ZioGestureAccessibilityService.performTap(cursorX, cursorY)
+            reticleView?.setTrackingState(
+                active = true,
+                pinched = update.isPinched,
+                mode = update.mode,
+                preferBadgeOnLeft = cursorX > screenWidthPx * 0.65f,
+            )
+            update.gestureEvent?.let { event ->
+                reticleView?.triggerGestureFeedback(
+                    label = event.badgeLabel,
+                    showClickPulse = event is AirGestureEvent.Tap || event is AirGestureEvent.LongPress,
+                )
+                dispatchAirGesture(event)
             }
+        }
+    }
+
+    private fun dispatchAirGesture(event: AirGestureEvent) {
+        val w = screenWidthPx.toFloat()
+        val h = screenHeightPx.toFloat()
+        when (event) {
+            is AirGestureEvent.Tap -> ZioGestureAccessibilityService.performTap(event.x, event.y)
+            is AirGestureEvent.LongPress -> ZioGestureAccessibilityService.performLongPress(event.x, event.y)
+            AirGestureEvent.ScrollDown -> ZioGestureAccessibilityService.performSwipe(
+                startX = w * 0.5f,
+                startY = h * 0.72f,
+                endX = w * 0.5f,
+                endY = h * 0.28f,
+                durationMs = ZioGestureAccessibilityService.DEFAULT_SWIPE_DURATION_MS,
+            )
+            AirGestureEvent.ScrollUp -> ZioGestureAccessibilityService.performSwipe(
+                startX = w * 0.5f,
+                startY = h * 0.28f,
+                endX = w * 0.5f,
+                endY = h * 0.72f,
+                durationMs = ZioGestureAccessibilityService.DEFAULT_SWIPE_DURATION_MS,
+            )
+            AirGestureEvent.SwipeLeft -> ZioGestureAccessibilityService.performSwipe(
+                startX = w * 0.80f,
+                startY = h * 0.5f,
+                endX = w * 0.20f,
+                endY = h * 0.5f,
+                durationMs = ZioGestureAccessibilityService.DEFAULT_SWIPE_DURATION_MS,
+            )
+            AirGestureEvent.SwipeRight -> ZioGestureAccessibilityService.performSwipe(
+                startX = w * 0.20f,
+                startY = h * 0.5f,
+                endX = w * 0.80f,
+                endY = h * 0.5f,
+                durationMs = ZioGestureAccessibilityService.DEFAULT_SWIPE_DURATION_MS,
+            )
+            AirGestureEvent.Back -> ZioGestureAccessibilityService.performBack()
+            AirGestureEvent.Home -> ZioGestureAccessibilityService.performHome()
+            AirGestureEvent.Recents -> ZioGestureAccessibilityService.performRecents()
         }
     }
 
     private fun attachCursorOverlay() {
         if (overlayAttached || !canDrawOverlays()) return
         val wm = windowManager ?: return
-        val viewSizePx = (RETICLE_WINDOW_DP * density).roundToInt()
-        val halfSize = viewSizePx / 2
+        val viewW = (RETICLE_WINDOW_W_DP * density).roundToInt()
+        val viewH = (RETICLE_WINDOW_H_DP * density).roundToInt()
+        val halfW = viewW / 2
+        val halfH = viewH / 2
 
         val view = AirCursorReticleView(this)
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -384,8 +434,8 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
         }
 
         val params = WindowManager.LayoutParams(
-            viewSizePx,
-            viewSizePx,
+            viewW,
+            viewH,
             windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -394,8 +444,11 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (cursorX - halfSize).roundToInt()
-            y = (cursorY - halfSize).roundToInt()
+            x = (cursorX - halfW).roundToInt()
+            y = (cursorY - halfH).roundToInt()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
 
         try {
@@ -415,9 +468,10 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
         val wm = windowManager ?: return
         val view = reticleView ?: return
         val params = reticleParams ?: return
-        val halfSize = params.width / 2
-        params.x = (x - halfSize).roundToInt()
-        params.y = (y - halfSize).roundToInt()
+        val halfW = params.width / 2
+        val halfH = params.height / 2
+        params.x = (x - halfW).roundToInt()
+        params.y = (y - halfH).roundToInt()
         try {
             wm.updateViewLayout(view, params)
         } catch (_: Exception) {
@@ -531,19 +585,26 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
         const val ACTION_STOP = "com.example.accessibility.ACTION_STOP_AIR_CURSOR"
         private const val CHANNEL_ID = "zio_air_hand_mouse_channel"
         private const val NOTIFICATION_ID = 4190
-        private const val RETICLE_WINDOW_DP = 84
+        private const val RETICLE_WINDOW_W_DP = 188
+        private const val RETICLE_WINDOW_H_DP = 92
     }
 }
 
 /**
- * Lightweight MK.II glowing amber/gold reticle cursor View with expanding gold click ripple.
+ * Lightweight MK.II glowing amber/gold reticle cursor View with expanding click ripple
+ * and brief glowing gesture feedback badge (`TAP`, `HOLD`, `SCROLL ↑`, `BACK`, `HOME`, etc.).
  */
 private class AirCursorReticleView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density.coerceAtLeast(1f)
     private var trackingActive = false
     private var pinched = false
+    private var activeMode = AirHandMode.CURSOR
+    private var preferBadgeOnLeft = false
+
     private var clickPulseStartMs = 0L
+    private var feedbackLabel: String = ""
+    private var feedbackStartMs = 0L
 
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -556,17 +617,46 @@ private class AirCursorReticleView(context: Context) : View(context) {
     private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
+    private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.4f * density
+    }
+    private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 11f * density
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val badgeRect = RectF()
 
-    fun setTrackingActive(active: Boolean, pinched: Boolean) {
-        if (this.trackingActive != active || this.pinched != pinched) {
+    fun setTrackingState(
+        active: Boolean,
+        pinched: Boolean,
+        mode: AirHandMode,
+        preferBadgeOnLeft: Boolean,
+    ) {
+        if (this.trackingActive != active ||
+            this.pinched != pinched ||
+            this.activeMode != mode ||
+            this.preferBadgeOnLeft != preferBadgeOnLeft
+        ) {
             this.trackingActive = active
             this.pinched = pinched
+            this.activeMode = mode
+            this.preferBadgeOnLeft = preferBadgeOnLeft
             invalidate()
         }
     }
 
-    fun triggerClickPulse() {
-        clickPulseStartMs = SystemClock.uptimeMillis()
+    fun triggerGestureFeedback(label: String, showClickPulse: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        feedbackLabel = label
+        feedbackStartMs = now
+        if (showClickPulse) {
+            clickPulseStartMs = now
+        }
         invalidate()
     }
 
@@ -583,7 +673,7 @@ private class AirCursorReticleView(context: Context) : View(context) {
             cy,
             glowR,
             intArrayOf(
-                Color.argb((120 * alphaScale).roundToInt(), 255, 179, 0),
+                Color.argb((125 * alphaScale).roundToInt(), 255, 179, 0),
                 Color.TRANSPARENT,
             ),
             null,
@@ -591,10 +681,18 @@ private class AirCursorReticleView(context: Context) : View(context) {
         )
         canvas.drawCircle(cx, cy, glowR, glowPaint)
 
-        // Outer MK.II tactical reticle ring + 4 crosshair ticks
-        val ringR = (if (pinched) 11f else 15f) * density
-        ringPaint.color = Color.argb((235 * alphaScale).roundToInt(), 255, 193, 7)
-        ringPaint.strokeWidth = 2.2f * density
+        // Outer MK.II tactical reticle ring + crosshair ticks (highlights during two-finger scroll lock)
+        val ringR = when {
+            pinched -> 11f
+            activeMode == AirHandMode.TWO_FINGER_SCROLL -> 17f
+            else -> 15f
+        } * density
+        ringPaint.color = when (activeMode) {
+            AirHandMode.TWO_FINGER_SCROLL -> Color.argb((245 * alphaScale).roundToInt(), 255, 224, 130)
+            AirHandMode.FIST_HOLDING -> Color.argb((245 * alphaScale).roundToInt(), 255, 160, 0)
+            else -> Color.argb((235 * alphaScale).roundToInt(), 255, 193, 7)
+        }
+        ringPaint.strokeWidth = (if (activeMode == AirHandMode.TWO_FINGER_SCROLL) 2.6f else 2.2f) * density
         canvas.drawCircle(cx, cy, ringR, ringPaint)
 
         val tickInner = ringR + 2.5f * density
@@ -604,7 +702,7 @@ private class AirCursorReticleView(context: Context) : View(context) {
         canvas.drawLine(cx, cy - tickOuter, cx, cy - tickInner, ringPaint)
         canvas.drawLine(cx, cy + tickInner, cx, cy + tickOuter, ringPaint)
 
-        // Bright gold inner cursor point
+        // Inner dot
         corePaint.color = if (pinched) {
             Color.argb(255, 255, 243, 176)
         } else {
@@ -612,9 +710,12 @@ private class AirCursorReticleView(context: Context) : View(context) {
         }
         canvas.drawCircle(cx, cy, (if (pinched) 5.5f else 4.2f) * density, corePaint)
 
-        // Expanding gold pulse ring when pinch click fires
+        var needsNextFrame = false
+        val now = SystemClock.uptimeMillis()
+
+        // Expanding gold pulse ring on click/hold
         if (clickPulseStartMs > 0L) {
-            val elapsed = SystemClock.uptimeMillis() - clickPulseStartMs
+            val elapsed = now - clickPulseStartMs
             val durationMs = 280L
             if (elapsed <= durationMs) {
                 val t = (elapsed.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -623,10 +724,48 @@ private class AirCursorReticleView(context: Context) : View(context) {
                 pulsePaint.color = Color.argb(pulseAlpha, 255, 215, 64)
                 pulsePaint.strokeWidth = (3.4f - 1.8f * t) * density
                 canvas.drawCircle(cx, cy, pulseRadius, pulsePaint)
-                postInvalidateOnAnimation()
+                needsNextFrame = true
             } else {
                 clickPulseStartMs = 0L
             }
+        }
+
+        // Glowing amber gesture feedback badge beside reticle (fades out after ~900ms)
+        if (feedbackLabel.isNotEmpty() && feedbackStartMs > 0L) {
+            val elapsed = now - feedbackStartMs
+            val durationMs = 900L
+            if (elapsed <= durationMs) {
+                val fadeT = ((elapsed - 520L).coerceAtLeast(0L).toFloat() / 380f).coerceIn(0f, 1f)
+                val badgeAlphaScale = 1f - fadeT
+                val textW = badgeTextPaint.measureText(feedbackLabel)
+                val pillW = (textW + 16f * density).coerceAtLeast(40f * density)
+                val pillH = 22f * density
+                val gap = 24f * density
+
+                val left = if (preferBadgeOnLeft) cx - gap - pillW else cx + gap
+                val top = cy - pillH * 0.5f
+                badgeRect.set(left, top, left + pillW, top + pillH)
+
+                badgeBgPaint.color = Color.argb((225 * badgeAlphaScale).roundToInt(), 16, 13, 8)
+                badgeBorderPaint.color = Color.argb((235 * badgeAlphaScale).roundToInt(), 255, 193, 7)
+                badgeTextPaint.color = Color.argb((255 * badgeAlphaScale).roundToInt(), 255, 224, 130)
+
+                val cornerR = 8f * density
+                canvas.drawRoundRect(badgeRect, cornerR, cornerR, badgeBgPaint)
+                canvas.drawRoundRect(badgeRect, cornerR, cornerR, badgeBorderPaint)
+
+                val fm = badgeTextPaint.fontMetrics
+                val baseline = badgeRect.centerY() - (fm.ascent + fm.descent) * 0.5f
+                canvas.drawText(feedbackLabel, badgeRect.centerX(), baseline, badgeTextPaint)
+                needsNextFrame = true
+            } else {
+                feedbackLabel = ""
+                feedbackStartMs = 0L
+            }
+        }
+
+        if (needsNextFrame) {
+            postInvalidateOnAnimation()
         }
     }
 }
