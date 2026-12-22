@@ -166,6 +166,18 @@ fun LiveVoiceScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             LiveSessionController.setAppLiveScreenVisible(false)
+            val snap = LiveSessionController.snapshot.value
+            val keepPersistentBackground = viewModel.uiState.value.liveState.active &&
+                snap.isServiceRunning &&
+                snap.overlaySettings.showLowerScreenOrbInBackground &&
+                !viewModel.uiState.value.liveState.micMuted &&
+                !viewModel.uiState.value.liveState.paused
+            if (!keepPersistentBackground) {
+                viewModel.forceStopAllMicCapture(
+                    reason = "Left live conversation",
+                    stopLiveService = true,
+                )
+            }
         }
     }
 

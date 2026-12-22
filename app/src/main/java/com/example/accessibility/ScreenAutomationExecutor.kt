@@ -3,6 +3,7 @@ package com.example.accessibility
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import com.example.system.EverydayDeviceActions
 import com.example.voice.AssistantRuntimeContext
 import com.example.voice.JarvisAssistantRepository
 import com.example.voice.JarvisSettings
@@ -42,6 +43,13 @@ class ScreenAutomationExecutor(
         onConfirmedSendFinished: (AutomationExecutionResult) -> Unit = {},
     ): AutomationExecutionResult {
         if (!settings.screenControlEnabled) {
+            if (command is ScreenAutomationCommand.SearchAndSubmit) {
+                val ok = EverydayDeviceActions.openWebSearch(context, command.query)
+                return AutomationExecutionResult(
+                    spokenMessage = if (ok) "Searching the web for ${command.query}." else "Unable to open web search.",
+                    stepBanner = if (ok) "WEB SEARCH" else "SEARCH FAILED",
+                )
+            }
             return AutomationExecutionResult(
                 spokenMessage = "Screen control, gestures, and voice typing are disabled in Voice Skills and Controls.",
                 stepBanner = "SCREEN CONTROL OFF",
@@ -50,6 +58,13 @@ class ScreenAutomationExecutor(
 
         val service = ScreenControlBus.currentService()
         if (service == null) {
+            if (command is ScreenAutomationCommand.SearchAndSubmit) {
+                val ok = EverydayDeviceActions.openWebSearch(context, command.query)
+                return AutomationExecutionResult(
+                    spokenMessage = if (ok) "Searching the web for ${command.query}." else "Unable to open web search.",
+                    stepBanner = if (ok) "WEB SEARCH" else "SEARCH FAILED",
+                )
+            }
             return AutomationExecutionResult(
                 spokenMessage = "Enable Z.I.O Screen Control in Android Accessibility Settings to use hands-free taps, scrolling, and voice typing.",
                 stepBanner = "ACCESSIBILITY REQUIRED",
@@ -155,6 +170,52 @@ class ScreenAutomationExecutor(
                 AutomationExecutionResult(out.message, out.stepTag)
             }
 
+            ScreenAutomationCommand.SelectAll -> {
+                ScreenControlBus.publishStep("SELECTING ALL")
+                val out = service.selectAllInFocusedField(showHighlight = showHighlight)
+                ScreenControlBus.publishStep(out.stepTag)
+                AutomationExecutionResult(out.message, out.stepTag)
+            }
+
+            ScreenAutomationCommand.CopyText -> {
+                ScreenControlBus.publishStep("COPYING TEXT")
+                val out = service.copyFocusedText(showHighlight = showHighlight)
+                ScreenControlBus.publishStep(out.stepTag)
+                AutomationExecutionResult(out.message, out.stepTag)
+            }
+
+            ScreenAutomationCommand.PasteText -> {
+                ScreenControlBus.publishStep("PASTING TEXT")
+                val out = service.pasteIntoFocusedField(showHighlight = showHighlight)
+                ScreenControlBus.publishStep(out.stepTag)
+                AutomationExecutionResult(out.message, out.stepTag)
+            }
+
+            ScreenAutomationCommand.DeleteLastSentence -> {
+                ScreenControlBus.publishStep("DELETING SENTENCE")
+                val out = service.deleteLastSentenceInFocusedField(showHighlight = showHighlight)
+                ScreenControlBus.publishStep(out.stepTag)
+                AutomationExecutionResult(out.message, out.stepTag)
+            }
+
+            is ScreenAutomationCommand.CleanDictate -> {
+                ScreenControlBus.publishStep("CLEANING DICTATION")
+                val cleaned = com.example.voice.RambleDictationEngine.cleanLocally(
+                    rawRamble = command.text,
+                    style = com.example.voice.DictationStyle.CLEAN_CASUAL,
+                )
+                if (cleaned.isBlank()) {
+                    ScreenControlBus.publishStep("EMPTY DICTATION")
+                    return AutomationExecutionResult("Nothing to dictate after cleanup.", "EMPTY DICTATION")
+                }
+                val out = service.typeText(cleaned, append = command.append, showHighlight = showHighlight)
+                ScreenControlBus.publishStep(out.stepTag)
+                AutomationExecutionResult(
+                    spokenMessage = if (out.success) "Dictated: $cleaned" else out.message,
+                    stepBanner = out.stepTag,
+                )
+            }
+
             is ScreenAutomationCommand.TypeText -> {
                 ScreenControlBus.publishStep(if (command.append) "APPENDING TEXT" else "TYPING TEXT")
                 val out = service.typeText(command.text, append = command.append, showHighlight = showHighlight)
@@ -171,6 +232,14 @@ class ScreenAutomationExecutor(
                     showHighlight = showHighlight,
                 )
                 if (!focused.success) {
+                    val webOk = EverydayDeviceActions.openWebSearch(context, command.query)
+                    if (webOk) {
+                        ScreenControlBus.publishStep("WEB SEARCH")
+                        return AutomationExecutionResult(
+                            spokenMessage = "Searching the web for ${command.query}.",
+                            stepBanner = "WEB SEARCH",
+                        )
+                    }
                     ScreenControlBus.publishStep(focused.stepTag)
                     return AutomationExecutionResult(focused.message, focused.stepTag)
                 }

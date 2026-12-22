@@ -9,6 +9,29 @@ data class HandLandmarkPoint(
     val z: Float = 0f,
 )
 
+enum class PowerOffSign(val label: String, val chipLabel: String) {
+    ROCK_ON("Rock-On 🤘", "Rock-On 🤘"),
+    PEACE("Peace ✌️", "Peace ✌️"),
+    OFF("Off", "Off");
+
+    companion object {
+        fun fromName(raw: String?): PowerOffSign =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ROCK_ON
+    }
+}
+
+enum class AirHandNoHandIdleOption(val seconds: Int, val label: String) {
+    OFF(0, "Off"),
+    SEC_30(30, "30s"),
+    SEC_60(60, "60s"),
+    SEC_120(120, "120s");
+
+    companion object {
+        fun fromSeconds(seconds: Int): AirHandNoHandIdleOption =
+            entries.firstOrNull { it.seconds == seconds } ?: SEC_60
+    }
+}
+
 data class AirHandMouseConfig(
     val margin: Float = DEFAULT_MARGIN,
     val emaAlpha: Float = DEFAULT_EMA_ALPHA,
@@ -18,6 +41,9 @@ data class AirHandMouseConfig(
     val releaseThresholdFloor: Float = DEFAULT_RELEASE_THRESHOLD_FLOOR,
     val extraGesturesEnabled: Boolean = true,
     val invertScrollDirection: Boolean = false,
+    val powerOffSign: PowerOffSign = PowerOffSign.ROCK_ON,
+    val powerOffHoldMs: Long = DEFAULT_POWER_OFF_HOLD_MS,
+    val powerOffJitterGraceMs: Long = DEFAULT_POWER_OFF_JITTER_GRACE_MS,
     val dragSlop: Float = DEFAULT_DRAG_SLOP,
     val tapMaxDurationMs: Long = DEFAULT_TAP_MAX_DURATION_MS,
     val longPressHoldMs: Long = DEFAULT_LONG_PRESS_HOLD_MS,
@@ -39,6 +65,9 @@ data class AirHandMouseConfig(
         const val DEFAULT_TAP_MAX_DURATION_MS = 500L
         const val DEFAULT_LONG_PRESS_HOLD_MS = 600L
         const val DEFAULT_FIST_HOLD_MS = 750L
+        const val DEFAULT_POWER_OFF_HOLD_MS = 1200L
+        const val DEFAULT_POWER_OFF_JITTER_GRACE_MS = 180L
+        const val DEFAULT_NO_HAND_IDLE_TIMEOUT_SEC = 60
         const val DEFAULT_SCROLL_SWIPE_COOLDOWN_MS = 320L
         const val DEFAULT_GESTURE_COOLDOWN_MS = 500L
         const val DEFAULT_TAP_COOLDOWN_MS = 250L
@@ -60,6 +89,7 @@ enum class AirHandMode {
     DRAGGING,
     LONG_PRESSED,
     FIST_HOLDING,
+    POWER_OFF_HOLDING,
 }
 
 sealed class AirGestureEvent(val badgeLabel: String) {
@@ -73,6 +103,7 @@ sealed class AirGestureEvent(val badgeLabel: String) {
     data object Back : AirGestureEvent("BACK")
     data object Home : AirGestureEvent("HOME")
     data object Recents : AirGestureEvent("RECENTS")
+    data object PowerOff : AirGestureEvent("POWER OFF")
 }
 
 data class AirCursorUpdate(
@@ -85,11 +116,13 @@ data class AirCursorUpdate(
     val pinchState: PinchState = PinchState.IDLE,
     val mode: AirHandMode = AirHandMode.CURSOR,
     val gestureEvent: AirGestureEvent? = null,
+    val powerOffProgress: Float = 0f,
 )
 
 /**
  * Pure Kotlin tracking & Pinch-and-Drag controller for Air Hand Mouse:
  * - Open palm (Landmark 9) mirrored horizontally, 0.18f margin, EMA smoothing & 4dp deadzone
+ * - Selectable tilt-tolerant Power-Off hand sign (Rock-On or Peace, held 1200ms with 180ms jitter grace)
  * - Index (8) + Thumb (4) Pinch & Drag state machine (IDLE -> PINCH_PENDING -> DRAGGING / LONG_PRESSED):
  *   - Release from PINCH_PENDING (<500ms) -> TAP at frozen startCursorX/Y
  *   - Hold steady (>600ms without exceeding 0.032f drag slop) -> HOLD (Long Press) at startCursorX/Y
@@ -129,6 +162,12 @@ class AirHandMouseTracker {
     // Cooldown across discrete nav gestures (Back/Recents/Home)
     private var lastNavGestureMs = -10_000L
 
+    // Selectable Power-Off sign (Rock-On / Peace) hold state
+    private var powerOffStartMs = -1L
+    private var powerOffLastMatchMs = 0L
+    private var powerOffLastProgress = 0f
+    private var powerOffFired = false
+
     fun reset() {
         hasInitialPoint = false
         smoothedX = 0f
@@ -144,6 +183,14 @@ class AirHandMouseTracker {
         fistStartMs = -1L
         fistHomeFired = false
         lastNavGestureMs = -10_000L
+        resetPowerOffState()
+    }
+
+    private fun resetPowerOffState() {
+        powerOffStartMs = -1L
+        powerOffLastMatchMs = 0L
+        powerOffLastProgress = 0f
+        powerOffFired = false
     }
 
     private fun clearPinchState() {
@@ -265,6 +312,75 @@ class AirHandMouseTracker {
             committedY = targetY
             hasInitialPoint = true
             shouldMove = true
+        }
+
+        // 1b. Selectable Power-Off Hand Sign (Rock-On / Peace) — pauses cursor & suppresses all other gestures while locked
+        if (config.powerOffSign != PowerOffSign.OFF) {
+            val poseMatched = matchesPowerOffSign(landmarks, config.powerOffSign)
+            if (poseMatched) {
+                if (powerOffStartMs < 0L) {
+                    powerOffStartMs = timestampMs
+                    powerOffFired = false
+                }
+                powerOffLastMatchMs = timestampMs
+                val heldMs = (timestampMs - powerOffStartMs).coerceAtLeast(0L)
+                val progress = (heldMs.toFloat() / config.powerOffHoldMs.coerceAtLeast(1L).toFloat())
+                    .coerceIn(0f, 1f)
+                powerOffLastProgress = progress
+
+                // Suppress Tap, Long Press, Pinch Drag, Back, Recents, and Closed-Fist Home
+                clearPinchState()
+                isMiddlePinched = false
+                isRingPinched = false
+                fistStartMs = -1L
+                fistHomeFired = false
+
+                var powerOffEvent: AirGestureEvent? = null
+                if (!powerOffFired && heldMs >= config.powerOffHoldMs) {
+                    powerOffFired = true
+                    powerOffEvent = AirGestureEvent.PowerOff
+                }
+                return AirCursorUpdate(
+                    cursorX = committedX.coerceIn(0f, safeW),
+                    cursorY = committedY.coerceIn(0f, safeH),
+                    shouldMoveCursor = false,
+                    pinchTriggered = false,
+                    isPinched = false,
+                    pinchDistance = indexPinchDist,
+                    pinchState = PinchState.IDLE,
+                    mode = AirHandMode.POWER_OFF_HOLDING,
+                    gestureEvent = powerOffEvent,
+                    powerOffProgress = if (powerOffEvent != null) 1f else progress,
+                )
+            } else if (powerOffStartMs >= 0L && !powerOffFired) {
+                val gapMs = (timestampMs - powerOffLastMatchMs).coerceAtLeast(0L)
+                if (gapMs <= config.powerOffJitterGraceMs) {
+                    // Single-frame jitter grace: keep cursor frozen & other gestures suppressed
+                    clearPinchState()
+                    isMiddlePinched = false
+                    isRingPinched = false
+                    fistStartMs = -1L
+                    fistHomeFired = false
+                    return AirCursorUpdate(
+                        cursorX = committedX.coerceIn(0f, safeW),
+                        cursorY = committedY.coerceIn(0f, safeH),
+                        shouldMoveCursor = false,
+                        pinchTriggered = false,
+                        isPinched = false,
+                        pinchDistance = indexPinchDist,
+                        pinchState = PinchState.IDLE,
+                        mode = AirHandMode.POWER_OFF_HOLDING,
+                        gestureEvent = null,
+                        powerOffProgress = powerOffLastProgress.coerceIn(0f, 0.99f),
+                    )
+                } else {
+                    resetPowerOffState()
+                }
+            } else {
+                resetPowerOffState()
+            }
+        } else {
+            resetPowerOffState()
         }
 
         // 2. Active Pinch & Drag State Machine (Index 8 + Thumb 4)
@@ -605,5 +721,68 @@ class AirHandMouseTracker {
 
         private const val FIST_CURL_RATIO = 1.15f
         private const val FIST_THUMB_PALM_RATIO = 0.55f
+
+        // Tilt-tolerant distance-from-wrist ratios for Rock-On & Peace power-off signs
+        private const val ROCK_INDEX_EXTEND_RATIO = 1.15f
+        private const val ROCK_PINKY_EXTEND_RATIO = 1.12f
+        private const val ROCK_MIDDLE_CURL_RATIO = 1.10f
+        private const val ROCK_RING_CURL_RATIO = 1.10f
+
+        private const val PEACE_INDEX_EXTEND_RATIO = 1.15f
+        private const val PEACE_MIDDLE_EXTEND_RATIO = 1.15f
+        private const val PEACE_V_SEPARATION_RATIO = 0.18f
+        private const val PEACE_RING_CURL_RATIO = 1.12f
+        private const val PEACE_PINKY_CURL_RATIO = 1.12f
+
+        fun matchesPowerOffSign(
+            landmarks: List<HandLandmarkPoint>,
+            sign: PowerOffSign,
+        ): Boolean {
+            if (sign == PowerOffSign.OFF || landmarks.size < MIN_LANDMARK_COUNT) return false
+            val wrist = landmarks[LANDMARK_WRIST]
+            val indexPip = landmarks[LANDMARK_INDEX_PIP]
+            val indexTip = landmarks[LANDMARK_INDEX_TIP]
+            val palm = landmarks[LANDMARK_PALM_CENTER]
+            val middlePip = landmarks[LANDMARK_MIDDLE_PIP]
+            val middleTip = landmarks[LANDMARK_MIDDLE_TIP]
+            val ringPip = landmarks[LANDMARK_RING_PIP]
+            val ringTip = landmarks[LANDMARK_RING_TIP]
+            val pinkyPip = landmarks[LANDMARK_PINKY_PIP]
+            val pinkyTip = landmarks[LANDMARK_PINKY_TIP]
+
+            val handSize = dist(wrist, palm).coerceAtLeast(0.05f)
+            val dIndexTip = dist(indexTip, wrist)
+            val dIndexPip = dist(indexPip, wrist)
+            val dMiddleTip = dist(middleTip, wrist)
+            val dMiddlePip = dist(middlePip, wrist)
+            val dRingTip = dist(ringTip, wrist)
+            val dRingPip = dist(ringPip, wrist)
+            val dPinkyTip = dist(pinkyTip, wrist)
+            val dPinkyPip = dist(pinkyPip, wrist)
+
+            return when (sign) {
+                PowerOffSign.ROCK_ON -> {
+                    // Thumb position intentionally ignored so both thumb-in and thumb-out Rock-On work reliably.
+                    dIndexTip > dIndexPip * ROCK_INDEX_EXTEND_RATIO &&
+                        dPinkyTip > dPinkyPip * ROCK_PINKY_EXTEND_RATIO &&
+                        dMiddleTip < dMiddlePip * ROCK_MIDDLE_CURL_RATIO &&
+                        dRingTip < dRingPip * ROCK_RING_CURL_RATIO
+                }
+
+                PowerOffSign.PEACE -> {
+                    val vSpread = dist(indexTip, middleTip)
+                    dIndexTip > dIndexPip * PEACE_INDEX_EXTEND_RATIO &&
+                        dMiddleTip > dMiddlePip * PEACE_MIDDLE_EXTEND_RATIO &&
+                        vSpread > handSize * PEACE_V_SEPARATION_RATIO &&
+                        dRingTip < dRingPip * PEACE_RING_CURL_RATIO &&
+                        dPinkyTip < dPinkyPip * PEACE_PINKY_CURL_RATIO
+                }
+
+                PowerOffSign.OFF -> false
+            }
+        }
+
+        private fun dist(a: HandLandmarkPoint, b: HandLandmarkPoint): Float =
+            hypot(a.x - b.x, a.y - b.y)
     }
 }

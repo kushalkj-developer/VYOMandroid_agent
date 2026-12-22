@@ -800,6 +800,81 @@ fun MotionGestureSubBranch(
     val palette = LocalOrbPalette.current
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        HudSectionLabel(stringResource(R.string.voice_nav_automation_section_title))
+        HudGlassCard(modifier = Modifier.testTag("voice_nav_automation_card")) {
+            val a11yReady = viewModel.hasGestureAccessibilityEnabled()
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.voice_nav_automation_card_title),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextBody,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (a11yReady) palette.accent.copy(alpha = 0.16f) else MutedDark,
+                        border = BorderStroke(
+                            1.dp,
+                            if (a11yReady) palette.accent.copy(alpha = 0.55f) else BorderSubtle,
+                        ),
+                    ) {
+                        Text(
+                            text = if (a11yReady) "A11Y ACTIVE" else "A11Y SETUP",
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.1.sp),
+                            color = if (a11yReady) palette.accent else TextMuted,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("voice_nav_a11y_status_badge"),
+                        )
+                    }
+                }
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.voice_nav_auto_skip_ads_title),
+                    subtitle = stringResource(R.string.voice_nav_auto_skip_ads_desc),
+                    checked = settings.autoSkipYouTubeAdsEnabled,
+                    onCheckedChange = viewModel::setAutoSkipYouTubeAdsEnabled,
+                    tag = "auto_skip_yt_ads_switch",
+                )
+
+                Text(
+                    text = if (settings.autoSkipYouTubeAdsEnabled) {
+                        "Status: Active — watches com.google.android.youtube only (1.5s debounce)"
+                    } else {
+                        "Status: Off — say \"skip ad\" manually whenever you want"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (settings.autoSkipYouTubeAdsEnabled) palette.accent else TextMuted,
+                    modifier = Modifier.testTag("auto_skip_yt_ads_status"),
+                )
+
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.voice_nav_continuous_title),
+                    subtitle = stringResource(R.string.voice_nav_continuous_desc),
+                    checked = settings.continuousVoiceNavEnabled,
+                    onCheckedChange = viewModel::setContinuousVoiceNavEnabled,
+                    tag = "continuous_voice_nav_switch",
+                )
+
+                Text(
+                    text = if (settings.continuousVoiceNavEnabled) {
+                        "Status: 6s rapid chaining enabled (respects Mute & End Session)"
+                    } else {
+                        "Status: Single command mode"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (settings.continuousVoiceNavEnabled) palette.accent else TextMuted,
+                    modifier = Modifier.testTag("continuous_voice_nav_status"),
+                )
+            }
+        }
+
         HudSectionLabel(stringResource(R.string.air_mouse_section_title))
         AirHandMouseCard(state = state, viewModel = viewModel)
 

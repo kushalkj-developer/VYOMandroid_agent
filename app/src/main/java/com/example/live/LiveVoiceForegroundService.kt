@@ -182,6 +182,7 @@ class LiveVoiceForegroundService : Service() {
         }
 
         if (action == LiveSessionController.ACTION_END_LIVE) {
+            LiveSessionController.setMicSessionActive(false)
             LiveSessionController.handleNotificationAction(action)
             tearDownAndStopSelf()
             return START_NOT_STICKY
@@ -262,6 +263,8 @@ class LiveVoiceForegroundService : Service() {
     }
 
     private fun tearDownAndStopSelf() {
+        LiveSessionController.setMicSessionActive(false)
+        mainHandler.removeCallbacksAndMessages(null)
         stopStandaloneEngine()
         overlay?.hide()
         try {
@@ -359,7 +362,8 @@ class LiveVoiceForegroundService : Service() {
         standaloneTts = JarvisTtsEngine(
             context = this,
             onQueueFinished = {
-                if (!LiveSessionController.hasAttachedHost() &&
+                if (LiveSessionController.isMicAllowed() &&
+                    !LiveSessionController.hasAttachedHost() &&
                     LiveSessionController.snapshot.value.phase == LiveSessionPhase.SPEAKING
                 ) {
                     LiveSessionController.transitionTo(LiveSessionPhase.LISTENING, "Listening…")
@@ -373,11 +377,14 @@ class LiveVoiceForegroundService : Service() {
         standaloneNeuralTts = JarvisNeuralTtsClient(
             context = this,
             onSpeakingChanged = { speaking ->
-                if (speaking) LiveSessionController.transitionTo(LiveSessionPhase.SPEAKING)
+                if (speaking && LiveSessionController.isMicAllowed()) {
+                    LiveSessionController.transitionTo(LiveSessionPhase.SPEAKING)
+                }
             },
             onAudioLevel = { level -> LiveSessionController.updateAudioLevel(level) },
             onQueueFinished = {
-                if (!LiveSessionController.hasAttachedHost() &&
+                if (LiveSessionController.isMicAllowed() &&
+                    !LiveSessionController.hasAttachedHost() &&
                     LiveSessionController.snapshot.value.phase == LiveSessionPhase.SPEAKING
                 ) {
                     LiveSessionController.transitionTo(LiveSessionPhase.LISTENING, "Listening…")
@@ -385,7 +392,9 @@ class LiveVoiceForegroundService : Service() {
                 }
             },
             onFallbackSpeak = { fallback ->
-                standaloneTts?.enqueueChunk(fallback, flushExisting = false)
+                if (LiveSessionController.isMicAllowed()) {
+                    standaloneTts?.enqueueChunk(fallback, flushExisting = false)
+                }
             },
             customApiKeyProvider = { keyStore.loadKey() },
         )
@@ -411,10 +420,13 @@ class LiveVoiceForegroundService : Service() {
     }
 
     private fun startStandaloneRecognitionIfNeeded() {
+        if (!LiveSessionController.isMicAllowed()) return
         if (!hasRecordAudioPermission() || !SpeechRecognizer.isRecognitionAvailable(this)) return
         if (LiveSessionController.snapshot.value.phase != LiveSessionPhase.LISTENING) return
         stopStandaloneRecognition()
         mainHandler.post {
+            if (!LiveSessionController.isMicAllowed()) return@post
+            if (LiveSessionController.snapshot.value.phase != LiveSessionPhase.LISTENING) return@post
             try {
                 val rec = SpeechRecognizer.createSpeechRecognizer(this)
                 standaloneRecognizer = rec
@@ -430,19 +442,22 @@ class LiveVoiceForegroundService : Service() {
                         LiveSessionController.updateAudioLevel(0f)
                     }
                     override fun onError(error: Int) {
-                        if (LiveSessionController.snapshot.value.phase == LiveSessionPhase.LISTENING &&
+                        if (LiveSessionController.isMicAllowed() &&
+                            LiveSessionController.snapshot.value.phase == LiveSessionPhase.LISTENING &&
                             !LiveSessionController.hasAttachedHost()
                         ) {
                             mainHandler.postDelayed({ startStandaloneRecognitionIfNeeded() }, 350L)
                         }
                     }
                     override fun onPartialResults(partialResults: Bundle?) {
+                        if (!LiveSessionController.isMicAllowed()) return
                         val partial = partialResults
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull().orEmpty()
                         if (partial.isNotBlank()) LiveSessionController.updateCaption(partial)
                     }
                     override fun onResults(results: Bundle?) {
+                        if (!LiveSessionController.isMicAllowed()) return
                         val text = results
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()?.trim().orEmpty()
@@ -547,18 +562,30 @@ class LiveVoiceForegroundService : Service() {
     }
 
     private fun stopStandaloneRecognition() {
-        standaloneRecognizer?.let { rec ->
-            try {
-                rec.cancel()
-                rec.destroy()
-            } catch (_: Exception) {
-                // Already destroyed.
+        mainHandler.removeCallbacksAndMessages(null)
+        val rec = standaloneRecognizer
+        standaloneRecognizer = null
+        if (rec != null) {
+            val destroyAction = {
+                try {
+                    rec.cancel()
+                } catch (_: Exception) {
+                }
+                try {
+                    rec.destroy()
+                } catch (_: Exception) {
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                destroyAction()
+            } else {
+                mainHandler.post(destroyAction)
             }
         }
-        standaloneRecognizer = null
     }
 
     private fun stopStandaloneEngine() {
+        mainHandler.removeCallbacksAndMessages(null)
         standaloneTurnJob?.cancel()
         standaloneTurnJob = null
         stopStandaloneRecognition()

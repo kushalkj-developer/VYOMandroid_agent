@@ -41,6 +41,19 @@ object VoiceMacroParser {
         RegexOption.IGNORE_CASE,
     )
 
+    private val AI_SAVE_SUFFIX_REGEX = Regex(
+        """\s+(?:and\s+)?save(?:\s+(?:it|the\s+(?:response|answer|result)))?\s+(?:to|in|into)\s+(?:the\s+)?(?:console(?:\s+archive)?|vault|archive)[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ASK_AI_APP_REGEX = Regex(
+        """^(?:please\s+)?ask\s+(gemini|chatgpt|chat\s+gpt|perplexity)(?:\s+app)?(?:\s+to|\s*:|\s+about)?\s+(.+?)[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val OPEN_AI_AND_ASK_REGEX = Regex(
+        """^(?:please\s+)?open\s+(gemini|chatgpt|chat\s+gpt|perplexity)(?:\s+app)?\s+(?:and\s+)?(?:ask|prompt)(?:\s+it)?(?:\s+to|\s*:)?\s+(.+?)[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun parseBuiltIn(
         rawInput: String,
         whatsappEnabled: Boolean = true,
@@ -50,6 +63,8 @@ object VoiceMacroParser {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return null
         val lower = trimmed.lowercase(Locale.US)
+
+        parseCrossAppAiPrompt(trimmed)?.let { return it }
 
         if (whatsappEnabled) {
             parseWhatsApp(trimmed, lower)?.let { return it }
@@ -61,6 +76,26 @@ object VoiceMacroParser {
             parseGenericSearch(trimmed)?.let { return it }
         }
         return null
+    }
+
+    fun parseCrossAppAiPrompt(rawInput: String): AppMacroRequest.CrossAppAiPrompt? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
+        val match = OPEN_AI_AND_ASK_REGEX.find(trimmed) ?: ASK_AI_APP_REGEX.find(trimmed) ?: return null
+        val target = ExternalAiTarget.fromSpokenName(match.groupValues[1]) ?: return null
+        var promptBody = match.groupValues[2].trim()
+        val explicitSave = AI_SAVE_SUFFIX_REGEX.containsMatchIn(promptBody)
+        if (explicitSave) {
+            promptBody = promptBody.replace(AI_SAVE_SUFFIX_REGEX, "").trim()
+        }
+        promptBody = promptBody.trimEnd('.', '!', '?').trim()
+        if (promptBody.isEmpty()) return null
+        return AppMacroRequest.CrossAppAiPrompt(
+            target = target,
+            prompt = promptBody,
+            saveToConsole = true,
+            returnToZio = true,
+        )
     }
 
     private fun parseWhatsApp(trimmed: String, lower: String): AppMacroRequest.WhatsAppMessage? {

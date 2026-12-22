@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -20,7 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -28,11 +30,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Terminal
@@ -53,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,11 +73,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.system.ConsoleArchiveCodec
 import com.example.system.ConsoleBranch
+import com.example.system.ConsoleCategory
 import com.example.system.ConsoleEntry
 import com.example.system.ConsoleEntryKind
+import com.example.system.ConsoleTextMetrics
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.DestructiveRed
@@ -80,9 +89,10 @@ import com.example.ui.theme.MutedDark
 import com.example.ui.theme.TextBody
 import com.example.ui.theme.TextDim
 import com.example.ui.theme.TextMuted
-import com.example.ui.theme.VoidBlack
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VoiceUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -96,10 +106,20 @@ fun ConsoleArchiveContent(
 ) {
     val context = LocalContext.current
     val palette = LocalOrbPalette.current
+    val scope = rememberCoroutineScope()
+
     var searchQuery by remember { mutableStateOf("") }
     var selectedKind by remember { mutableStateOf<ConsoleEntryKind?>(null) }
     var pendingDeleteBranch by remember { mutableStateOf<ConsoleBranch?>(null) }
     var showClearAllDialog by remember { mutableStateOf(false) }
+    var showInputSheet by remember { mutableStateOf(false) }
+    var openReaderTarget by remember { mutableStateOf<Pair<String, String>?>(null) } // branchId to entryId
+    var largeCopyPayload by remember { mutableStateOf<Triple<String, String, String>?>(null) } // entryId, title, fullText
+    var pendingCreateDocEntry by remember { mutableStateOf<Pair<String, String>?>(null) } // entryId to title
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+    var isSearching by remember { mutableStateOf(false) }
+
+    val scratchpadDraft by viewModel.consoleScratchpadState.collectAsStateWithLifecycle()
 
     val expandedMap = remember { mutableStateMapOf<String, Boolean>() }
     val firstBranchId = state.consoleBranches.firstOrNull()?.id
@@ -109,12 +129,59 @@ fun ConsoleArchiveContent(
         }
     }
 
-    val filteredBranches = remember(state.consoleBranches, searchQuery, selectedKind) {
-        ConsoleArchiveCodec.filterBranches(
-            branches = state.consoleBranches,
-            query = searchQuery,
-            kindFilter = selectedKind,
-        )
+    var filteredBranches by remember { mutableStateOf(state.consoleBranches) }
+    LaunchedEffect(state.consoleBranches, searchQuery, selectedKind) {
+        if (searchQuery.isBlank()) {
+            isSearching = false
+            filteredBranches = ConsoleArchiveCodec.filterBranches(
+                branches = state.consoleBranches,
+                query = "",
+                kindFilter = selectedKind,
+            )
+        } else {
+            isSearching = true
+            delay(180L)
+            filteredBranches = viewModel.searchConsoleBranchesStreaming(
+                branches = state.consoleBranches,
+                query = searchQuery,
+                kindFilter = selectedKind,
+            )
+            isSearching = false
+        }
+    }
+
+    fun showFeedback(msg: String) {
+        statusBanner = msg
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    LaunchedEffect(statusBanner) {
+        if (statusBanner != null) {
+            delay(3_200L)
+            statusBanner = null
+        }
+    }
+
+    val openDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importDocumentUriToConsole(context, uri, sourceLabel = "File Import") { _, msg ->
+                showFeedback(msg)
+            }
+        }
+    }
+
+    val createDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        val pending = pendingCreateDocEntry
+        pendingCreateDocEntry = null
+        if (uri != null && pending != null) {
+            viewModel.writeConsoleEntryToDocumentUri(context, pending.first, uri) { _, msg ->
+                showFeedback(msg)
+            }
+        }
     }
 
     Column(
@@ -161,11 +228,14 @@ fun ConsoleArchiveContent(
                         val totalEntries = remember(state.consoleBranches) {
                             state.consoleBranches.sumOf { it.entries.size }
                         }
+                        val totalBytes = remember(state.consoleBranches) {
+                            state.consoleBranches.sumOf { b -> b.entries.sumOf { it.byteSize } }
+                        }
                         Text(
-                            text = stringResource(R.string.console_entries_count, totalEntries),
+                            text = "${stringResource(R.string.console_entries_count, totalEntries)} · ${ConsoleTextMetrics.formatByteSize(totalBytes)}",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFamily = FontFamily.Monospace,
-                                letterSpacing = 0.8.sp,
+                                letterSpacing = 0.6.sp,
                             ),
                             color = TextMuted,
                         )
@@ -174,10 +244,7 @@ fun ConsoleArchiveContent(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = {
-                            val newId = viewModel.startNewConsoleBranch()
-                            expandedMap[newId] = true
-                        },
+                        onClick = { showInputSheet = true },
                         modifier = Modifier.testTag("console_new_branch_button"),
                     ) {
                         Icon(
@@ -197,6 +264,24 @@ fun ConsoleArchiveContent(
                             tint = if (state.consoleBranches.isNotEmpty()) DestructiveRed else TextDim,
                         )
                     }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = statusBanner != null) {
+            statusBanner?.let { msg ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.container,
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                        color = palette.accent,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
                 }
             }
         }
@@ -249,7 +334,15 @@ fun ConsoleArchiveContent(
                 .testTag("console_search_input"),
         )
 
-        // Filter chips
+        if (isSearching) {
+            Text(
+                text = stringResource(R.string.console_search_streaming),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = palette.accent,
+            )
+        }
+
+        // Filter chips (includes Notes!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -286,6 +379,12 @@ fun ConsoleArchiveContent(
                 selected = selectedKind == ConsoleEntryKind.VISION,
                 onClick = { selectedKind = ConsoleEntryKind.VISION },
                 tag = "console_filter_vision",
+            )
+            ConsoleFilterChip(
+                label = stringResource(R.string.console_filter_notes),
+                selected = selectedKind == ConsoleEntryKind.NOTE,
+                onClick = { selectedKind = ConsoleEntryKind.NOTE },
+                tag = "console_filter_notes",
             )
             ConsoleFilterChip(
                 label = stringResource(R.string.console_filter_system),
@@ -368,11 +467,136 @@ fun ConsoleArchiveContent(
                         },
                         onShareBranch = { viewModel.shareConsoleBranch(context, branch) },
                         onRequestDeleteBranch = { pendingDeleteBranch = branch },
+                        onOpenEntry = { entry -> openReaderTarget = branch.id to entry.id },
+                        onAppendClipboardToEntry = { entry ->
+                            viewModel.appendClipboardToConsoleEntry(entry.id) { _, msg -> showFeedback(msg) }
+                        },
+                        onCopyEntry = { entry ->
+                            scope.launch {
+                                val full = viewModel.readConsoleEntryFullText(entry.id)
+                                val bytes = ConsoleTextMetrics.utf8ByteLength(full)
+                                if (bytes <= ConsoleTextMetrics.SAFE_CLIPBOARD_DIRECT_BYTES) {
+                                    val ok = copyTextSafelyToClipboard(context, branch.title, full)
+                                    showFeedback(
+                                        if (ok) "Copied ${ConsoleTextMetrics.formatByteSize(bytes)}."
+                                        else "Copy failed — open reader to export.",
+                                    )
+                                } else {
+                                    largeCopyPayload = Triple(entry.id, branch.title, full)
+                                }
+                            }
+                        },
                         onDeleteEntry = { entryId -> viewModel.deleteConsoleEntry(branch.id, entryId) },
                     )
                 }
             }
         }
+    }
+
+    if (showInputSheet) {
+        ConsoleVaultInputSheet(
+            onDismiss = { showInputSheet = false },
+            onPasteClipboard = {
+                viewModel.pasteClipboardToNewConsoleBranch(context) { _, _, msg ->
+                    showFeedback(msg)
+                }
+            },
+            onOpenScratchpad = {
+                viewModel.openConsoleScratchpad(category = ConsoleCategory.NOTE)
+            },
+            onImportFile = {
+                openDocLauncher.launch(arrayOf("text/*", "application/json", "*/*"))
+            },
+            onNewBlankBranch = {
+                val newId = viewModel.startNewConsoleBranch()
+                expandedMap[newId] = true
+            },
+        )
+    }
+
+    if (scratchpadDraft.isOpen) {
+        ConsoleScratchpadDialog(
+            draft = scratchpadDraft,
+            onTitleChange = viewModel::updateConsoleScratchpadTitle,
+            onBodyChange = viewModel::updateConsoleScratchpadBody,
+            onCategoryChange = viewModel::updateConsoleScratchpadCategory,
+            onPasteFromClipboard = {
+                val clip = viewModel.readClipboardText()
+                if (clip.isBlank()) {
+                    showFeedback("Clipboard is empty.")
+                } else {
+                    val combined = if (scratchpadDraft.body.isBlank()) clip else "${scratchpadDraft.body}\n\n$clip"
+                    viewModel.updateConsoleScratchpadBody(combined)
+                }
+            },
+            onDismiss = viewModel::closeConsoleScratchpad,
+            onSave = {
+                viewModel.commitConsoleScratchpad {
+                    showFeedback("Saved to Unlimited Vault.")
+                }
+            },
+        )
+    }
+
+    openReaderTarget?.let { (branchId, entryId) ->
+        val branch = state.consoleBranches.firstOrNull { it.id == branchId }
+        val entry = branch?.entries?.firstOrNull { it.id == entryId }
+        if (branch != null && entry != null) {
+            ConsoleLargeDocumentReaderDialog(
+                branchTitle = branch.title,
+                entry = entry,
+                viewModel = viewModel,
+                onDismiss = { openReaderTarget = null },
+                onEdit = {
+                    openReaderTarget = null
+                    viewModel.openConsoleEntryForEdit(branch.id, entry)
+                },
+                onAppendClipboard = {
+                    viewModel.appendClipboardToConsoleEntry(entry.id) { _, msg -> showFeedback(msg) }
+                },
+                onRequestLargeCopy = { fullText ->
+                    largeCopyPayload = Triple(entry.id, branch.title, fullText)
+                },
+                onExportTxt = {
+                    viewModel.exportConsoleEntryToFileShare(context, branch.title, entry.id, "txt") { _, msg ->
+                        showFeedback(msg)
+                    }
+                },
+                onExportMd = {
+                    viewModel.exportConsoleEntryToFileShare(context, branch.title, entry.id, "md") { _, msg ->
+                        showFeedback(msg)
+                    }
+                },
+                onSaveToDevice = {
+                    val slug = branch.title.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "zio_vault_note" }
+                    pendingCreateDocEntry = entry.id to "$slug.txt"
+                    createDocLauncher.launch("$slug.txt")
+                },
+                onFeedback = ::showFeedback,
+            )
+        } else {
+            LaunchedEffect(Unit) { openReaderTarget = null }
+        }
+    }
+
+    largeCopyPayload?.let { (entryId, title, fullText) ->
+        ConsoleLargeCopyExportDialog(
+            title = title,
+            fullText = fullText,
+            onDismiss = { largeCopyPayload = null },
+            onShareTxt = {
+                viewModel.exportConsoleEntryToFileShare(context, title, entryId, "txt") { _, msg -> showFeedback(msg) }
+            },
+            onShareMd = {
+                viewModel.exportConsoleEntryToFileShare(context, title, entryId, "md") { _, msg -> showFeedback(msg) }
+            },
+            onSaveToDevice = {
+                val slug = title.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "zio_vault_note" }
+                pendingCreateDocEntry = entryId to "$slug.txt"
+                createDocLauncher.launch("$slug.txt")
+            },
+            onFeedback = ::showFeedback,
+        )
     }
 
     pendingDeleteBranch?.let { target ->
@@ -500,6 +724,9 @@ private fun ConsoleBranchCard(
     onContinueBranch: () -> Unit,
     onShareBranch: () -> Unit,
     onRequestDeleteBranch: () -> Unit,
+    onOpenEntry: (ConsoleEntry) -> Unit,
+    onAppendClipboardToEntry: (ConsoleEntry) -> Unit,
+    onCopyEntry: (ConsoleEntry) -> Unit,
     onDeleteEntry: (String) -> Unit,
 ) {
     val palette = LocalOrbPalette.current
@@ -588,29 +815,29 @@ private fun ConsoleBranchCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onShareBranch,
-                    enabled = branch.entries.isNotEmpty(),
-                    modifier = Modifier.testTag("console_share_branch_${branch.id}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = stringResource(R.string.console_share_branch_cd),
-                        tint = if (branch.entries.isNotEmpty()) palette.accent else TextDim,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onRequestDeleteBranch,
-                    modifier = Modifier.testTag("console_delete_branch_${branch.id}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = stringResource(R.string.console_delete_branch_cd),
-                        tint = DestructiveRed,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                    IconButton(
+                        onClick = onShareBranch,
+                        enabled = branch.entries.isNotEmpty(),
+                        modifier = Modifier.testTag("console_share_branch_${branch.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = stringResource(R.string.console_share_branch_cd),
+                            tint = if (branch.entries.isNotEmpty()) palette.accent else TextDim,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onRequestDeleteBranch,
+                        modifier = Modifier.testTag("console_delete_branch_${branch.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(R.string.console_delete_branch_cd),
+                            tint = DestructiveRed,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
 
@@ -636,6 +863,9 @@ private fun ConsoleBranchCard(
                             HorizontalDivider(color = BorderSubtle.copy(alpha = 0.45f))
                             ConsoleEntryRow(
                                 entry = entry,
+                                onOpen = { onOpenEntry(entry) },
+                                onAppendClipboard = { onAppendClipboardToEntry(entry) },
+                                onCopy = { onCopyEntry(entry) },
                                 onDelete = { onDeleteEntry(entry.id) },
                             )
                         }
@@ -649,6 +879,9 @@ private fun ConsoleBranchCard(
 @Composable
 private fun ConsoleEntryRow(
     entry: ConsoleEntry,
+    onOpen: () -> Unit,
+    onAppendClipboard: () -> Unit,
+    onCopy: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val palette = LocalOrbPalette.current
@@ -661,92 +894,140 @@ private fun ConsoleEntryRow(
         ConsoleEntryKind.TEXT_INPUT -> palette.container to palette.accent
         ConsoleEntryKind.JARVIS_REPLY -> palette.accent.copy(alpha = 0.16f) to palette.accent
         ConsoleEntryKind.VISION -> Color(0xFF4F46E5).copy(alpha = 0.28f) to Color(0xFFC7D2FE)
+        ConsoleEntryKind.NOTE -> palette.primary.copy(alpha = 0.26f) to palette.accent
         ConsoleEntryKind.SYSTEM -> MutedDark to TextMuted
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .clickable(onClick = onOpen)
+            .padding(vertical = 6.dp)
+            .testTag("console_entry_row_${entry.id}"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TinyConsolePill(text = entry.kind.label, bg = badgeBg, fg = badgeFg)
-                entry.routeLabel?.let { route ->
-                    val isUpgraded = route.contains("upgraded", ignoreCase = true)
-                    val isHigh = isUpgraded || route == "DEEP" || route.equals("High", ignoreCase = true)
-                    TinyConsolePill(
-                        text = route,
-                        bg = when {
-                            isUpgraded -> palette.primary.copy(alpha = 0.24f)
-                            isHigh -> palette.container
-                            else -> MutedDark
-                        },
-                        fg = when {
-                            isUpgraded -> palette.primary
-                            isHigh -> palette.accent
-                            else -> TextMuted
-                        },
-                    )
-                }
-                entry.modelName?.takeIf { it.isNotBlank() }?.let { mdl ->
-                    Text(
-                        text = mdl,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = TextDim,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 120.dp),
-                    )
-                }
-                if (entry.sourcesCount > 0) {
-                    Text(
-                        text = "${entry.sourcesCount} src",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                        ),
-                        color = palette.accent.copy(alpha = 0.8f),
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
+            TinyConsolePill(text = entry.kind.label, bg = badgeBg, fg = badgeFg)
+            if (entry.localOnlyLargeBlob) {
+                TinyConsolePill(
+                    text = stringResource(R.string.console_local_only_badge),
+                    bg = palette.primary.copy(alpha = 0.18f),
+                    fg = palette.primary,
+                )
+            }
+            entry.routeLabel?.let { route ->
+                val isUpgraded = route.contains("upgraded", ignoreCase = true)
+                val isHigh = isUpgraded || route == "DEEP" || route.equals("High", ignoreCase = true)
+                TinyConsolePill(
+                    text = route,
+                    bg = when {
+                        isUpgraded -> palette.primary.copy(alpha = 0.24f)
+                        isHigh -> palette.container
+                        else -> MutedDark
+                    },
+                    fg = when {
+                        isUpgraded -> palette.primary
+                        isHigh -> palette.accent
+                        else -> TextMuted
+                    },
+                )
+            }
+            entry.modelName?.takeIf { it.isNotBlank() }?.let { mdl ->
                 Text(
-                    text = entryTime,
+                    text = mdl,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
+                        fontSize = 9.sp,
                         fontFamily = FontFamily.Monospace,
                     ),
                     color = TextDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 100.dp),
                 )
             }
+            Spacer(modifier = Modifier.weight(1f))
             Text(
-                text = entry.text,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (entry.kind == ConsoleEntryKind.SYSTEM) TextMuted else TextBody,
+                text = entryTime,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                ),
+                color = TextDim,
             )
         }
 
-        IconButton(
-            onClick = onDelete,
-            modifier = Modifier.testTag("console_delete_entry_${entry.id}"),
+        // Only render lightweight 240-char preview snippet inside the list for 60 FPS scrolling!
+        Text(
+            text = entry.displayPreview,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (entry.kind == ConsoleEntryKind.SYSTEM) TextMuted else TextBody,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = stringResource(R.string.console_delete_entry_cd),
-                tint = TextMuted,
-                modifier = Modifier.size(18.dp),
+            Text(
+                text = "${ConsoleTextMetrics.formatCount(entry.wordCount)} w • ${ConsoleTextMetrics.formatCount(entry.charCount)} ch • ${ConsoleTextMetrics.formatByteSize(entry.byteSize)}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                ),
+                color = TextDim,
             )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onOpen,
+                    modifier = Modifier.testTag("console_open_entry_${entry.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInFull,
+                        contentDescription = "Open full document reader",
+                        tint = palette.accent,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onAppendClipboard,
+                    modifier = Modifier.testTag("console_append_entry_${entry.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LibraryAdd,
+                        contentDescription = "Append clipboard",
+                        tint = palette.accent,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onCopy,
+                    modifier = Modifier.testTag("console_copy_entry_${entry.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy entry",
+                        tint = TextMuted,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("console_delete_entry_${entry.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = stringResource(R.string.console_delete_entry_cd),
+                        tint = TextMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
     }
 }

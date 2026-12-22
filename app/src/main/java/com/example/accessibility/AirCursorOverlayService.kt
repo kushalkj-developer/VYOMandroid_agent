@@ -77,6 +77,8 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
 
     @Volatile
     private var isShuttingDown = false
+    @Volatile
+    private var lastStopStatusText = "Off"
     private var lastFrameTimestampMs = 0L
 
     private var cursorX = 540f
@@ -103,10 +105,28 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            tearDownAndStop()
+        if (intent?.action == ACTION_STOP || intent?.action == ACTION_POWER_OFF) {
+            val status = if (intent.action == ACTION_POWER_OFF) {
+                AirHandMouseController.state.value.statusText.ifBlank { "Powered off" }
+            } else {
+                "Off"
+            }
+            tearDownAndStop(status)
             return START_NOT_STICKY
         }
+
+        val alreadyTracking = !isShuttingDown && handLandmarker != null && overlayAttached
+        if (intent?.action == ACTION_PROMOTE_LIVE && alreadyTracking) {
+            AirHandMouseController.applyIntentOverridesAndLoadPrefs(this, intent)
+            AirHandMouseController.onServiceRunningChanged(
+                running = true,
+                statusText = "Tracking front camera",
+            )
+            return START_NOT_STICKY
+        }
+
+        // Reload persisted prefs + any Intent extras so background launches never lose extraGesturesEnabled.
+        AirHandMouseController.applyIntentOverridesAndLoadPrefs(this, intent)
 
         if (!hasCameraPermission() || !canDrawOverlays()) {
             AirHandMouseController.onServiceRunningChanged(
@@ -133,10 +153,22 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+        } catch (e: Throwable) {
+            AirHandMouseController.onServiceRunningChanged(
+                running = false,
+                statusText = e.message ?: "Camera foreground start blocked by system",
+            )
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
+        val isFreshStart = !alreadyTracking
         isShuttingDown = false
-        tracker.reset()
+        if (isFreshStart) {
+            tracker.reset()
+        }
         updateScreenBounds()
         attachCursorOverlay()
 
@@ -149,7 +181,9 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
                 return START_NOT_STICKY
             }
         }
-        startFrontCameraTracking()
+        if (isFreshStart) {
+            startFrontCameraTracking()
+        }
         AirHandMouseController.onServiceRunningChanged(
             running = true,
             statusText = "Tracking front camera",
@@ -166,7 +200,9 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
         if (lifecycleRegistry.currentState != Lifecycle.State.DESTROYED) {
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         }
-        AirHandMouseController.onServiceRunningChanged(running = false, statusText = "Off")
+        if (AirHandMouseController.state.value.running) {
+            AirHandMouseController.onServiceRunningChanged(running = false, statusText = lastStopStatusText)
+        }
         super.onDestroy()
     }
 
@@ -319,6 +355,7 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
                 handDetected = false,
                 isPinched = false,
                 mode = AirHandMode.CURSOR,
+                powerOffProgress = 0f,
             )
             mainHandler.post {
                 reticleView?.setTrackingState(
@@ -326,6 +363,7 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
                     pinched = false,
                     mode = AirHandMode.CURSOR,
                     preferBadgeOnLeft = cursorX > screenWidthPx * 0.65f,
+                    powerOffProgress = 0f,
                 )
             }
             return
@@ -352,10 +390,15 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
             isPinched = update.isPinched,
             mode = update.mode,
             gestureLabel = update.gestureEvent?.badgeLabel,
+            powerOffProgress = update.powerOffProgress,
         )
 
         mainHandler.post {
             if (isShuttingDown) return@post
+            if (update.gestureEvent is AirGestureEvent.PowerOff) {
+                handlePowerOffShutdown(config.powerOffSign)
+                return@post
+            }
             if (update.shouldMoveCursor) {
                 cursorX = update.cursorX
                 cursorY = update.cursorY
@@ -366,6 +409,7 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
                 pinched = update.isPinched,
                 mode = update.mode,
                 preferBadgeOnLeft = cursorX > screenWidthPx * 0.65f,
+                powerOffProgress = update.powerOffProgress,
             )
             update.gestureEvent?.let { event ->
                 reticleView?.triggerGestureFeedback(
@@ -377,7 +421,30 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
         }
     }
 
+    private fun handlePowerOffShutdown(sign: PowerOffSign) {
+        if (isShuttingDown) return
+        val statusMsg = "Powered off (${sign.label})"
+        lastStopStatusText = statusMsg
+        releaseAllResources()
+        AirHandMouseController.onPowerOffGesture(
+            context = applicationContext,
+            reason = statusMsg,
+            playFeedback = true,
+            stopOverlayService = false,
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     private fun dispatchAirGesture(event: AirGestureEvent) {
+        if (event is AirGestureEvent.PowerOff) {
+            handlePowerOffShutdown(AirHandMouseController.currentConfig().powerOffSign)
+            return
+        }
+        // Count every Air Hand Mouse gesture (TAP, HOLD, DRAGGING/GRAB, SCROLL, SWIPE, BACK, HOME, RECENTS)
+        // as valid Auto-Wake input so the 10s countdown cancels seamlessly without restarting CameraX.
+        AutoWakeController.onAirMouseGestureEvent(applicationContext, event)
+
         val w = screenWidthPx.toFloat()
         val h = screenHeightPx.toFloat()
         when (event) {
@@ -415,6 +482,7 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
             AirGestureEvent.Back -> ZioGestureAccessibilityService.performBack()
             AirGestureEvent.Home -> ZioGestureAccessibilityService.performHome()
             AirGestureEvent.Recents -> ZioGestureAccessibilityService.performRecents()
+            AirGestureEvent.PowerOff -> Unit
         }
     }
 
@@ -481,6 +549,7 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
     }
 
     private fun tearDownAndStop(statusText: String = "Off") {
+        lastStopStatusText = statusText
         releaseAllResources()
         AirHandMouseController.onServiceRunningChanged(running = false, statusText = statusText)
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -583,11 +652,19 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
 
     companion object {
         const val ACTION_START = "com.example.accessibility.ACTION_START_AIR_CURSOR"
+        const val ACTION_PROMOTE_LIVE = "com.example.accessibility.ACTION_PROMOTE_AIR_CURSOR_LIVE"
         const val ACTION_STOP = "com.example.accessibility.ACTION_STOP_AIR_CURSOR"
+        const val ACTION_POWER_OFF = "com.example.accessibility.ACTION_POWER_OFF_AIR_CURSOR"
+        const val EXTRA_SMOOTHING_ALPHA = "extra_air_smoothing_alpha"
+        const val EXTRA_PINCH_THRESHOLD = "extra_air_pinch_threshold"
+        const val EXTRA_EXTRA_GESTURES_ENABLED = "extra_air_extra_gestures_enabled"
+        const val EXTRA_POWER_OFF_SIGN = "extra_air_power_off_sign"
+        const val EXTRA_NO_HAND_IDLE_TIMEOUT_SEC = "extra_air_no_hand_idle_timeout_sec"
+        const val EXTRA_STARTED_FOR_WAKE_WINDOW = "extra_air_started_for_wake_window"
         private const val CHANNEL_ID = "zio_air_hand_mouse_channel"
         private const val NOTIFICATION_ID = 4190
-        private const val RETICLE_WINDOW_W_DP = 188
-        private const val RETICLE_WINDOW_H_DP = 92
+        private const val RETICLE_WINDOW_W_DP = 212
+        private const val RETICLE_WINDOW_H_DP = 96
     }
 }
 
@@ -602,6 +679,7 @@ private class AirCursorReticleView(context: Context) : View(context) {
     private var pinched = false
     private var activeMode = AirHandMode.CURSOR
     private var preferBadgeOnLeft = false
+    private var powerOffProgress = 0f
 
     private var clickPulseStartMs = 0L
     private var feedbackLabel: String = ""
@@ -609,6 +687,10 @@ private class AirCursorReticleView(context: Context) : View(context) {
 
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val countdownArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
@@ -631,22 +713,27 @@ private class AirCursorReticleView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
     }
     private val badgeRect = RectF()
+    private val arcRect = RectF()
 
     fun setTrackingState(
         active: Boolean,
         pinched: Boolean,
         mode: AirHandMode,
         preferBadgeOnLeft: Boolean,
+        powerOffProgress: Float = 0f,
     ) {
+        val clamped = powerOffProgress.coerceIn(0f, 1f)
         if (this.trackingActive != active ||
             this.pinched != pinched ||
             this.activeMode != mode ||
-            this.preferBadgeOnLeft != preferBadgeOnLeft
+            this.preferBadgeOnLeft != preferBadgeOnLeft ||
+            kotlin.math.abs(this.powerOffProgress - clamped) >= 0.01f
         ) {
             this.trackingActive = active
             this.pinched = pinched
             this.activeMode = mode
             this.preferBadgeOnLeft = preferBadgeOnLeft
+            this.powerOffProgress = clamped
             invalidate()
         }
     }
@@ -731,8 +818,45 @@ private class AirCursorReticleView(context: Context) : View(context) {
             }
         }
 
-        // Glowing amber gesture feedback badge beside reticle (fades out after ~900ms)
-        if (feedbackLabel.isNotEmpty() && feedbackStartMs > 0L) {
+        val isPowerOffHolding = activeMode == AirHandMode.POWER_OFF_HOLDING && powerOffProgress > 0f
+        if (isPowerOffHolding) {
+            val t = powerOffProgress.coerceIn(0f, 1f)
+            val r = (255).coerceIn(0, 255)
+            val g = (193f + (69f - 193f) * t).roundToInt().coerceIn(0, 255)
+            val b = (7f + (58f - 7f) * t).roundToInt().coerceIn(0, 255)
+            val holdColor = Color.argb(250, r, g, b)
+
+            val arcR = 22f * density
+            arcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+            countdownArcPaint.color = Color.argb(90, 255, 193, 7)
+            countdownArcPaint.strokeWidth = 3.2f * density
+            canvas.drawArc(arcRect, 0f, 360f, false, countdownArcPaint)
+
+            countdownArcPaint.color = holdColor
+            countdownArcPaint.strokeWidth = 3.8f * density
+            canvas.drawArc(arcRect, -90f, 360f * t, false, countdownArcPaint)
+
+            // Persistent POWER OFF badge next to reticle while holding
+            val label = AirGestureEvent.PowerOff.badgeLabel
+            val textW = badgeTextPaint.measureText(label)
+            val pillW = (textW + 18f * density).coerceAtLeast(66f * density)
+            val pillH = 22f * density
+            val gap = 28f * density
+            val left = if (preferBadgeOnLeft) cx - gap - pillW else cx + gap
+            val top = cy - pillH * 0.5f
+            badgeRect.set(left, top, left + pillW, top + pillH)
+
+            badgeBgPaint.color = Color.argb(235, 28, 10, 10)
+            badgeBorderPaint.color = holdColor
+            badgeTextPaint.color = Color.argb(255, 255, 224, 210)
+            val cornerR = 8f * density
+            canvas.drawRoundRect(badgeRect, cornerR, cornerR, badgeBgPaint)
+            canvas.drawRoundRect(badgeRect, cornerR, cornerR, badgeBorderPaint)
+            val fm = badgeTextPaint.fontMetrics
+            val baseline = badgeRect.centerY() - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(label, badgeRect.centerX(), baseline, badgeTextPaint)
+        } else if (feedbackLabel.isNotEmpty() && feedbackStartMs > 0L) {
+            // Glowing amber gesture feedback badge beside reticle (fades out after ~900ms)
             val elapsed = now - feedbackStartMs
             val durationMs = 900L
             if (elapsed <= durationMs) {

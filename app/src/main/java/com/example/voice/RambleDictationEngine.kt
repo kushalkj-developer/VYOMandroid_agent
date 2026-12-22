@@ -142,6 +142,27 @@ object RambleDictationEngine {
         }
     }
 
+    fun deleteLastSentence(existingText: String): String {
+        val trimmed = existingText.trimEnd()
+        if (trimmed.isEmpty()) return ""
+
+        // Strip trailing terminal punctuation on the final sentence so we search for the previous boundary.
+        val bodyWithoutTrailingPunct = trimmed.trimEnd('.', '!', '?')
+        if (bodyWithoutTrailingPunct.isEmpty()) return ""
+
+        val prevBoundary = maxOf(
+            bodyWithoutTrailingPunct.lastIndexOf('.'),
+            bodyWithoutTrailingPunct.lastIndexOf('!'),
+            bodyWithoutTrailingPunct.lastIndexOf('?'),
+            bodyWithoutTrailingPunct.lastIndexOf('\n'),
+        )
+        return if (prevBoundary >= 0) {
+            bodyWithoutTrailingPunct.substring(0, prevBoundary + 1).trimEnd()
+        } else {
+            ""
+        }
+    }
+
     fun copyToClipboardFallback(context: Context, cleanedText: String): Boolean {
         return try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false

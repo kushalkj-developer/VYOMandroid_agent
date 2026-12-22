@@ -1432,7 +1432,7 @@ class ExampleRobolectricTest {
         )
         assertEquals(
             com.example.admin.LocalDeviceCommand.ScreenAutomation(
-                com.example.accessibility.ScreenAutomationCommand.TypeText("Hello team", append = false),
+                com.example.accessibility.ScreenAutomationCommand.TypeText("Hello team", append = true),
             ),
             VoiceDeviceCommandHandler.parse("Type Hello team"),
         )

@@ -14,6 +14,8 @@ enum class MacroStepType(val shortLabel: String) {
     CONFIRM_VOICE("VOICE CONFIRM"),
     SUBMIT_OR_SEND("SUBMIT / SEND"),
     DELAY("DELAY"),
+    WAIT_FOR_AI_RESPONSE("WAIT RESPONSE"),
+    HARVEST_AND_SAVE_AI_RESPONSE("HARVEST & SAVE"),
 }
 
 enum class MacroStepTimeoutPreset(val label: String, val timeoutMs: Long) {
@@ -28,6 +30,40 @@ enum class MacroSpecialMatcher {
     WHATSAPP_CONTACT_ROW,
     YOUTUBE_FIRST_NON_AD,
     UNIVERSAL_FIRST_PLAYABLE,
+    AI_PROMPT_INPUT,
+    AI_SEND_BUTTON,
+    AI_COPY_RESPONSE,
+}
+
+enum class ExternalAiTarget(
+    val displayName: String,
+    val packages: List<String>,
+) {
+    GEMINI(
+        displayName = "Gemini",
+        packages = listOf("com.google.android.apps.bard", "com.google.android.googlequicksearchbox"),
+    ),
+    CHATGPT(
+        displayName = "ChatGPT",
+        packages = listOf("com.openai.chatgpt"),
+    ),
+    PERPLEXITY(
+        displayName = "Perplexity",
+        packages = listOf("ai.perplexity.app.android"),
+    ),
+    ;
+
+    companion object {
+        fun fromSpokenName(raw: String): ExternalAiTarget? {
+            val norm = raw.lowercase(Locale.US).trim()
+            return when {
+                norm.contains("gemini") || norm.contains("bard") -> GEMINI
+                norm.contains("chatgpt") || norm.contains("chat gpt") || norm.contains("openai") -> CHATGPT
+                norm.contains("perplexity") -> PERPLEXITY
+                else -> null
+            }
+        }
+    }
 }
 
 data class MacroStep(
@@ -57,6 +93,12 @@ sealed interface AppMacroRequest {
         val query: String,
         val autoPlay: Boolean = false,
         val allowShorts: Boolean = false,
+    ) : AppMacroRequest
+    data class CrossAppAiPrompt(
+        val target: ExternalAiTarget,
+        val prompt: String,
+        val saveToConsole: Boolean = true,
+        val returnToZio: Boolean = true,
     ) : AppMacroRequest
     data class CustomMacro(val macro: CustomAppMacro, val queryArgument: String = "") : AppMacroRequest
 }

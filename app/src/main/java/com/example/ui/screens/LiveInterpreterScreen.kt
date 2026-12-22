@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,7 +81,17 @@ fun LiveInterpreterScreen(
     viewModel: VoiceEngineViewModel,
     onBack: () -> Unit,
 ) {
-    BackHandler(onBack = onBack)
+    val handleBack = {
+        viewModel.stopInterpreterListening()
+        onBack()
+    }
+    BackHandler(onBack = handleBack)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.stopInterpreterListening()
+        }
+    }
 
     val context = LocalContext.current
     val palette = LocalOrbPalette.current
@@ -112,7 +123,7 @@ fun LiveInterpreterScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     IconButton(
-                        onClick = onBack,
+                        onClick = handleBack,
                         modifier = Modifier.testTag("interpreter_back_btn"),
                     ) {
                         Icon(

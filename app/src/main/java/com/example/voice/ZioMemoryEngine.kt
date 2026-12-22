@@ -155,6 +155,7 @@ object ChatHistoryNormalizer {
                     text = entry.text,
                     timestampMillis = entry.timestampMillis,
                 )
+                ConsoleEntryKind.NOTE,
                 ConsoleEntryKind.SYSTEM -> null
             }
         }

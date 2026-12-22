@@ -73,7 +73,7 @@ class BackgroundLiveOrbTest {
         LiveSessionController.onServiceShutdownRequested = { shutdownCalled = true }
         LiveSessionController.endSession("Done")
         assertTrue(shutdownCalled)
-        assertEquals(LiveSessionPhase.STOPPED, LiveSessionController.snapshot.value.phase)
+        assertEquals(LiveSessionPhase.IDLE, LiveSessionController.snapshot.value.phase)
         assertFalse(LiveSessionController.snapshot.value.isServiceRunning)
     }
 
@@ -196,7 +196,7 @@ class BackgroundLiveOrbTest {
         LiveSessionController.detachHostBridge(bridge)
         LiveSessionController.handleSwitchOffWord("Power off")
         assertEquals(1, shutdownCalls)
-        assertEquals(LiveSessionPhase.STOPPED, LiveSessionController.snapshot.value.phase)
+        assertEquals(LiveSessionPhase.IDLE, LiveSessionController.snapshot.value.phase)
         assertFalse(LiveSessionController.snapshot.value.isServiceRunning)
     }
 

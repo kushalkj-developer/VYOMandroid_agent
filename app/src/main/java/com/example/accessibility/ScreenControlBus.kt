@@ -40,9 +40,37 @@ object ScreenControlBus {
     private val _windowChanges = MutableSharedFlow<WindowChangeSnapshot>(replay = 1, extraBufferCapacity = 32)
     val windowChanges: SharedFlow<WindowChangeSnapshot> = _windowChanges.asSharedFlow()
 
+    const val PREF_AUTO_SKIP_YOUTUBE_ADS = "a11y_auto_skip_youtube_ads"
+    const val AUTO_SKIP_DEBOUNCE_MS = 1_500L
+
     @Volatile
     var lastWindowPackage: String = ""
         private set
+
+    @Volatile
+    var autoSkipYouTubeAdsEnabled: Boolean = false
+
+    @Volatile
+    var lastAutoSkipYouTubeAdMs: Long = 0L
+
+    @Volatile
+    var abortAllRequested: Boolean = false
+
+    fun abortAll() {
+        abortAllRequested = true
+    }
+
+    fun resetAbort() {
+        abortAllRequested = false
+    }
+
+    fun loadPrefs(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(
+            com.example.voice.WakeWordContract.PREFS_NAME,
+            Context.MODE_PRIVATE,
+        )
+        autoSkipYouTubeAdsEnabled = prefs.getBoolean(PREF_AUTO_SKIP_YOUTUBE_ADS, false)
+    }
 
     fun emitWindowChange(snapshot: WindowChangeSnapshot) {
         if (snapshot.packageName.isNotBlank()) {

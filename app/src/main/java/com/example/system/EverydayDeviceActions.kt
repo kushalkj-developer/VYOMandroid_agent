@@ -132,6 +132,16 @@ object EverydayDeviceActions {
         return startSafely(context, genericMedia)
     }
 
+    fun tryMediaPlayFromSearchYouTube(context: Context, query: String): Boolean {
+        val clean = query.trim()
+        if (clean.isEmpty()) return false
+        val targeted = MediaSearchPlayRouter.buildNativeAudioPlayIntent(
+            query = clean,
+            targetPackage = MediaSearchPlayRouter.YOUTUBE_PACKAGE,
+        )
+        return startSafely(context, targeted)
+    }
+
     fun openYouTubeSearchDeepLink(context: Context, query: String): Boolean {
         val clean = query.trim()
         val deepLinkTargeted = MediaSearchPlayRouter.buildYouTubeSearchDeepLinkIntent(
@@ -159,6 +169,23 @@ object EverydayDeviceActions {
         return startSafely(
             context,
             Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+        )
+    }
+
+    fun openWebSearch(context: Context, query: String): Boolean {
+        val clean = query.trim()
+        if (clean.isEmpty()) return false
+        val webSearchIntent = Intent(Intent.ACTION_WEB_SEARCH).apply {
+            putExtra(SearchManager.QUERY, clean)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (startSafely(context, webSearchIntent)) return true
+        val browserUrl = "https://www.google.com/search?q=${Uri.encode(clean)}"
+        return startSafely(
+            context,
+            Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
         )
     }
 

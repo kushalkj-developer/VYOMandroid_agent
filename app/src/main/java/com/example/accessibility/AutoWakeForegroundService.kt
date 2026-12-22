@@ -65,6 +65,7 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
 
     @Volatile
     private var isShuttingDown = false
+    private val isVoiceWakeAllowed = java.util.concurrent.atomic.AtomicBoolean(false)
     private var lastFrameTimestampMs = 0L
 
     override val lifecycle: Lifecycle
@@ -105,10 +106,12 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
             hasCam &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             HandLandmarkerModelManager.isModelReady(this) &&
-            !AirHandMouseController.state.value.running
+            !AutoWakeController.isAirMouseOwnedByWakeWindow() &&
+            !AirHandMouseController.state.value.running &&
+            !AirHandMouseController.state.value.enabled
 
         if (!wantVoice && !wantHand) {
-            AutoWakeController.reportSensorState(voiceListening = false, handWatching = false)
+            AutoWakeController.reportSensorState(voiceListening = false)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -158,6 +161,7 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
         }
 
         isShuttingDown = false
+        isVoiceWakeAllowed.set(wantVoice)
         poseDetector.reset()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
@@ -213,8 +217,10 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
         }
 
     private fun startSilentVoiceWakeListener(): Boolean {
+        if (isShuttingDown || !isVoiceWakeAllowed.get()) return false
         return try {
-            stopSpeechRecognizer()
+            stopSpeechRecognizer(keepAllowed = true)
+            if (isShuttingDown || !isVoiceWakeAllowed.get()) return false
             val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
             speechRecognizer = recognizer
             recognizer.setRecognitionListener(object : RecognitionListener {
@@ -308,6 +314,7 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
 
     private fun scheduleVoiceRestart() {
         if (isShuttingDown ||
+            !isVoiceWakeAllowed.get() ||
             AutoWakeController.snapshot.value.state != AutoWakeState.ARMED_WAKE_WINDOW ||
             AutoWakeController.snapshot.value.remainingSeconds < 2
         ) {
@@ -316,6 +323,7 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
         voiceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
         val r = Runnable {
             if (!isShuttingDown &&
+                isVoiceWakeAllowed.get() &&
                 AutoWakeController.snapshot.value.state == AutoWakeState.ARMED_WAKE_WINDOW &&
                 AutoWakeController.snapshot.value.remainingSeconds >= 2
             ) {
@@ -463,24 +471,35 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
         return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
     }
 
-    private fun stopSpeechRecognizer() {
+    private fun stopSpeechRecognizer(keepAllowed: Boolean = false) {
+        if (!keepAllowed) {
+            isVoiceWakeAllowed.set(false)
+        }
         voiceRestartRunnable?.let { mainHandler.removeCallbacks(it) }
         voiceRestartRunnable = null
         val rec = speechRecognizer
         speechRecognizer = null
         if (rec != null) {
-            try {
-                rec.cancel()
-            } catch (_: Throwable) {
+            val destroyAction = {
+                try {
+                    rec.cancel()
+                } catch (_: Throwable) {
+                }
+                try {
+                    rec.destroy()
+                } catch (_: Throwable) {
+                }
             }
-            try {
-                rec.destroy()
-            } catch (_: Throwable) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                destroyAction()
+            } else {
+                mainHandler.post(destroyAction)
             }
         }
     }
 
     private fun tearDownAndStop() {
+        isVoiceWakeAllowed.set(false)
         releaseAllResources()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -491,8 +510,9 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
 
     private fun releaseAllResources() {
         isShuttingDown = true
+        isVoiceWakeAllowed.set(false)
         mainHandler.removeCallbacksAndMessages(null)
-        stopSpeechRecognizer()
+        stopSpeechRecognizer(keepAllowed = false)
 
         try {
             cameraProvider?.unbindAll()
@@ -575,5 +595,15 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
         const val EXTRA_WANT_HAND = "extra_want_hand"
         private const val CHANNEL_ID = "zio_auto_wake_unlock_channel"
         private const val NOTIFICATION_ID = 4215
+
+        @JvmStatic
+        fun forceStop(context: android.content.Context) {
+            try {
+                context.applicationContext.stopService(
+                    Intent(context.applicationContext, AutoWakeForegroundService::class.java),
+                )
+            } catch (_: Throwable) {
+            }
+        }
     }
 }

@@ -3,6 +3,8 @@ package com.example.live
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class InterpreterLanguage(
     val code: String,
@@ -71,6 +74,8 @@ class LiveInterpreterEngine(
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val listeningAllowed = AtomicBoolean(false)
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -133,11 +138,13 @@ class LiveInterpreterEngine(
 
     fun startListening(side: SpeakerSide) {
         stopListeningOnly()
+        listeningAllowed.set(true)
         val cur = _state.value
         val sourceLang = if (side == SpeakerSide.USER) cur.userLanguage else cur.partnerLanguage
         val targetLang = if (side == SpeakerSide.USER) cur.partnerLanguage else cur.userLanguage
 
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            listeningAllowed.set(false)
             _state.update {
                 it.copy(statusText = "Speech recognition unavailable; use text input below.")
             }
@@ -154,6 +161,7 @@ class LiveInterpreterEngine(
         }
 
         try {
+            if (!listeningAllowed.get()) return
             val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
             speechRecognizer = recognizer
             recognizer.setRecognitionListener(
@@ -237,12 +245,27 @@ class LiveInterpreterEngine(
     }
 
     fun stopListeningOnly() {
-        try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {
-        }
+        listeningAllowed.set(false)
+        mainHandler.removeCallbacksAndMessages(null)
+        val rec = speechRecognizer
         speechRecognizer = null
+        if (rec != null) {
+            val destroyAction = {
+                try {
+                    rec.cancel()
+                } catch (_: Exception) {
+                }
+                try {
+                    rec.destroy()
+                } catch (_: Exception) {
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                destroyAction()
+            } else {
+                mainHandler.post(destroyAction)
+            }
+        }
         _state.update { it.copy(listeningSide = null) }
     }
 

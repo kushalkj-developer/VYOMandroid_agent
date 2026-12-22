@@ -22,9 +22,14 @@ sealed interface ScreenAutomationCommand {
         val distanceOverride: ScrollDistance? = null,
     ) : ScreenAutomationCommand
     data class SearchAndSubmit(val query: String) : ScreenAutomationCommand
-    data class TypeText(val text: String, val append: Boolean = false) : ScreenAutomationCommand
+    data class TypeText(val text: String, val append: Boolean = true) : ScreenAutomationCommand
+    data class CleanDictate(val text: String, val append: Boolean = true) : ScreenAutomationCommand
     data class TypeAndSend(val text: String, val append: Boolean = false) : ScreenAutomationCommand
     data object ClearText : ScreenAutomationCommand
+    data object SelectAll : ScreenAutomationCommand
+    data object CopyText : ScreenAutomationCommand
+    data object PasteText : ScreenAutomationCommand
+    data object DeleteLastSentence : ScreenAutomationCommand
     data object SubmitOrSend : ScreenAutomationCommand
     data class GlobalNav(val target: GlobalNavTarget) : ScreenAutomationCommand
 }
@@ -33,6 +38,10 @@ enum class GlobalNavTarget(val label: String) {
     BACK("BACK"),
     HOME("HOME"),
     RECENTS("RECENTS"),
+    NOTIFICATIONS("NOTIFICATIONS"),
+    QUICK_SETTINGS("QUICK SETTINGS"),
+    TAKE_SCREENSHOT("SCREENSHOT"),
+    SPLIT_SCREEN("SPLIT SCREEN"),
 }
 
 /**
@@ -62,11 +71,15 @@ object ScreenAutomationParser {
         RegexOption.IGNORE_CASE,
     )
     private val SCROLL_TO_EDGE_REGEX = Regex(
-        """^(?:please\s+)?(?:scroll|go|jump)\s+(?:all\s+the\s+way\s+)?to\s+(?:the\s+)?(top|bottom)[.!?]*$""",
+        """^(?:please\s+)?(?:scroll|go|jump)\s+(?:all\s+the\s+way\s+)?(?:to\s+)?(?:the\s+)?(top|bottom)[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SCROLL_FAST_REGEX = Regex(
+        """^(?:please\s+)?(?:(?:fast|quick)\s+(?:scroll|swipe)\s+(up|down|left|right)|(?:scroll|swipe)\s+(?:fast|quickly)\s+(up|down|left|right)|(?:scroll|swipe)\s+(up|down|left|right)\s+(?:fast|quickly))[.!?]*$""",
         RegexOption.IGNORE_CASE,
     )
     private val SCROLL_DIRECTION_REGEX = Regex(
-        """^(?:please\s+)?(?:scroll|swipe|flick|page)\s+(up|down|left|right)(?:\s+(a\s+little|a\s+bit|slightly|short|full|all\s+the\s+way|more))?[.!?]*$""",
+        """^(?:please\s+)?(?:scroll|swipe|flick|page)\s+(up|down|left|right)(?:\s+(a\s+little|a\s+bit|slightly|short|full|fast|quickly|all\s+the\s+way|more))?[.!?]*$""",
         RegexOption.IGNORE_CASE,
     )
     private val SEARCH_FOR_REGEX = Regex(
@@ -75,6 +88,14 @@ object ScreenAutomationParser {
     )
     private val TYPE_AND_SEND_REGEX = Regex(
         """^(?:please\s+)?(?:type|write|enter|input|dictate)\s+(.+?)\s+and\s+(?:send|submit|press\s+send)(?:\s+it)?[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CLEAN_DICTATE_REGEX = Regex(
+        """^(?:please\s+)?(?:clean\s+dictate|smart\s+dictate|polish\s+dictation)\s+(.+?)[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val REPLACE_TEXT_REGEX = Regex(
+        """^(?:please\s+)?replace(?:\s+(?:all|the|this)?\s*text)?\s+with\s+(.+?)[.!?]*$""",
         RegexOption.IGNORE_CASE,
     )
     private val TYPE_REGEX = Regex(
@@ -96,12 +117,20 @@ object ScreenAutomationParser {
 
         // 1. Global system actions
         when (norm) {
-            "go back", "navigate back", "press back", "back button" ->
+            "go back", "navigate back", "press back", "back button", "back" ->
                 return ScreenAutomationCommand.GlobalNav(GlobalNavTarget.BACK)
             "go home", "home screen", "go to home screen", "press home" ->
                 return ScreenAutomationCommand.GlobalNav(GlobalNavTarget.HOME)
-            "open recents", "show recents", "recent apps", "open recent apps", "app switcher" ->
+            "open recents", "show recents", "recent apps", "open recent apps", "app switcher", "recents" ->
                 return ScreenAutomationCommand.GlobalNav(GlobalNavTarget.RECENTS)
+            "open notifications", "show notifications", "notifications", "notification shade", "pull down notifications", "open notification shade" ->
+                return ScreenAutomationCommand.GlobalNav(GlobalNavTarget.NOTIFICATIONS)
+            "quick settings", "open quick settings", "show quick settings", "control center" ->
+                return ScreenAutomationCommand.GlobalNav(GlobalNavTarget.QUICK_SETTINGS)
+            "take screenshot", "take a screenshot", "screenshot", "capture screen", "capture screenshot" ->
+                return ScreenAutomationCommand.GlobalNav(GlobalNavTarget.TAKE_SCREENSHOT)
+            "split screen", "toggle split screen", "open split screen", "multi window" ->
+                return ScreenAutomationCommand.GlobalNav(GlobalNavTarget.SPLIT_SCREEN)
         }
 
         // 2. Numbered HUD Overlay show/hide
@@ -126,20 +155,51 @@ object ScreenAutomationParser {
             }
         }
 
-        // 4. Send / Submit shortcuts
-        if (norm in setOf("send", "press send", "hit send", "tap send", "click send", "submit", "press submit", "hit submit")) {
+        // 4. Send / Submit / Enter shortcuts
+        if (norm in setOf(
+                "send",
+                "press send",
+                "hit send",
+                "tap send",
+                "click send",
+                "submit",
+                "press submit",
+                "hit submit",
+                "press enter",
+                "hit enter",
+                "tap enter",
+                "enter",
+            )
+        ) {
             return ScreenAutomationCommand.SubmitOrSend
         }
 
-        // 5. Clear text
-        if (norm in setOf("clear text", "clear field", "clear input", "erase text", "delete text")) {
+        // 5. In-app text editing commands
+        if (norm in setOf("select all", "highlight all", "select all text")) {
+            return ScreenAutomationCommand.SelectAll
+        }
+        if (norm in setOf("copy text", "copy all", "copy that", "copy this", "copy")) {
+            return ScreenAutomationCommand.CopyText
+        }
+        if (norm in setOf("paste", "paste text", "paste here", "paste clipboard", "paste it")) {
+            return ScreenAutomationCommand.PasteText
+        }
+        if (norm in setOf("delete last sentence", "remove last sentence", "erase last sentence", "undo last sentence")) {
+            return ScreenAutomationCommand.DeleteLastSentence
+        }
+        if (norm in setOf("clear text", "clear field", "clear box", "clear input", "clear the box", "erase text", "delete text")) {
             return ScreenAutomationCommand.ClearText
         }
 
-        // 6. Scrolling ("Scroll down a little", "Scroll to top", "Swipe left")
+        // 6. Scrolling ("Scroll down a little", "Scroll fast down", "Scroll to top", "Swipe left")
         SCROLL_TO_EDGE_REGEX.find(trimmed)?.let { m ->
             val edge = m.groupValues[1].lowercase(Locale.US)
             val dir = if (edge == "top") ScrollDirection.UP else ScrollDirection.DOWN
+            return ScreenAutomationCommand.Scroll(dir, ScrollDistance.FULL)
+        }
+        SCROLL_FAST_REGEX.find(trimmed)?.let { m ->
+            val dirStr = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.uppercase(Locale.US)
+            val dir = ScrollDirection.entries.firstOrNull { it.name == dirStr } ?: return@let
             return ScreenAutomationCommand.Scroll(dir, ScrollDistance.FULL)
         }
         SCROLL_DIRECTION_REGEX.find(trimmed)?.let { m ->
@@ -149,7 +209,7 @@ object ScreenAutomationParser {
             val dist = when {
                 mod.contains("little") || mod.contains("bit") || mod.contains("slight") || mod == "short" ->
                     ScrollDistance.SHORT
-                mod.contains("full") || mod.contains("all the way") ->
+                mod.contains("full") || mod.contains("fast") || mod.contains("quick") || mod.contains("all the way") ->
                     ScrollDistance.FULL
                 else -> null
             }
@@ -170,10 +230,22 @@ object ScreenAutomationParser {
                 return ScreenAutomationCommand.TypeAndSend(body, append = false)
             }
         }
-        TYPE_REGEX.find(trimmed)?.let { m ->
+        CLEAN_DICTATE_REGEX.find(trimmed)?.let { m ->
+            val body = m.groupValues[1].trim()
+            if (body.isNotEmpty()) {
+                return ScreenAutomationCommand.CleanDictate(body, append = true)
+            }
+        }
+        REPLACE_TEXT_REGEX.find(trimmed)?.let { m ->
             val body = m.groupValues[1].trim()
             if (body.isNotEmpty()) {
                 return ScreenAutomationCommand.TypeText(body, append = false)
+            }
+        }
+        TYPE_REGEX.find(trimmed)?.let { m ->
+            val body = m.groupValues[1].trim()
+            if (body.isNotEmpty()) {
+                return ScreenAutomationCommand.TypeText(body, append = true)
             }
         }
         ADD_TEXT_REGEX.find(trimmed)?.let { m ->

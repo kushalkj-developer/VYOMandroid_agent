@@ -61,6 +61,7 @@ class ZioAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        ScreenControlBus.loadPrefs(this)
         ScreenControlBus.attachService(this)
         focusObserveJob?.cancel()
         focusObserveJob = serviceScope.launch {
@@ -93,19 +94,44 @@ class ZioAccessibilityService : AccessibilityService() {
             ) {
                 detachFocusGuardOverlay()
             }
+            maybeAutoSkipYouTubeAd(pkg)
         } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val now = System.currentTimeMillis()
+            val pkg = event.packageName?.toString().orEmpty()
             if (now - lastContentEventMs >= 100L) {
                 lastContentEventMs = now
                 ScreenControlBus.emitWindowChange(
                     WindowChangeSnapshot(
-                        packageName = event.packageName?.toString().orEmpty(),
+                        packageName = pkg,
                         className = event.className?.toString().orEmpty(),
                         eventType = type,
                     ),
                 )
             }
+            maybeAutoSkipYouTubeAd(pkg, now)
         }
+    }
+
+    internal fun maybeAutoSkipYouTubeAd(
+        eventPackage: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (!ScreenControlBus.autoSkipYouTubeAdsEnabled) return false
+        val pkg = eventPackage.ifBlank { currentActivePackage() }
+        if (pkg != com.example.macro.MediaSearchPlayRouter.YOUTUBE_PACKAGE) return false
+        if (nowMs - ScreenControlBus.lastAutoSkipYouTubeAdMs < ScreenControlBus.AUTO_SKIP_DEBOUNCE_MS) {
+            return false
+        }
+        val (snapshots, nodeMap) = collectTree()
+        val skipNode = com.example.macro.AppMacroNodeMatcher.findSkipAdNode(snapshots) ?: return false
+        val info = nodeMap[skipNode.id]
+        val clicked = (info != null && performClickOnSelfOrAncestor(info, AccessibilityNodeInfo.ACTION_CLICK)) ||
+            tapAt(skipNode.centerX, skipNode.centerY, showHighlight = false)
+        if (clicked) {
+            ScreenControlBus.lastAutoSkipYouTubeAdMs = nowMs
+            ScreenControlBus.publishStep("AUTO-SKIPPED AD")
+        }
+        return clicked
     }
 
     override fun onInterrupt() {
@@ -484,6 +510,97 @@ class ZioAccessibilityService : AccessibilityService() {
         return tapSnapshotNode(match, showHighlight)
     }
 
+    fun tapExitFullscreen(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (snapshots, _) = collectTree()
+        val match = com.example.macro.AppMacroNodeMatcher.findExitFullscreenNode(snapshots)
+            ?: return AccessibilityActionOutcome(
+                success = false,
+                message = "No exit fullscreen control is visible right now.",
+                stepTag = "NO EXIT FULLSCREEN",
+            )
+        return tapSnapshotNode(match, showHighlight)
+    }
+
+    fun tapLikeVideo(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (snapshots, _) = collectTree()
+        val match = com.example.macro.AppMacroNodeMatcher.findLikeVideoNode(snapshots)
+            ?: return AccessibilityActionOutcome(
+                success = false,
+                message = "Couldn't find the Like button on screen.",
+                stepTag = "NO LIKE BUTTON",
+            )
+        return tapSnapshotNode(match, showHighlight)
+    }
+
+    fun tapToggleCaptions(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (snapshots, _) = collectTree()
+        val match = com.example.macro.AppMacroNodeMatcher.findCaptionsNode(snapshots)
+            ?: return AccessibilityActionOutcome(
+                success = false,
+                message = "Couldn't find a captions button on screen.",
+                stepTag = "NO CAPTIONS",
+            )
+        return tapSnapshotNode(match, showHighlight)
+    }
+
+    fun tapOpenComments(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (snapshots, _) = collectTree()
+        val match = com.example.macro.AppMacroNodeMatcher.findCommentsNode(snapshots)
+            ?: return AccessibilityActionOutcome(
+                success = false,
+                message = "Couldn't find a comments button on screen.",
+                stepTag = "NO COMMENTS",
+            )
+        return tapSnapshotNode(match, showHighlight)
+    }
+
+    fun tapNextOrPrevVideo(next: Boolean, showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (snapshots, _) = collectTree()
+        val match = if (next) {
+            com.example.macro.AppMacroNodeMatcher.findNextVideoNode(snapshots)
+        } else {
+            com.example.macro.AppMacroNodeMatcher.findPreviousVideoNode(snapshots)
+        } ?: return AccessibilityActionOutcome(
+            success = false,
+            message = if (next) "No next video button visible." else "No previous video button visible.",
+            stepTag = if (next) "NO NEXT" else "NO PREV",
+        )
+        return tapSnapshotNode(match, showHighlight)
+    }
+
+    fun isYouTubeShortsCurrentlyVisible(): Boolean {
+        val (snapshots, _) = collectTree()
+        return com.example.macro.AppMacroNodeMatcher.isYouTubeShortsVisible(snapshots)
+    }
+
+    fun seekPlayerByDoubleTap(
+        forward: Boolean,
+        seconds: Int,
+        showHighlight: Boolean = true,
+    ): AccessibilityActionOutcome {
+        val (w, h) = getScreenSize()
+        val targetX = if (forward) (w * 0.78f).toInt() else (w * 0.22f).toInt()
+        val targetY = (h * 0.24f).toInt()
+        val tapBursts = (seconds / 10).coerceIn(1, 3)
+        var ok = true
+        for (i in 0 until tapBursts) {
+            val dispatched = tapAt(
+                x = targetX,
+                y = targetY,
+                doubleTap = true,
+                longPress = false,
+                showHighlight = showHighlight,
+            )
+            ok = ok && dispatched
+        }
+        val dirWord = if (forward) "forward" else "back"
+        return AccessibilityActionOutcome(
+            success = ok,
+            message = if (ok) "Skipped $dirWord $seconds seconds." else "Couldn't seek $dirWord.",
+            stepTag = if (forward) "SEEK +${seconds}S" else "SEEK -${seconds}S",
+        )
+    }
+
     fun tapSearchTriggerOrBox(showHighlight: Boolean = true): AccessibilityActionOutcome {
         val (snapshots, _) = collectTree()
         val searchBox = AccessibilityNodeMatcher.findSearchInput(snapshots)
@@ -728,9 +845,11 @@ class ZioAccessibilityService : AccessibilityService() {
         }
 
         val currentText = node.text?.toString().orEmpty()
+        val needsSpace = append && currentText.isNotEmpty() && !currentText.last().isWhitespace() && !text.startsWith(" ")
+        val appendChunk = if (needsSpace) " $text" else text
         val nextText = when {
             clearOnly -> ""
-            append && currentText.isNotEmpty() -> "$currentText $text"
+            append && currentText.isNotEmpty() -> "$currentText$appendChunk"
             else -> text
         }
 
@@ -739,19 +858,37 @@ class ZioAccessibilityService : AccessibilityService() {
         }
         val setOk = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (setOk) {
-            val step = if (clearOnly) "CLEARED TEXT" else "TYPED"
+            val endPos = nextText.length
+            val selArgs = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, endPos)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, endPos)
+            }
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+            val step = if (clearOnly) "CLEARED TEXT" else if (append && currentText.isNotEmpty()) "APPENDED" else "TYPED"
             val msg = if (clearOnly) "Text cleared." else "Typed: $text"
             return AccessibilityActionOutcome(true, msg, step)
         }
 
-        // Clipboard + ACTION_PASTE fallback
+        // Clipboard + ACTION_PASTE fallback (avoid duplicating existing text when appending)
         return try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText("ZIO Input", nextText))
-            if (!append) {
+            val clipText = when {
+                clearOnly -> ""
+                append && currentText.isNotEmpty() -> appendChunk
+                else -> text
+            }
+            cm?.setPrimaryClip(ClipData.newPlainText("ZIO Input", clipText))
+            if (!append || clearOnly) {
                 val selArgs = Bundle().apply {
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, currentText.length)
+                }
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+            } else {
+                val endPos = currentText.length
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, endPos)
+                    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, endPos)
                 }
                 node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
             }
@@ -764,6 +901,109 @@ class ZioAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
             AccessibilityActionOutcome(false, "Unable to inject text into this field.", "INPUT ERROR")
         }
+    }
+
+    private fun resolveEditableNode(preferFocused: Boolean = true): Pair<UiNodeSnapshot, AccessibilityNodeInfo>? {
+        val (snapshots, nodeMap) = collectTree()
+        val target = AccessibilityNodeMatcher.findEditableInput(snapshots, preferFocused = preferFocused)
+            ?: AccessibilityNodeMatcher.findSearchInput(snapshots)
+            ?: return null
+        val node = nodeMap[target.id] ?: return null
+        return target to node
+    }
+
+    fun selectAllInFocusedField(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (target, node) = resolveEditableNode()
+            ?: return AccessibilityActionOutcome(false, "No active text box to select.", "NO TEXT FIELD")
+        if (AccessibilityNodeMatcher.isSensitivePasswordField(target) || node.isPassword) {
+            return AccessibilityActionOutcome(false, "Safety block: won't select inside password fields.", "BLOCKED PASSWORD FIELD", blockedReason = "password")
+        }
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(target.centerX, target.centerY), showHighlight)
+        val len = node.text?.length ?: 0
+        val selArgs = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+        }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+        return AccessibilityActionOutcome(
+            success = ok,
+            message = if (ok) "Selected all text." else "Unable to select text in this app.",
+            stepTag = if (ok) "SELECTED ALL" else "SELECT FAILED",
+        )
+    }
+
+    fun copyFocusedText(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (target, node) = resolveEditableNode()
+            ?: return AccessibilityActionOutcome(false, "No active text box to copy from.", "NO TEXT FIELD")
+        if (AccessibilityNodeMatcher.isSensitivePasswordField(target) || node.isPassword) {
+            return AccessibilityActionOutcome(false, "Safety block: won't copy password fields.", "BLOCKED PASSWORD FIELD", blockedReason = "password")
+        }
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(target.centerX, target.centerY), showHighlight)
+        val copiedByAction = node.performAction(AccessibilityNodeInfo.ACTION_COPY)
+        if (copiedByAction) {
+            return AccessibilityActionOutcome(true, "Copied text.", "COPIED")
+        }
+        val rawText = node.text?.toString().orEmpty()
+        if (rawText.isEmpty()) {
+            return AccessibilityActionOutcome(false, "The text box is empty.", "EMPTY FIELD")
+        }
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("Z.I.O Copy", rawText))
+            AccessibilityActionOutcome(true, "Copied text to clipboard.", "COPIED")
+        } catch (_: Exception) {
+            AccessibilityActionOutcome(false, "Unable to copy text.", "COPY FAILED")
+        }
+    }
+
+    fun pasteIntoFocusedField(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (target, node) = resolveEditableNode()
+            ?: return AccessibilityActionOutcome(false, "No active text box to paste into.", "NO TEXT FIELD")
+        if (AccessibilityNodeMatcher.isSensitivePasswordField(target) || node.isPassword) {
+            return AccessibilityActionOutcome(false, "Safety block: won't paste into password fields.", "BLOCKED PASSWORD FIELD", blockedReason = "password")
+        }
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(target.centerX, target.centerY), showHighlight)
+        if (!target.focused) {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
+        val pasted = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        if (pasted) {
+            return AccessibilityActionOutcome(true, "Pasted clipboard text.", "PASTED")
+        }
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            if (clipText.isEmpty()) {
+                AccessibilityActionOutcome(false, "Clipboard is empty.", "CLIPBOARD EMPTY")
+            } else {
+                typeText(clipText, append = true, showHighlight = false)
+            }
+        } catch (_: Exception) {
+            AccessibilityActionOutcome(false, "Unable to paste into this field.", "PASTE FAILED")
+        }
+    }
+
+    fun deleteLastSentenceInFocusedField(showHighlight: Boolean = true): AccessibilityActionOutcome {
+        val (target, node) = resolveEditableNode()
+            ?: return AccessibilityActionOutcome(false, "No active text box to edit.", "NO TEXT FIELD")
+        if (AccessibilityNodeMatcher.isSensitivePasswordField(target) || node.isPassword) {
+            return AccessibilityActionOutcome(false, "Safety block: won't edit password fields.", "BLOCKED PASSWORD FIELD", blockedReason = "password")
+        }
+        val existing = node.text?.toString().orEmpty()
+        if (existing.isBlank()) {
+            return AccessibilityActionOutcome(false, "The text box is already empty.", "EMPTY FIELD")
+        }
+        val updated = com.example.voice.RambleDictationEngine.deleteLastSentence(existing)
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(target.centerX, target.centerY), showHighlight)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
+        }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return AccessibilityActionOutcome(
+            success = ok,
+            message = if (ok) "Deleted the last sentence." else "This app blocked editing the text box.",
+            stepTag = if (ok) "DELETED SENTENCE" else "EDIT FAILED",
+        )
     }
 
     fun injectDictationText(
@@ -859,6 +1099,19 @@ class ZioAccessibilityService : AccessibilityService() {
             GlobalNavTarget.BACK -> GLOBAL_ACTION_BACK
             GlobalNavTarget.HOME -> GLOBAL_ACTION_HOME
             GlobalNavTarget.RECENTS -> GLOBAL_ACTION_RECENTS
+            GlobalNavTarget.NOTIFICATIONS -> GLOBAL_ACTION_NOTIFICATIONS
+            GlobalNavTarget.QUICK_SETTINGS -> GLOBAL_ACTION_QUICK_SETTINGS
+            GlobalNavTarget.SPLIT_SCREEN -> GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
+            GlobalNavTarget.TAKE_SCREENSHOT -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                    return AccessibilityActionOutcome(
+                        success = false,
+                        message = "Screenshots via Accessibility require Android 9 or newer.",
+                        stepTag = "UNSUPPORTED",
+                    )
+                }
+                GLOBAL_ACTION_TAKE_SCREENSHOT
+            }
         }
         val ok = performGlobalAction(actionId)
         return AccessibilityActionOutcome(
@@ -898,5 +1151,15 @@ class ZioAccessibilityService : AccessibilityService() {
                 if (cont.isActive) cont.resume(null)
             }
         }
+    }
+
+    override fun onKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN && event.action == android.view.KeyEvent.ACTION_DOWN) {
+            ScreenControlBus.abortAll()
+            try {
+                com.example.system.TactileHapticEngine.perform(this, com.example.system.TactilePattern.ERROR_THUD, enabled = true)
+            } catch (_: Exception) {}
+        }
+        return super.onKeyEvent(event)
     }
 }

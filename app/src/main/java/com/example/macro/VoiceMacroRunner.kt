@@ -1,5 +1,7 @@
 package com.example.macro
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import com.example.accessibility.AccessibilityActionOutcome
 import com.example.accessibility.AccessibilityNodeMatcher
@@ -22,6 +24,7 @@ data class MacroPlan(
     val steps: List<MacroStep>,
     val completionSpoken: String,
     val showTapBadgesOnFailure: Boolean = false,
+    val useStageBannerDirectly: Boolean = false,
 )
 
 data class MacroExecutionOutcome(
@@ -53,11 +56,19 @@ interface MacroAccessibilityDriver {
     fun submitOrSend(showHighlight: Boolean): AccessibilityActionOutcome
     fun showNumberBadges(): AccessibilityActionOutcome =
         AccessibilityActionOutcome(false, "Tap badges unavailable.")
+    fun readClipboardText(): String = ""
+    fun writeClipboardText(label: String, text: String): Boolean = false
+    suspend fun saveAiResponseToConsole(appName: String, prompt: String, response: String): Boolean = false
+    fun bringZioToForeground() {}
+    fun publishStepBanner(banner: String) {}
+    fun clockMs(): Long = System.currentTimeMillis()
 }
 
 class ServiceMacroAccessibilityDriver(
     private val context: Context,
     private val capabilities: JarvisDeviceCapabilities,
+    private val onSaveAiToConsole: (suspend (appName: String, prompt: String, response: String) -> Boolean)? = null,
+    private val onBringZioForeground: (() -> Unit)? = null,
 ) : MacroAccessibilityDriver {
 
     private fun service(): ZioAccessibilityService? = ScreenControlBus.currentService()
@@ -142,6 +153,40 @@ class ServiceMacroAccessibilityDriver(
         return service()?.showNumberBadges()
             ?: AccessibilityActionOutcome(false, "Accessibility service unavailable.")
     }
+
+    override fun readClipboardText(): String {
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
+            val item = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return ""
+            item.coerceToText(context)?.toString().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    override fun writeClipboardText(label: String, text: String): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            cm.setPrimaryClip(ClipData.newPlainText(label, text))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override suspend fun saveAiResponseToConsole(appName: String, prompt: String, response: String): Boolean {
+        return onSaveAiToConsole?.invoke(appName, prompt, response) ?: false
+    }
+
+    override fun bringZioToForeground() {
+        onBringZioForeground?.invoke()
+    }
+
+    override fun publishStepBanner(banner: String) {
+        if (banner.isNotBlank()) {
+            ScreenControlBus.publishStep(banner)
+        }
+    }
 }
 
 /**
@@ -150,9 +195,17 @@ class ServiceMacroAccessibilityDriver(
  */
 class VoiceMacroRunner(
     private val driver: MacroAccessibilityDriver,
+    private val aiPollIntervalMs: Long = 700L,
+    private val aiWaitTimeoutMs: Long = 45_000L,
+    private val aiStabilityMs: Long = 2_500L,
+    private val aiCopySettleMs: Long = 350L,
+    private val aiWindowSettleTimeoutMs: Long = 4_000L,
 ) {
     @Volatile
     private var abortRequested = false
+
+    @Volatile
+    private var lastAiHarvestSummary: String? = null
 
     private var pendingConfirmDeferred: CompletableDeferred<Boolean>? = null
 
@@ -176,9 +229,11 @@ class VoiceMacroRunner(
         onRequestConfirmation: (promptText: String) -> Unit,
     ): MacroExecutionOutcome {
         abortRequested = false
+        lastAiHarvestSummary = null
         if (!driver.isReady()) {
             val banner = "${plan.prefixTag}: ACCESSIBILITY REQUIRED"
             onProgressBanner(banner)
+            driver.publishStepBanner(banner)
             return MacroExecutionOutcome(
                 success = false,
                 spokenMessage = "Enable Z.I.O Screen Control in Android Accessibility Settings to run app macros.",
@@ -187,12 +242,20 @@ class VoiceMacroRunner(
         }
 
         val completedStages = mutableListOf<String>()
-        fun emitStage(stage: String): String {
-            if (stage.isNotBlank() && completedStages.lastOrNull() != stage) {
-                completedStages.add(stage)
-            }
-            val banner = "${plan.prefixTag}: ${completedStages.joinToString(" -> ")}"
+        fun emitProgress(banner: String) {
             onProgressBanner(banner)
+            driver.publishStepBanner(banner)
+        }
+        fun emitStage(stage: String): String {
+            val banner = if (plan.useStageBannerDirectly) {
+                stage.ifBlank { plan.prefixTag }
+            } else {
+                if (stage.isNotBlank() && completedStages.lastOrNull() != stage) {
+                    completedStages.add(stage)
+                }
+                "${plan.prefixTag}: ${completedStages.joinToString(" -> ")}"
+            }
+            emitProgress(banner)
             return banner
         }
 
@@ -200,7 +263,7 @@ class VoiceMacroRunner(
             for (step in plan.steps) {
                 if (abortRequested) {
                     val banner = "${plan.prefixTag}: ABORTED"
-                    onProgressBanner(banner)
+                    emitProgress(banner)
                     return MacroExecutionOutcome(
                         success = false,
                         aborted = true,
@@ -212,10 +275,14 @@ class VoiceMacroRunner(
                 val currentStage = step.stageLabel.ifBlank { step.type.shortLabel }
                 val activeBanner = emitStage(currentStage)
 
-                val effectiveTimeout = if (step.type == MacroStepType.CONFIRM_VOICE) {
-                    maxOf(stepTimeoutMs, 20_000L)
-                } else {
-                    stepTimeoutMs
+                val effectiveTimeout = when (step.type) {
+                    MacroStepType.CONFIRM_VOICE -> maxOf(stepTimeoutMs, 20_000L)
+                    MacroStepType.WAIT_FOR_AI_RESPONSE -> aiWaitTimeoutMs.coerceAtLeast(1_000L)
+                    MacroStepType.WAIT_FOR_WINDOW -> {
+                        if (plan.useStageBannerDirectly) aiWindowSettleTimeoutMs else stepTimeoutMs
+                    }
+                    MacroStepType.HARVEST_AND_SAVE_AI_RESPONSE -> maxOf(stepTimeoutMs, 6_000L)
+                    else -> stepTimeoutMs
                 }
 
                 val stepOutcome = withTimeoutOrNull(effectiveTimeout) {
@@ -302,20 +369,21 @@ class VoiceMacroRunner(
                 }
             }
 
-            val doneBanner = if (completedStages.isNotEmpty()) {
-                "${plan.prefixTag}: ${completedStages.joinToString(" -> ")}"
-            } else {
-                "${plan.prefixTag}: DONE"
+            val doneBanner = when {
+                plan.useStageBannerDirectly && plan.steps.any { it.type == MacroStepType.HARVEST_AND_SAVE_AI_RESPONSE } ->
+                    plan.steps.lastOrNull()?.stageLabel?.takeIf { it.isNotBlank() } ?: "Saved to Console"
+                completedStages.isNotEmpty() -> "${plan.prefixTag}: ${completedStages.joinToString(" -> ")}"
+                else -> "${plan.prefixTag}: DONE"
             }
-            onProgressBanner(doneBanner)
+            emitProgress(doneBanner)
             return MacroExecutionOutcome(
                 success = true,
-                spokenMessage = plan.completionSpoken,
+                spokenMessage = lastAiHarvestSummary ?: plan.completionSpoken,
                 finalBanner = doneBanner,
             )
         } catch (e: CancellationException) {
             val banner = "${plan.prefixTag}: ABORTED"
-            onProgressBanner(banner)
+            emitProgress(banner)
             throw e
         }
     }
@@ -372,6 +440,22 @@ class VoiceMacroRunner(
                 }
             }
 
+            MacroStepType.WAIT_FOR_AI_RESPONSE -> {
+                waitForAiResponseCompletion(
+                    appName = step.target.substringBefore('|').ifBlank { "AI app" },
+                    packageHintsCsv = step.target.substringAfter('|', ""),
+                    promptText = step.value,
+                )
+            }
+
+            MacroStepType.HARVEST_AND_SAVE_AI_RESPONSE -> {
+                harvestAndSaveAiResponse(
+                    meta = step.target,
+                    promptText = step.value,
+                    showHighlight = showHighlight,
+                )
+            }
+
             // UI interaction steps retry up to 2 times (3 attempts total) when nodes are still loading
             MacroStepType.TAP_NODE,
             MacroStepType.TYPE_TEXT,
@@ -398,6 +482,156 @@ class VoiceMacroRunner(
                     lastOutcome
                 }
             }
+        }
+    }
+
+    private suspend fun waitForAiResponseCompletion(
+        appName: String,
+        packageHintsCsv: String,
+        promptText: String,
+    ): AccessibilityActionOutcome {
+        val packageHints = packageHintsCsv.split(',')
+            .map { it.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+        val startMs = driver.clockMs()
+        var lastLargestBlock = ""
+        var stableSinceMs = -1L
+        var offAppStrikes = 0
+
+        while (true) {
+            if (abortRequested) {
+                return AccessibilityActionOutcome(false, "Cancelled.", blockedReason = "aborted")
+            }
+            val nowMs = driver.clockMs()
+            if (nowMs - startMs >= aiWaitTimeoutMs) {
+                return AccessibilityActionOutcome(
+                    success = false,
+                    message = "Timed out waiting for $appName to finish responding.",
+                )
+            }
+
+            // Guard against user manually switching away mid-wait.
+            if (packageHints.isNotEmpty()) {
+                val activePkg = driver.currentPackageName().lowercase(Locale.US)
+                val isExpected = activePkg.isEmpty() ||
+                    packageHints.any { activePkg.contains(it) } ||
+                    activePkg.contains("systemui") ||
+                    activePkg.contains("inputmethod")
+                if (!isExpected) {
+                    offAppStrikes++
+                    if (offAppStrikes >= 2) {
+                        return AccessibilityActionOutcome(
+                            success = false,
+                            message = "Switched away from $appName. Macro stopped.",
+                            blockedReason = "aborted",
+                        )
+                    }
+                } else {
+                    offAppStrikes = 0
+                }
+            }
+
+            val nodes = driver.snapshotNodes()
+            val stopBtn = AppMacroNodeMatcher.findStopGeneratingButton(nodes)
+            val copyBtn = AppMacroNodeMatcher.findCopyResponseButton(nodes)
+            val largestBlock = AppMacroNodeMatcher.largestAiResponseBlock(nodes, promptText)
+
+            if (copyBtn != null && stopBtn == null) {
+                return AccessibilityActionOutcome(true, "$appName finished responding.")
+            }
+
+            if (stopBtn == null && largestBlock.length >= 18) {
+                if (largestBlock == lastLargestBlock) {
+                    if (stableSinceMs < 0L) {
+                        stableSinceMs = nowMs
+                    } else if (nowMs - stableSinceMs >= aiStabilityMs) {
+                        return AccessibilityActionOutcome(true, "$appName response stabilized.")
+                    }
+                } else {
+                    lastLargestBlock = largestBlock
+                    stableSinceMs = nowMs
+                }
+            } else {
+                lastLargestBlock = largestBlock
+                stableSinceMs = -1L
+            }
+
+            delay(aiPollIntervalMs.coerceAtLeast(10L))
+        }
+    }
+
+    private suspend fun harvestAndSaveAiResponse(
+        meta: String,
+        promptText: String,
+        showHighlight: Boolean,
+    ): AccessibilityActionOutcome {
+        // Format: "<displayName>|<saveToConsole>|<returnToZio>"
+        val parts = meta.split('|')
+        val appName = parts.getOrNull(0).orEmpty().ifBlank { "AI App" }
+        val saveToConsole = parts.getOrNull(1)?.toBooleanStrictOrNull() ?: true
+        val returnToZio = parts.getOrNull(2)?.toBooleanStrictOrNull() ?: true
+
+        val nodes = driver.snapshotNodes()
+        val copyBtn = AppMacroNodeMatcher.findCopyResponseButton(nodes)
+        var harvestedText = ""
+
+        if (copyBtn != null) {
+            val previousClip = driver.readClipboardText()
+            val clicked = driver.tapSnapshot(copyBtn, showHighlight)
+            if (clicked.success) {
+                delay(aiCopySettleMs.coerceAtLeast(10L))
+                val newClip = driver.readClipboardText().trim()
+                val isFresh = newClip.isNotEmpty() &&
+                    newClip != previousClip.trim() &&
+                    !newClip.equals(promptText.trim(), ignoreCase = true)
+                if (isFresh) {
+                    harvestedText = newClip
+                    if (previousClip.isNotEmpty()) {
+                        driver.writeClipboardText("Restored Clipboard", previousClip)
+                    }
+                }
+            }
+        }
+
+        if (harvestedText.isBlank()) {
+            harvestedText = AppMacroNodeMatcher.extractAiResponseText(nodes, promptText).trim()
+        }
+        if (harvestedText.isBlank()) {
+            return AccessibilityActionOutcome(
+                success = false,
+                message = "I couldn't extract $appName's response from the screen.",
+            )
+        }
+
+        val savedOk = if (saveToConsole) {
+            driver.saveAiResponseToConsole(appName, promptText, harvestedText)
+        } else {
+            true
+        }
+
+        if (returnToZio) {
+            driver.bringZioToForeground()
+        }
+
+        val preview = harvestedText
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .let { if (it.length > 160) it.take(157).trimEnd() + "..." else it }
+
+        lastAiHarvestSummary = if (saveToConsole) {
+            if (savedOk) {
+                "Saved $appName's response to Console Archive. Summary: $preview"
+            } else {
+                "Captured $appName's response, though saving to Console failed. Preview: $preview"
+            }
+        } else {
+            "$appName says: $preview"
+        }
+
+        return if (saveToConsole && !savedOk) {
+            AccessibilityActionOutcome(false, "Failed to save $appName's response to Console Archive.")
+        } else {
+            AccessibilityActionOutcome(true, lastAiHarvestSummary.orEmpty())
         }
     }
 
@@ -444,6 +678,28 @@ class VoiceMacroRunner(
                             allowShorts = allowShorts,
                         ) ?: return AccessibilityActionOutcome(false, "Could not find a playable result.")
                         driver.tapSnapshot(match, showHighlight)
+                    }
+
+                    MacroSpecialMatcher.AI_PROMPT_INPUT -> {
+                        val match = AppMacroNodeMatcher.findAiPromptInput(nodes)
+                            ?: return AccessibilityActionOutcome(false, "Could not find the prompt input box.")
+                        driver.tapSnapshot(match, showHighlight)
+                    }
+
+                    MacroSpecialMatcher.AI_SEND_BUTTON -> {
+                        val inputNode = AppMacroNodeMatcher.findAiPromptInput(nodes)
+                        val sendBtn = AppMacroNodeMatcher.findAiSendButton(nodes, inputNode)
+                        if (sendBtn != null) {
+                            driver.tapSnapshot(sendBtn, showHighlight)
+                        } else {
+                            driver.submitOrSend(showHighlight)
+                        }
+                    }
+
+                    MacroSpecialMatcher.AI_COPY_RESPONSE -> {
+                        val copyBtn = AppMacroNodeMatcher.findCopyResponseButton(nodes)
+                            ?: return AccessibilityActionOutcome(false, "Could not find a Copy response button.")
+                        driver.tapSnapshot(copyBtn, showHighlight)
                     }
 
                     MacroSpecialMatcher.NONE -> {
@@ -687,6 +943,84 @@ class VoiceMacroRunner(
                             "Searched for ${request.query} on ${request.appName}."
                         },
                         showTapBadgesOnFailure = request.autoPlay,
+                    )
+                }
+
+                is AppMacroRequest.CrossAppAiPrompt -> {
+                    val appName = request.target.displayName
+                    val pkgCsv = request.target.packages.joinToString(",")
+                    val steps = listOf(
+                        MacroStep(
+                            type = MacroStepType.LAUNCH_APP,
+                            target = appName,
+                            value = pkgCsv,
+                            stageLabel = "Opening $appName...",
+                            abortOnMismatchMessage = "$appName isn't installed on this device.",
+                        ),
+                        MacroStep(
+                            type = MacroStepType.WAIT_FOR_WINDOW,
+                            target = pkgCsv,
+                            stageLabel = "Opening $appName...",
+                            abortOnMismatchMessage = "Timed out waiting for $appName to open.",
+                        ),
+                        MacroStep(
+                            type = MacroStepType.DELAY,
+                            value = "450",
+                            stageLabel = "Opening $appName...",
+                            optional = true,
+                        ),
+                        MacroStep(
+                            type = MacroStepType.TAP_NODE,
+                            target = "ai_prompt",
+                            stageLabel = "Entering prompt...",
+                            specialMatcher = MacroSpecialMatcher.AI_PROMPT_INPUT,
+                            optional = true,
+                        ),
+                        MacroStep(
+                            type = MacroStepType.TYPE_TEXT,
+                            target = "ai_prompt",
+                            value = request.prompt,
+                            stageLabel = "Entering prompt...",
+                            abortOnMismatchMessage = "Couldn't enter your prompt in $appName.",
+                        ),
+                        MacroStep(
+                            type = MacroStepType.DELAY,
+                            value = "200",
+                            stageLabel = "Sending prompt...",
+                            optional = true,
+                        ),
+                        MacroStep(
+                            type = MacroStepType.TAP_NODE,
+                            target = "send",
+                            stageLabel = "Sending prompt...",
+                            specialMatcher = MacroSpecialMatcher.AI_SEND_BUTTON,
+                            abortOnMismatchMessage = "Couldn't find the Send button in $appName.",
+                        ),
+                        MacroStep(
+                            type = MacroStepType.WAIT_FOR_AI_RESPONSE,
+                            target = "$appName|$pkgCsv",
+                            value = request.prompt,
+                            stageLabel = "Waiting for response...",
+                            abortOnMismatchMessage = "Timed out waiting for $appName to finish responding.",
+                        ),
+                        MacroStep(
+                            type = MacroStepType.HARVEST_AND_SAVE_AI_RESPONSE,
+                            target = "$appName|${request.saveToConsole}|${request.returnToZio}",
+                            value = request.prompt,
+                            stageLabel = if (request.saveToConsole) "Saved to Console" else "Response captured",
+                            abortOnMismatchMessage = "Couldn't harvest $appName's response.",
+                        ),
+                    )
+                    MacroPlan(
+                        title = "$appName AI Bridge",
+                        prefixTag = appName.uppercase(Locale.US),
+                        steps = steps,
+                        completionSpoken = if (request.saveToConsole) {
+                            "Saved $appName's response to Console Archive."
+                        } else {
+                            "Captured $appName's response."
+                        },
+                        useStageBannerDirectly = true,
                     )
                 }
 

@@ -39,6 +39,7 @@ sealed interface PipelineIntent {
         val rule: StandingRule,
         val deviceCommand: LocalDeviceCommand? = null,
     ) : PipelineIntent
+    data class FastLocalCommand(val command: LocalDeviceCommand) : PipelineIntent
     data object StandardQuery : PipelineIntent
 }
 
@@ -233,6 +234,9 @@ object ZioRequestPipeline {
     fun parseInputIntent(
         rawText: String,
         activeRules: List<StandingRule>,
+        whatsappMacroEnabled: Boolean = true,
+        youtubeMacroEnabled: Boolean = true,
+        genericSearchMacroEnabled: Boolean = true,
     ): PipelineIntent {
         val clean = rawText.trim().replace(Regex("""\s+"""), " ")
         if (clean.isEmpty()) return PipelineIntent.StandardQuery
@@ -256,8 +260,24 @@ object ZioRequestPipeline {
 
         val matchedRule = matchStandingRule(clean, activeRules)
         if (matchedRule != null) {
-            val cmd = VoiceDeviceCommandHandler.parse(matchedRule.actionOrReply)
+            val cmd = VoiceDeviceCommandHandler.parse(
+                rawUtterance = matchedRule.actionOrReply,
+                whatsappMacroEnabled = whatsappMacroEnabled,
+                youtubeMacroEnabled = youtubeMacroEnabled,
+                genericSearchMacroEnabled = genericSearchMacroEnabled,
+            )
             return PipelineIntent.MatchedStandingRule(rule = matchedRule, deviceCommand = cmd)
+        }
+
+        // Zero-latency local interception for navigation, screen control, YouTube & media commands.
+        val fastLocal = VoiceDeviceCommandHandler.parse(
+            rawUtterance = clean,
+            whatsappMacroEnabled = whatsappMacroEnabled,
+            youtubeMacroEnabled = youtubeMacroEnabled,
+            genericSearchMacroEnabled = genericSearchMacroEnabled,
+        )
+        if (fastLocal != null) {
+            return PipelineIntent.FastLocalCommand(fastLocal)
         }
 
         return PipelineIntent.StandardQuery
@@ -430,6 +450,7 @@ object ZioRequestPipeline {
             is PipelineIntent.ExplicitMemorySave -> "SAVE MEMORY"
             is PipelineIntent.ExplicitRuleSave -> "SAVE RULE"
             is PipelineIntent.MatchedStandingRule -> if (intent.deviceCommand != null) "RULE ACTION" else "RULE REPLY"
+            is PipelineIntent.FastLocalCommand -> "FAST LOCAL"
             PipelineIntent.StandardQuery -> "STANDARD QUERY"
         }
 

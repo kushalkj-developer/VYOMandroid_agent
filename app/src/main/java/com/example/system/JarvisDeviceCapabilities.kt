@@ -41,11 +41,11 @@ class JarvisDeviceCapabilities(private val context: Context) {
         val target = normalizeAppName(query)
         if (target.isEmpty()) return Result.failure(IllegalArgumentException("Empty app name"))
 
-        val apps = loadLauncherApps()
-        val match = apps.firstOrNull { it.normalizedLabel == target }
-            ?: apps.firstOrNull { it.normalizedLabel.startsWith(target) }
-            ?: apps.firstOrNull { it.normalizedLabel.contains(target) }
-            ?: apps.firstOrNull { target.contains(it.normalizedLabel) && it.normalizedLabel.length >= 3 }
+        var match = matchApp(loadLauncherApps(), target)
+        if (match == null) {
+            cachedApps = null
+            match = matchApp(loadLauncherApps(), target)
+        }
 
         if (match == null) {
             return Result.failure(NoSuchElementException("App '$query' not found"))
@@ -118,18 +118,34 @@ class JarvisDeviceCapabilities(private val context: Context) {
         return startIntentSafely(intent)
     }
 
+    @Volatile
+    private var lastNonZeroVolumePercent: Int = 60
+
     fun adjustMediaVolume(direction: Int): Int {
         val am = audioManager ?: return -1
         am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
-        return currentVolumePercent()
+        val pct = currentVolumePercent()
+        if (pct > 0) lastNonZeroVolumePercent = pct
+        return pct
     }
 
     fun setMediaVolumePercent(percent: Int): Int {
         val am = audioManager ?: return -1
+        val cur = currentVolumePercent()
+        if (percent <= 0 && cur > 0) {
+            lastNonZeroVolumePercent = cur
+        } else if (percent > 0) {
+            lastNonZeroVolumePercent = percent.coerceIn(1, 100)
+        }
         val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val targetIdx = ((percent.coerceIn(0, 100) / 100f) * maxVol).roundToInt().coerceIn(0, maxVol)
         am.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, AudioManager.FLAG_SHOW_UI)
         return currentVolumePercent()
+    }
+
+    fun unmuteMediaVolume(): Int {
+        val restore = lastNonZeroVolumePercent.coerceIn(25, 100)
+        return setMediaVolumePercent(restore)
     }
 
     fun currentVolumePercent(): Int {
@@ -232,6 +248,13 @@ class JarvisDeviceCapabilities(private val context: Context) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun matchApp(apps: List<CachedApp>, target: String): CachedApp? {
+        return apps.firstOrNull { it.normalizedLabel == target }
+            ?: apps.firstOrNull { it.normalizedLabel.startsWith(target) }
+            ?: apps.firstOrNull { it.normalizedLabel.contains(target) }
+            ?: apps.firstOrNull { target.contains(it.normalizedLabel) && it.normalizedLabel.length >= 3 }
     }
 
     private fun loadLauncherApps(): List<CachedApp> {

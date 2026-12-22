@@ -472,8 +472,20 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
     suspend fun addConsoleEntry(branchId: String, entry: ConsoleEntry): Result<Unit> {
         val cleanBranchId = sanitizeDocId(branchId)
         val cleanEntryId = sanitizeDocId(entry.id)
-        val cleanText = entry.text.trim().take(8000)
-        if (cleanText.isEmpty()) return Result.success(Unit)
+        val preview = entry.displayPreview.trim()
+        val rawText = entry.text.trim()
+        val effectiveBytes = maxOf(
+            entry.byteSize,
+            com.example.system.ConsoleTextMetrics.utf8ByteLength(rawText),
+        )
+        val isLargeBlob = entry.localOnlyLargeBlob ||
+            effectiveBytes > com.example.system.ConsoleTextMetrics.FIRESTORE_SAFE_BYTES
+        val syncedText = if (isLargeBlob) {
+            preview.take(com.example.system.ConsoleTextMetrics.PREVIEW_MAX_CHARS)
+        } else {
+            rawText.ifEmpty { preview }.take(8_000)
+        }
+        if (syncedText.isEmpty() && preview.isEmpty()) return Result.success(Unit)
         var path = "users/unauthenticated/console_branches/$cleanBranchId/entries/$cleanEntryId"
         return try {
             val uid = requireUserId()
@@ -486,12 +498,18 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
             val payload = mutableMapOf<String, Any>(
                 "userId" to uid,
                 "kind" to entry.kind.name,
-                "text" to cleanText,
+                "category" to entry.category.name,
+                "text" to syncedText,
+                "previewSnippet" to preview.take(com.example.system.ConsoleTextMetrics.PREVIEW_MAX_CHARS),
+                "charCount" to entry.charCount.coerceAtLeast(0),
+                "wordCount" to entry.wordCount.coerceAtLeast(0),
+                "byteSize" to effectiveBytes.coerceAtLeast(0L),
+                "localOnlyLargeBlob" to isLargeBlob,
                 "sourcesCount" to entry.sourcesCount.coerceIn(0, 50),
                 "createdAt" to FieldValue.serverTimestamp(),
             )
             entry.routeLabel?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                payload["routeLabel"] = it.take(24)
+                payload["routeLabel"] = it.take(36)
             }
             entry.modelName?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 payload["modelName"] = it.take(64)
@@ -687,6 +705,13 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
                             val kindRaw = eDoc.getString("kind").orEmpty()
                             val kind = ConsoleEntryKind.entries.firstOrNull { it.name == kindRaw }
                                 ?: ConsoleEntryKind.SYSTEM
+                            val catRaw = eDoc.getString("category").orEmpty()
+                            val category = com.example.system.ConsoleCategory.entries.firstOrNull { it.name == catRaw }
+                                ?: kind.defaultCategory()
+                            val preview = eDoc.getString("previewSnippet")?.takeIf { it.isNotBlank() }
+                                ?: com.example.system.ConsoleTextMetrics.buildPreview(text)
+                            val bytes = (eDoc.get("byteSize") as? Number)?.toLong()
+                                ?: com.example.system.ConsoleTextMetrics.utf8ByteLength(text)
                             ConsoleEntry(
                                 id = eDoc.id,
                                 kind = kind,
@@ -696,6 +721,14 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
                                 routeLabel = eDoc.getString("routeLabel"),
                                 modelName = eDoc.getString("modelName"),
                                 sourcesCount = (eDoc.get("sourcesCount") as? Number)?.toInt() ?: 0,
+                                category = category,
+                                charCount = (eDoc.get("charCount") as? Number)?.toInt() ?: text.length,
+                                wordCount = (eDoc.get("wordCount") as? Number)?.toInt()
+                                    ?: com.example.system.ConsoleTextMetrics.countWords(text),
+                                byteSize = bytes,
+                                previewSnippet = preview,
+                                localOnlyLargeBlob = eDoc.getBoolean("localOnlyLargeBlob")
+                                    ?: (bytes > com.example.system.ConsoleTextMetrics.FIRESTORE_SAFE_BYTES),
                             )
                         }
                     }.sortedBy { it.timestampMillis }

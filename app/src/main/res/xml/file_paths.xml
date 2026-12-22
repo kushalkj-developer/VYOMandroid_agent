@@ -3,4 +3,7 @@
     <cache-path
         name="jarvis_camera"
         path="camera/" />
+    <files-path
+        name="console_exports"
+        path="console_exports/" />
 </paths>

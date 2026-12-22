@@ -1,11 +1,14 @@
 package com.example.live
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import com.example.accessibility.AutoWakeForegroundService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class LiveSessionPhase(val notifLabel: String) {
     IDLE("IDLE"),
@@ -106,8 +109,60 @@ object LiveSessionController {
     @Volatile
     private var preScreenOffPhase: LiveSessionPhase? = null
 
+    /**
+     * Strict atomic mic gate shared across ViewModel, LiveVoiceForegroundService, and TTS callbacks.
+     * Flipped to false FIRST on mute, End Session, switch-off word, or exiting a conversation so stale
+     * callbacks can never restart SpeechRecognizer or AudioRecord.
+     */
+    val isMicSessionActive: AtomicBoolean = AtomicBoolean(false)
+
+    val isUserStopped: AtomicBoolean = AtomicBoolean(true)
+
     @Volatile
     var onServiceShutdownRequested: (() -> Unit)? = null
+
+    @Volatile
+    var onForceStopMicRequested: ((reason: String) -> Unit)? = null
+
+    fun setMicSessionActive(active: Boolean) {
+        isMicSessionActive.set(active)
+        isUserStopped.set(!active)
+    }
+
+    fun isMicAllowed(): Boolean = isMicSessionActive.get() && !isUserStopped.get()
+
+    /**
+     * Centralized emergency mic teardown callable from any service, notification action, or screen exit.
+     */
+    fun forceStopAllMicCapture(context: Context? = null, reason: String = "Mic stopped") {
+        setMicSessionActive(false)
+        preCallPhase = null
+        preScreenOffPhase = null
+        onForceStopMicRequested?.invoke(reason)
+        if (context != null) {
+            val appCtx = context.applicationContext
+            try {
+                appCtx.stopService(Intent(appCtx, LiveVoiceForegroundService::class.java))
+            } catch (_: Throwable) {
+            }
+            try {
+                AutoWakeForegroundService.forceStop(appCtx)
+            } catch (_: Throwable) {
+            }
+        }
+        _snapshot.update {
+            it.copy(
+                phase = LiveSessionPhase.IDLE,
+                isServiceRunning = false,
+                pausedForCall = false,
+                pausedForScreenOff = false,
+                controlsExpanded = false,
+                audioLevel = 0f,
+                liveCaptionText = reason,
+            )
+        }
+        onServiceShutdownRequested?.invoke()
+    }
 
     fun attachHostBridge(bridge: LiveSessionHostBridge) {
         hostBridge = bridge
@@ -179,6 +234,7 @@ object LiveSessionController {
         hasOverlayPermission: Boolean = _snapshot.value.hasOverlayPermission,
         isWhisperMode: Boolean = _snapshot.value.isWhisperMode,
     ) {
+        setMicSessionActive(true)
         preCallPhase = null
         preScreenOffPhase = null
         _snapshot.update {
@@ -259,8 +315,10 @@ object LiveSessionController {
         }
         val current = _snapshot.value.phase
         if (current == LiveSessionPhase.MUTED) {
+            setMicSessionActive(true)
             transitionTo(LiveSessionPhase.LISTENING, "Listening…")
         } else if (current == LiveSessionPhase.LISTENING || current == LiveSessionPhase.THINKING || current == LiveSessionPhase.SPEAKING) {
+            setMicSessionActive(false)
             transitionTo(LiveSessionPhase.MUTED, "Mic muted")
         }
     }
@@ -282,6 +340,7 @@ object LiveSessionController {
     fun pauseForIncomingCall() {
         val current = _snapshot.value
         if (current.pausedForCall || current.phase == LiveSessionPhase.IDLE || current.phase == LiveSessionPhase.STOPPED) return
+        setMicSessionActive(false)
         preCallPhase = current.phase
         hostBridge?.onHostRequestPauseForCall()
         _snapshot.update {
@@ -299,6 +358,7 @@ object LiveSessionController {
         if (!current.pausedForCall) return
         val target = preCallPhase ?: LiveSessionPhase.LISTENING
         preCallPhase = null
+        setMicSessionActive(target != LiveSessionPhase.MUTED && target != LiveSessionPhase.STOPPED && target != LiveSessionPhase.IDLE)
         hostBridge?.onHostRequestResumeFromCall()
         _snapshot.update {
             it.copy(
@@ -358,11 +418,12 @@ object LiveSessionController {
     }
 
     fun endSession(reason: String = "Live session ended") {
+        setMicSessionActive(false)
         preCallPhase = null
         preScreenOffPhase = null
         _snapshot.update {
             it.copy(
-                phase = LiveSessionPhase.STOPPED,
+                phase = LiveSessionPhase.IDLE,
                 isServiceRunning = false,
                 pausedForCall = false,
                 pausedForScreenOff = false,
@@ -399,8 +460,10 @@ object LiveSessionController {
 
     /** Test-only helper to reset singleton state between Robolectric tests. */
     fun resetForTest() {
+        setMicSessionActive(false)
         hostBridge = null
         onServiceShutdownRequested = null
+        onForceStopMicRequested = null
         preCallPhase = null
         preScreenOffPhase = null
         _snapshot.value = LiveSessionSnapshot()

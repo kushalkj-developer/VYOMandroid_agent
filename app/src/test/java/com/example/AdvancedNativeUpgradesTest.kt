@@ -290,4 +290,27 @@ class AdvancedNativeUpgradesTest {
         assertEquals(CompanionCommandType.RUN_ROUTINE, receivedType)
         assertEquals("Morning", receivedArg)
     }
+
+    @Test
+    fun compoundCommandParsingAndScreenControlBusAbort_behaveCorrectly() {
+        val chained = com.example.admin.VoiceDeviceCommandHandler.parse("turn on torch and go home")
+        assertNotNull("chained was null", chained)
+        assertTrue("Expected CompoundChain but got: $chained", chained is com.example.admin.LocalDeviceCommand.CompoundChain)
+        val list = (chained as com.example.admin.LocalDeviceCommand.CompoundChain).commands
+        assertEquals(2, list.size)
+        assertEquals(com.example.admin.LocalDeviceCommand.SetTorch(true), list[0])
+        assertTrue(list[1] is com.example.admin.LocalDeviceCommand.ScreenAutomation)
+
+        // ScreenControlBus abortAll and resetAbort
+        com.example.accessibility.ScreenControlBus.resetAbort()
+        assertFalse(com.example.accessibility.ScreenControlBus.abortAllRequested)
+        com.example.accessibility.ScreenControlBus.abortAll()
+        assertTrue(com.example.accessibility.ScreenControlBus.abortAllRequested)
+        com.example.accessibility.ScreenControlBus.resetAbort()
+        assertFalse(com.example.accessibility.ScreenControlBus.abortAllRequested)
+
+        // Default sensitive packages
+        assertTrue(com.example.voice.DEFAULT_BLOCKED_SENSITIVE_PACKAGES.contains("com.google.android.apps.nbu.paisa.user"))
+        assertTrue(com.example.voice.DEFAULT_BLOCKED_SENSITIVE_PACKAGES.contains("net.one97.paytm"))
+    }
 }

@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,6 +82,22 @@ class ZioBubbleActivity : ComponentActivity() {
                 orbThemeMode = state.settings.orbTheme,
                 alertOverride = state.isLockdownAlertActive,
             ) {
+                DisposableEffect(vm) {
+                    onDispose {
+                        val snap = LiveSessionController.snapshot.value
+                        val keepPersistentBackground = vm.uiState.value.liveState.active &&
+                            snap.isServiceRunning &&
+                            snap.overlaySettings.showLowerScreenOrbInBackground &&
+                            !vm.uiState.value.liveState.micMuted &&
+                            !vm.uiState.value.liveState.paused
+                        if (!keepPersistentBackground) {
+                            vm.forceStopAllMicCapture(
+                                reason = "Bubble closed",
+                                stopLiveService = true,
+                            )
+                        }
+                    }
+                }
                 BubbleCompactHud(
                     viewModel = vm,
                     onOpenFullHud = {
@@ -93,6 +110,19 @@ class ZioBubbleActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        val snap = LiveSessionController.snapshot.value
+        val keepPersistentBackground = snap.isServiceRunning &&
+            snap.overlaySettings.showLowerScreenOrbInBackground &&
+            snap.phase != LiveSessionPhase.MUTED &&
+            snap.phase != LiveSessionPhase.IDLE &&
+            snap.phase != LiveSessionPhase.STOPPED
+        if (!keepPersistentBackground) {
+            LiveSessionController.forceStopAllMicCapture(this, reason = "Bubble closed")
+        }
+        super.onDestroy()
     }
 }
 
@@ -198,7 +228,11 @@ private fun BubbleCompactHud(
         ) {
             Button(
                 onClick = {
-                    if (state.isListening) viewModel.stop() else viewModel.startListeningWithPermissionGranted()
+                    if (state.isListening) {
+                        viewModel.forceStopAllMicCapture(reason = "Mic stopped", stopLiveService = true)
+                    } else {
+                        viewModel.startListeningWithPermissionGranted()
+                    }
                 },
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(

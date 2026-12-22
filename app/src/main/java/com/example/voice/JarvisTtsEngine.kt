@@ -99,6 +99,7 @@ class JarvisTtsEngine(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ready = AtomicBoolean(false)
     private val destroyed = AtomicBoolean(false)
+    private val turnEpoch = java.util.concurrent.atomic.AtomicLong(0L)
     private val utteranceCounter = AtomicInteger(0)
 
     private val lock = Any()
@@ -181,6 +182,7 @@ class JarvisTtsEngine(
 
     private fun handleUtteranceComplete(utteranceId: String?) {
         val shouldNotify: Boolean
+        val epochAtComplete: Long
         synchronized(lock) {
             if (utteranceId != null) {
                 activeUtteranceIds.remove(utteranceId)
@@ -189,11 +191,16 @@ class JarvisTtsEngine(
             if (nowEmpty) {
                 _isSpeaking.value = false
             }
+            epochAtComplete = turnEpoch.get()
             shouldNotify = nowEmpty && streamCompletedForTurn
         }
         if (shouldNotify) {
             abandonFocus()
-            mainHandler.post { onQueueFinished() }
+            mainHandler.post {
+                if (!destroyed.get() && epochAtComplete == turnEpoch.get()) {
+                    onQueueFinished()
+                }
+            }
         }
     }
 
@@ -325,22 +332,29 @@ class JarvisTtsEngine(
 
     fun beginTurnStream() {
         synchronized(lock) {
+            turnEpoch.incrementAndGet()
             streamCompletedForTurn = false
         }
     }
 
     fun markTurnStreamComplete() {
         val shouldNotify: Boolean
+        val epochAtComplete: Long
         synchronized(lock) {
             streamCompletedForTurn = true
             val empty = activeUtteranceIds.isEmpty() && pendingBeforeReady.isEmpty()
             if (empty) {
                 _isSpeaking.value = false
             }
+            epochAtComplete = turnEpoch.get()
             shouldNotify = empty
         }
         if (shouldNotify) {
-            mainHandler.post { onQueueFinished() }
+            mainHandler.post {
+                if (!destroyed.get() && epochAtComplete == turnEpoch.get()) {
+                    onQueueFinished()
+                }
+            }
         }
     }
 
@@ -448,11 +462,13 @@ class JarvisTtsEngine(
 
     fun stop() {
         synchronized(lock) {
+            turnEpoch.incrementAndGet()
             pendingBeforeReady.clear()
             activeUtteranceIds.clear()
             streamCompletedForTurn = true
             _isSpeaking.value = false
         }
+        mainHandler.removeCallbacksAndMessages(null)
         abandonFocus()
         try {
             tts?.stop()
@@ -463,14 +479,20 @@ class JarvisTtsEngine(
 
     private fun clearAndNotifyDoneIfNeeded() {
         val notify: Boolean
+        val epochAtComplete: Long
         synchronized(lock) {
             pendingBeforeReady.clear()
             activeUtteranceIds.clear()
             _isSpeaking.value = false
+            epochAtComplete = turnEpoch.get()
             notify = streamCompletedForTurn
         }
         if (notify) {
-            mainHandler.post { onQueueFinished() }
+            mainHandler.post {
+                if (!destroyed.get() && epochAtComplete == turnEpoch.get()) {
+                    onQueueFinished()
+                }
+            }
         }
     }
 

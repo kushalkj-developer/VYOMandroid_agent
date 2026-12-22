@@ -55,7 +55,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.accessibility.AirHandMode
+import com.example.accessibility.AirHandNoHandIdleOption
 import com.example.accessibility.HandLandmarkerModelState
+import com.example.accessibility.PowerOffSign
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.DestructiveRed
 import com.example.ui.theme.LocalOrbPalette
@@ -173,9 +175,11 @@ fun AirHandMouseCard(
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
+                val isPowerOffHolding = airState.running && airState.mode == AirHandMode.POWER_OFF_HOLDING
                 val statusLabel = when {
                     airState.modelState is HandLandmarkerModelState.Downloading ->
                         "${airState.modelState.progressPercent}%"
+                    isPowerOffHolding -> "POWER OFF ${(airState.powerOffProgress * 100).toInt()}%"
                     airState.running && airState.mode == AirHandMode.DRAGGING -> "DRAGGING"
                     airState.running && airState.mode == AirHandMode.LONG_PRESSED -> "HOLD"
                     airState.running && airState.mode == AirHandMode.FIST_HOLDING -> "FIST HOLD"
@@ -185,18 +189,19 @@ fun AirHandMouseCard(
                     !allPermissionsReady -> "SETUP"
                     else -> "OFF"
                 }
+                val badgeAccent = if (isPowerOffHolding) DestructiveRed else palette.accent
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = if (airState.running) palette.accent.copy(alpha = 0.18f) else MutedDark,
+                    color = if (airState.running) badgeAccent.copy(alpha = 0.18f) else MutedDark,
                     border = BorderStroke(
                         1.dp,
-                        if (airState.running) palette.accent.copy(alpha = 0.6f) else BorderSubtle,
+                        if (airState.running) badgeAccent.copy(alpha = 0.6f) else BorderSubtle,
                     ),
                 ) {
                     Text(
                         text = statusLabel,
                         style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.1.sp),
-                        color = if (airState.running) palette.accent else TextMuted,
+                        color = if (airState.running) badgeAccent else TextMuted,
                         modifier = Modifier
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                             .testTag("air_mouse_status_badge"),
@@ -228,6 +233,75 @@ fun AirHandMouseCard(
                 onCheckedChange = viewModel::setAirHandMouseExtraGesturesEnabled,
                 tag = "air_mouse_extra_gestures_switch",
             )
+
+            // Power-Off Hand Sign selector
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.air_mouse_power_off_sign_title),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = TextBody,
+                )
+                Text(
+                    text = stringResource(R.string.air_mouse_power_off_sign_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val signChoices = listOf(
+                        PowerOffSign.ROCK_ON to Pair(R.string.air_mouse_power_off_rock_on, "air_mouse_power_off_sign_rock_on"),
+                        PowerOffSign.PEACE to Pair(R.string.air_mouse_power_off_peace, "air_mouse_power_off_sign_peace"),
+                        PowerOffSign.OFF to Pair(R.string.air_mouse_power_off_off, "air_mouse_power_off_sign_off"),
+                    )
+                    signChoices.forEach { (sign, meta) ->
+                        val selected = settings.airHandMousePowerOffSign == sign
+                        AirOptionChip(
+                            label = stringResource(meta.first),
+                            selected = selected,
+                            onClick = { viewModel.setAirHandMousePowerOffSign(sign) },
+                            tag = meta.second,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            // No-Hand Auto-Off battery guard selector
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.air_mouse_idle_off_title),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = TextBody,
+                )
+                Text(
+                    text = stringResource(R.string.air_mouse_idle_off_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val idleChoices = listOf(
+                        AirHandNoHandIdleOption.OFF to Pair(R.string.air_mouse_idle_off_0, "air_mouse_idle_off_0"),
+                        AirHandNoHandIdleOption.SEC_30 to Pair(R.string.air_mouse_idle_off_30, "air_mouse_idle_off_30"),
+                        AirHandNoHandIdleOption.SEC_60 to Pair(R.string.air_mouse_idle_off_60, "air_mouse_idle_off_60"),
+                        AirHandNoHandIdleOption.SEC_120 to Pair(R.string.air_mouse_idle_off_120, "air_mouse_idle_off_120"),
+                    )
+                    idleChoices.forEach { (option, meta) ->
+                        val selected = settings.airHandMouseNoHandIdleTimeoutSec == option.seconds
+                        AirOptionChip(
+                            label = stringResource(meta.first),
+                            selected = selected,
+                            onClick = { viewModel.setAirHandMouseNoHandIdleTimeout(option.seconds) },
+                            tag = meta.second,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
 
             // Model download & cache indicator
             when (val modelState = airState.modelState) {
@@ -494,6 +568,44 @@ private fun AirPermissionActionRow(
                     modifier = Modifier.size(15.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AirOptionChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tag: String,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOrbPalette.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) palette.accent.copy(alpha = 0.2f) else MutedDark,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) palette.accent.copy(alpha = 0.75f) else BorderSubtle,
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .testTag(tag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (selected) palette.accent else TextMuted,
+                maxLines = 1,
+            )
         }
     }
 }

@@ -172,7 +172,9 @@ class JarvisNeuralTtsClient(
                         releaseAudioFocus()
                         onSpeakingChanged(false)
                         onAudioLevel(0f)
-                        onQueueFinished()
+                        if (turnActive.compareAndSet(true, false)) {
+                            onQueueFinished()
+                        }
                     }
                 }
             }
@@ -221,7 +223,10 @@ class JarvisNeuralTtsClient(
         speechRate = rate.coerceIn(0.75f, 1.5f)
     }
 
+    private val turnActive = AtomicBoolean(false)
+
     fun beginTurnStream() {
+        turnActive.set(true)
         streamComplete.set(false)
     }
 
@@ -231,6 +236,7 @@ class JarvisNeuralTtsClient(
         if (flushExisting) {
             stopInternal(resetStreamFlag = false)
         }
+        turnActive.set(true)
         onSpeakingChanged(true)
         queue.trySend(QueuedSentence(clean, epochCounter.get()))
     }
@@ -241,7 +247,9 @@ class JarvisNeuralTtsClient(
             releaseAudioFocus()
             onSpeakingChanged(false)
             onAudioLevel(0f)
-            onQueueFinished()
+            if (turnActive.compareAndSet(true, false)) {
+                onQueueFinished()
+            }
         }
     }
 
@@ -251,7 +259,10 @@ class JarvisNeuralTtsClient(
 
     private fun stopInternal(resetStreamFlag: Boolean) {
         epochCounter.incrementAndGet()
-        if (resetStreamFlag) streamComplete.set(true)
+        if (resetStreamFlag) {
+            turnActive.set(false)
+            streamComplete.set(true)
+        }
         while (queue.tryReceive().isSuccess) {
             // Drain stale sentences.
         }

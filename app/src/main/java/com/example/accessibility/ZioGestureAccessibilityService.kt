@@ -314,6 +314,71 @@ class ZioGestureAccessibilityService : AccessibilityService() {
         }
 
         @JvmStatic
+        fun performDoubleTap(x: Float, y: Float): Boolean {
+            if (!x.isFinite() || !y.isFinite()) return false
+            val targetService = instance
+            val fallbackService = if (targetService == null) ScreenControlBus.currentService() else null
+            if (targetService == null && fallbackService == null) {
+                Log.w(TAG, "performDoubleTap skipped: Accessibility Service not connected (instance == null)")
+                notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                return false
+            }
+            runOnMain {
+                val svc = instance
+                if (svc != null) {
+                    val (cx, cy) = clampPoint(svc, x, y)
+                    val p1 = Path().apply { moveTo(cx, cy) }
+                    val p2 = Path().apply { moveTo(cx, cy) }
+                    val gesture = GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(p1, 0L, 45L))
+                        .addStroke(GestureDescription.StrokeDescription(p2, 115L, 45L))
+                        .build()
+                    try {
+                        svc.dispatchGesture(gesture, null, mainHandler)
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "DoubleTap dispatch exception: ${t.message}", t)
+                    }
+                } else {
+                    val fb = ScreenControlBus.currentService()
+                    if (fb != null) {
+                        val (cx, cy) = clampPoint(fb, x, y)
+                        fb.tapAt(cx.toInt(), cy.toInt(), doubleTap = true, longPress = false, showHighlight = true)
+                    }
+                }
+            }
+            return true
+        }
+
+        @JvmStatic
+        fun performScroll(
+            direction: ScrollDirection,
+            distance: ScrollDistance = ScrollDistance.NORMAL,
+        ): Boolean {
+            val ctx = instance ?: ScreenControlBus.currentService() ?: run {
+                Log.w(TAG, "performScroll skipped: Accessibility Service not connected")
+                notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                return false
+            }
+            val (w, h) = getRealScreenBounds(ctx)
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val vSpan = h * distance.sweepFraction * 0.5f
+            val hSpan = w * distance.sweepFraction * 0.5f
+            val (sx, sy, ex, ey) = when (direction) {
+                ScrollDirection.DOWN -> listOf(cx, (cy + vSpan).coerceAtMost(h * 0.88f), cx, (cy - vSpan).coerceAtLeast(h * 0.14f))
+                ScrollDirection.UP -> listOf(cx, (cy - vSpan).coerceAtLeast(h * 0.14f), cx, (cy + vSpan).coerceAtMost(h * 0.88f))
+                ScrollDirection.RIGHT -> listOf((cx - hSpan).coerceAtLeast(w * 0.10f), cy, (cx + hSpan).coerceAtMost(w * 0.90f), cy)
+                ScrollDirection.LEFT -> listOf((cx + hSpan).coerceAtMost(w * 0.90f), cy, (cx - hSpan).coerceAtLeast(w * 0.10f), cy)
+            }
+            val durationMs = when (distance) {
+                ScrollDistance.SHORT -> 200L
+                ScrollDistance.NORMAL -> DEFAULT_SWIPE_DURATION_MS
+                ScrollDistance.FULL -> 320L
+            }
+            return performSwipe(sx, sy, ex, ey, durationMs)
+        }
+
+        @JvmStatic
         fun performBack(): Boolean = executeGlobalAction(GLOBAL_ACTION_BACK, "Back")
 
         @JvmStatic
@@ -321,6 +386,24 @@ class ZioGestureAccessibilityService : AccessibilityService() {
 
         @JvmStatic
         fun performRecents(): Boolean = executeGlobalAction(GLOBAL_ACTION_RECENTS, "Recents")
+
+        @JvmStatic
+        fun performNotifications(): Boolean = executeGlobalAction(GLOBAL_ACTION_NOTIFICATIONS, "Notifications")
+
+        @JvmStatic
+        fun performQuickSettings(): Boolean = executeGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS, "Quick Settings")
+
+        @JvmStatic
+        fun performSplitScreen(): Boolean = executeGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN, "Split Screen")
+
+        @JvmStatic
+        fun performTakeScreenshot(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                notifyFailure(appContext, "Screenshots via Accessibility require Android 9 or newer")
+                return false
+            }
+            return executeGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT, "Screenshot")
+        }
 
         private fun executeGlobalAction(action: Int, label: String): Boolean {
             val targetService = instance

@@ -21,6 +21,7 @@ sealed interface LocalDeviceCommand {
     data object ToggleTorch : LocalDeviceCommand
     data object BatteryStatus : LocalDeviceCommand
     data object OpenAdminSettings : LocalDeviceCommand
+    data class CompoundChain(val commands: List<LocalDeviceCommand>) : LocalDeviceCommand
 
     data class OpenApp(val appQuery: String) : LocalDeviceCommand
     data class OpenAndroidSettings(val target: SettingsPanelTarget) : LocalDeviceCommand
@@ -29,6 +30,7 @@ sealed interface LocalDeviceCommand {
     data object VolumeUp : LocalDeviceCommand
     data object VolumeDown : LocalDeviceCommand
     data object VolumeMute : LocalDeviceCommand
+    data object VolumeUnmute : LocalDeviceCommand
     data class SetVolumePercent(val percent: Int) : LocalDeviceCommand
     data object MediaPlayPause : LocalDeviceCommand
     data object MediaNext : LocalDeviceCommand
@@ -36,8 +38,18 @@ sealed interface LocalDeviceCommand {
     data object VideoPause : LocalDeviceCommand
     data object VideoResume : LocalDeviceCommand
     data object VideoNext : LocalDeviceCommand
+    data object VideoPrevious : LocalDeviceCommand
+    data object NextShort : LocalDeviceCommand
+    data object PreviousShort : LocalDeviceCommand
+    data object ContextualNext : LocalDeviceCommand
+    data object ContextualPrevious : LocalDeviceCommand
+    data object LikeVideo : LocalDeviceCommand
+    data object ToggleCaptions : LocalDeviceCommand
+    data object OpenComments : LocalDeviceCommand
+    data class SeekRelative(val seconds: Int, val forward: Boolean) : LocalDeviceCommand
     data object SkipAd : LocalDeviceCommand
     data object ToggleFullscreen : LocalDeviceCommand
+    data object ExitFullscreen : LocalDeviceCommand
     data class PlayNativeAudio(
         val query: String,
         val appName: String,
@@ -59,6 +71,7 @@ sealed interface LocalDeviceCommand {
     data object ExplainClipboard : LocalDeviceCommand
     data class TranslateClipboard(val targetLanguage: String? = null) : LocalDeviceCommand
     data object SaveClipboardToNotes : LocalDeviceCommand
+    data object SaveClipboardToConsole : LocalDeviceCommand
     data object OpenDeskDock : LocalDeviceCommand
     data class EnableBusyMode(val context: String? = null) : LocalDeviceCommand
     data object DisableBusyMode : LocalDeviceCommand
@@ -123,6 +136,7 @@ sealed interface LocalDeviceCommand {
     data class PlayYouTubeMusic(val query: String) : LocalDeviceCommand
     data class SearchTravel(val kind: TravelSearchKind, val query: String) : LocalDeviceCommand
     data class SearchYouTube(val query: String) : LocalDeviceCommand
+    data class SearchWeb(val query: String) : LocalDeviceCommand
     data class AskAboutScreen(val instruction: String) : LocalDeviceCommand
     data class ScreenAutomation(val action: ScreenAutomationCommand) : LocalDeviceCommand
     data class RunAppMacro(val request: AppMacroRequest) : LocalDeviceCommand
@@ -165,6 +179,12 @@ object VoiceDeviceCommandHandler {
         """\b(?:set\s+(?:an\s+)?alarm(?:\s+for)?|wake\s+me\s+(?:up\s+)?at)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b""",
     )
     private val VOLUME_PERCENT_REGEX = Regex("""\b(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?\b""")
+    private val SEEK_FORWARD_REGEX = Regex(
+        """^(?:please\s+)?(?:fast\s+forward|skip\s+forward|forward|seek\s+forward|jump\s+forward|ahead)\s+(?:by\s+)?(\d{1,3})\s*(?:seconds?|secs?|s)\b""",
+    )
+    private val SEEK_REWIND_REGEX = Regex(
+        """^(?:please\s+)?(?:rewind|skip\s+back|go\s+back|back|seek\s+back|jump\s+back|backward)\s+(?:by\s+)?(\d{1,3})\s*(?:seconds?|secs?|s)\b""",
+    )
     private val OPEN_APP_REGEX = Regex("""^(?:open|launch|start)\s+(.+)$""")
     private val REMEMBER_REGEX = Regex(
         """^(?:remember(?:\s+that)?|save\s+(?:a\s+)?note(?:\s+that)?|note\s+that)\s+(.+)$""",
@@ -250,6 +270,10 @@ object VoiceDeviceCommandHandler {
         """^(?:search\s+youtube(?:\s+for)?|find\s+on\s+youtube)\s+(.+?)[.!?]*$""",
         RegexOption.IGNORE_CASE,
     )
+    private val SEARCH_WEB_REGEX = Regex(
+        """^(?:please\s+)?(?:google|search\s+(?:on\s+)?google(?:\s+for)?|search\s+(?:the\s+)?web(?:\s+for)?|web\s+search(?:\s+for)?|look\s+up)\s+(.+?)[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun parse(
         rawUtterance: String,
@@ -258,6 +282,46 @@ object VoiceDeviceCommandHandler {
         genericSearchMacroEnabled: Boolean = true,
     ): LocalDeviceCommand? {
         val cleanPreserveColon = rawUtterance.trim().replace(Regex("\\s+"), " ")
+        if (cleanPreserveColon.isEmpty()) return null
+
+        // 1. Explicitly check single commands whose grammar inherently uses the conjunction "and"
+        VoiceMacroParser.parseCrossAppAiPrompt(cleanPreserveColon)?.let {
+            return LocalDeviceCommand.RunAppMacro(it)
+        }
+        val screenCmd = com.example.accessibility.ScreenAutomationParser.parse(cleanPreserveColon)
+        if (screenCmd is com.example.accessibility.ScreenAutomationCommand.TypeAndSend) {
+            return LocalDeviceCommand.ScreenAutomation(screenCmd)
+        }
+        parseAddTask(cleanPreserveColon)?.let { return it }
+        parseAddReminder(cleanPreserveColon)?.let { return it }
+        parseAddCalendarEvent(cleanPreserveColon)?.let { return it }
+        parseCompleteTask(cleanPreserveColon)?.let { return it }
+        // 2. Try compound command splitting (e.g. "turn on torch and go home", "open YouTube and scroll down")
+        val compoundParts = splitCompoundUtterance(cleanPreserveColon)
+        if (compoundParts.size > 1) {
+            val subCmds = compoundParts.mapNotNull { part ->
+                parseSingleCommand(part, whatsappMacroEnabled, youtubeMacroEnabled, genericSearchMacroEnabled)
+            }
+            if (subCmds.size > 1) {
+                return LocalDeviceCommand.CompoundChain(subCmds)
+            }
+        }
+
+        // 3. Fallback to standard single command parsing
+        return parseSingleCommand(cleanPreserveColon, whatsappMacroEnabled, youtubeMacroEnabled, genericSearchMacroEnabled)
+    }
+
+    private fun splitCompoundUtterance(raw: String): List<String> {
+        val regex = Regex("""[,;]\s*|\b(?:then|after\s+that)\b|\s+and\s+(?![^"]*"(?:[^"]*"[^"]*")*[^"]*$)""", RegexOption.IGNORE_CASE)
+        return raw.split(regex).map { it.trim().trim(',', ';') }.filter { it.length >= 3 }
+    }
+
+    private fun parseSingleCommand(
+        cleanPreserveColon: String,
+        whatsappMacroEnabled: Boolean,
+        youtubeMacroEnabled: Boolean,
+        genericSearchMacroEnabled: Boolean,
+    ): LocalDeviceCommand? {
         val lowerColon = cleanPreserveColon.lowercase()
         val norm = lowerColon
             .replace("'", "")
@@ -276,6 +340,10 @@ object VoiceDeviceCommandHandler {
         parseAddTask(cleanPreserveColon)?.let { return it }
         parseAddReminder(cleanPreserveColon)?.let { return it }
         parseAddCalendarEvent(cleanPreserveColon)?.let { return it }
+        VoiceMacroParser.parseCrossAppAiPrompt(cleanPreserveColon)?.let {
+            return LocalDeviceCommand.RunAppMacro(it)
+        }
+        if (isSaveClipboardToConsoleCommand(norm)) return LocalDeviceCommand.SaveClipboardToConsole
         if (isSaveClipboardCommand(norm)) return LocalDeviceCommand.SaveClipboardToNotes
         parseTranslateClipboard(cleanPreserveColon, norm)?.let { return it }
         if (isExplainClipboardCommand(norm)) return LocalDeviceCommand.ExplainClipboard
@@ -309,12 +377,23 @@ object VoiceDeviceCommandHandler {
         // Screen awareness
         parseAskAboutScreen(norm, cleanPreserveColon)?.let { return it }
 
-        // Live playback voice controls (video pause/resume/next, skip ad, fullscreen)
+        // Live playback & YouTube power controls (checked before generic nav/LLM)
         if (isSkipAdCommand(norm)) return LocalDeviceCommand.SkipAd
+        parseSeekRelative(norm)?.let { return it }
+        if (isExitFullscreenCommand(norm)) return LocalDeviceCommand.ExitFullscreen
         if (isFullscreenCommand(norm)) return LocalDeviceCommand.ToggleFullscreen
+        if (isToggleCaptionsCommand(norm)) return LocalDeviceCommand.ToggleCaptions
+        if (isOpenCommentsCommand(norm)) return LocalDeviceCommand.OpenComments
+        if (isLikeVideoCommand(norm)) return LocalDeviceCommand.LikeVideo
+        if (isNextShortCommand(norm)) return LocalDeviceCommand.NextShort
+        if (isPreviousShortCommand(norm)) return LocalDeviceCommand.PreviousShort
+        if (isVideoNextCommand(norm)) return LocalDeviceCommand.VideoNext
+        if (isVideoPreviousCommand(norm)) return LocalDeviceCommand.VideoPrevious
         if (isVideoPauseCommand(norm)) return LocalDeviceCommand.VideoPause
         if (isVideoResumeCommand(norm)) return LocalDeviceCommand.VideoResume
-        if (isVideoNextCommand(norm)) return LocalDeviceCommand.VideoNext
+        if (isVolumeUnmuteCommand(norm)) return LocalDeviceCommand.VolumeUnmute
+        if (norm == "next") return LocalDeviceCommand.ContextualNext
+        if (norm == "previous" || norm == "prev") return LocalDeviceCommand.ContextualPrevious
 
         // Native audio app playback routing (Spotify, Apple Music, Amazon Music, etc.)
         // Keep YouTube Music on LocalDeviceCommand.PlayYouTubeMusic for full compatibility.
@@ -384,6 +463,7 @@ object VoiceDeviceCommandHandler {
             isMediaPlayPauseCommand(norm) -> LocalDeviceCommand.MediaPlayPause
             parsePlayYouTubeMusic(cleanPreserveColon, norm) != null -> parsePlayYouTubeMusic(cleanPreserveColon, norm)
             parseYouTubeSearch(cleanPreserveColon) != null -> parseYouTubeSearch(cleanPreserveColon)
+            parseWebSearch(cleanPreserveColon) != null -> parseWebSearch(cleanPreserveColon)
             isTimeCommand(norm) -> LocalDeviceCommand.TimeNow
             isDateCommand(norm) -> LocalDeviceCommand.DateNow
             isClearNotifsCommand(norm) -> LocalDeviceCommand.ClearNotifications
@@ -518,7 +598,8 @@ object VoiceDeviceCommandHandler {
     }
 
     private fun isTorchToggleCommand(norm: String): Boolean {
-        return norm == "flashlight" || norm == "torch" || norm == "toggle flashlight" || norm == "toggle torch"
+        return norm == "flashlight" || norm == "torch" || norm == "toggle flashlight" || norm == "toggle torch" ||
+            norm == "turn on flashlight" || norm == "turn on torch" || norm == "turn off flashlight" || norm == "turn off torch"
     }
 
     private fun isBatteryCommand(norm: String): Boolean {
@@ -537,6 +618,10 @@ object VoiceDeviceCommandHandler {
         return norm == "mute" || norm == "mute volume" || norm == "mute phone" || norm == "silence volume"
     }
 
+    private fun isVolumeUnmuteCommand(norm: String): Boolean {
+        return norm == "unmute" || norm == "unmute volume" || norm == "unmute phone" || norm == "restore volume" || norm == "sound on"
+    }
+
     private fun isMediaNextCommand(norm: String): Boolean {
         return norm == "next track" || norm == "next song" || norm == "skip song" || norm == "skip track"
     }
@@ -550,7 +635,7 @@ object VoiceDeviceCommandHandler {
     }
 
     private fun isVideoPauseCommand(norm: String): Boolean {
-        return norm == "pause video" || norm == "pause the video" || norm == "pause playback"
+        return norm == "pause" || norm == "pause video" || norm == "pause the video" || norm == "pause playback" || norm == "stop video"
     }
 
     private fun isVideoResumeCommand(norm: String): Boolean {
@@ -561,8 +646,58 @@ object VoiceDeviceCommandHandler {
         return norm == "next video" || norm == "skip video" || norm == "skip to next video"
     }
 
+    private fun isVideoPreviousCommand(norm: String): Boolean {
+        return norm == "previous video" || norm == "prev video" || norm == "last video"
+    }
+
+    private fun isNextShortCommand(norm: String): Boolean {
+        return norm == "next short" || norm == "next reel" || norm == "skip short" || norm == "next shorts"
+    }
+
+    private fun isPreviousShortCommand(norm: String): Boolean {
+        return norm == "previous short" || norm == "prev short" || norm == "last short" ||
+            norm == "previous reel" || norm == "prev reel" || norm == "last reel"
+    }
+
+    private fun isLikeVideoCommand(norm: String): Boolean {
+        return norm == "like video" || norm == "like the video" || norm == "like this video" ||
+            norm == "like" || norm == "thumbs up"
+    }
+
+    private fun isToggleCaptionsCommand(norm: String): Boolean {
+        return norm == "toggle captions" || norm == "captions" || norm == "subtitles" ||
+            norm == "toggle subtitles" || norm == "turn on captions" || norm == "turn off captions" ||
+            norm == "enable captions" || norm == "disable captions" || norm == "cc"
+    }
+
+    private fun isOpenCommentsCommand(norm: String): Boolean {
+        return norm == "open comments" || norm == "show comments" || norm == "comments" ||
+            norm == "view comments" || norm == "read comments"
+    }
+
+    private fun parseSeekRelative(norm: String): LocalDeviceCommand.SeekRelative? {
+        SEEK_FORWARD_REGEX.find(norm)?.let { m ->
+            val sec = m.groupValues[1].toIntOrNull()?.coerceIn(5, 120) ?: return@let
+            return LocalDeviceCommand.SeekRelative(seconds = sec, forward = true)
+        }
+        SEEK_REWIND_REGEX.find(norm)?.let { m ->
+            val sec = m.groupValues[1].toIntOrNull()?.coerceIn(5, 120) ?: return@let
+            return LocalDeviceCommand.SeekRelative(seconds = sec, forward = false)
+        }
+        return null
+    }
+
     private fun isSkipAdCommand(norm: String): Boolean {
         return norm == "skip ad" || norm == "skip the ad" || norm == "skip ads" || norm == "skip this ad"
+    }
+
+    private fun isExitFullscreenCommand(norm: String): Boolean {
+        return norm == "exit fullscreen" ||
+            norm == "exit full screen" ||
+            norm == "close fullscreen" ||
+            norm == "leave fullscreen" ||
+            norm == "leave full screen" ||
+            norm == "minimize player"
     }
 
     private fun isFullscreenCommand(norm: String): Boolean {
@@ -570,8 +705,6 @@ object VoiceDeviceCommandHandler {
             norm == "full screen" ||
             norm == "enter fullscreen" ||
             norm == "enter full screen" ||
-            norm == "exit fullscreen" ||
-            norm == "exit full screen" ||
             norm == "go fullscreen" ||
             norm == "go full screen" ||
             norm == "toggle fullscreen"
@@ -623,6 +756,15 @@ object VoiceDeviceCommandHandler {
 
     private fun isClearNotifsCommand(norm: String): Boolean {
         return (norm.contains("clear") || norm.contains("dismiss")) && norm.contains("notification")
+    }
+
+    private fun isSaveClipboardToConsoleCommand(norm: String): Boolean {
+        return norm.contains("save clipboard to console") ||
+            norm.contains("save my clipboard to console") ||
+            norm.contains("paste to console") ||
+            norm.contains("paste clipboard to console") ||
+            norm.contains("clipboard to console") ||
+            norm.contains("save to console")
     }
 
     private fun isSaveClipboardCommand(norm: String): Boolean {
@@ -1096,6 +1238,12 @@ object VoiceDeviceCommandHandler {
         val m = SEARCH_YOUTUBE_REGEX.find(clean) ?: return null
         val q = m.groupValues[1].trim()
         return q.takeIf { it.isNotEmpty() }?.let { LocalDeviceCommand.SearchYouTube(it) }
+    }
+
+    private fun parseWebSearch(clean: String): LocalDeviceCommand.SearchWeb? {
+        val m = SEARCH_WEB_REGEX.find(clean) ?: return null
+        val q = m.groupValues[1].trim().trimEnd('.', '!', '?')
+        return q.takeIf { it.isNotEmpty() }?.let { LocalDeviceCommand.SearchWeb(it) }
     }
 
     private fun parseAndroidSettingsPanel(norm: String): LocalDeviceCommand.OpenAndroidSettings? {

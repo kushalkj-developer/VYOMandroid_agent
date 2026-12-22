@@ -193,6 +193,12 @@ fun JarvisHomeScreen(
         viewModel.refreshContactsPermission()
     }
 
+    val callPhonePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.onCallPhonePermissionResult(granted)
+    }
+
     val screenCaptureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
@@ -219,6 +225,12 @@ fun JarvisHomeScreen(
     LaunchedEffect(state.requestContactsPermEventId) {
         if (state.requestContactsPermEventId > 0) {
             contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        }
+    }
+
+    LaunchedEffect(state.requestCallPhonePermEventId) {
+        if (state.requestCallPhonePermEventId > 0) {
+            callPhonePermissionLauncher.launch(Manifest.permission.CALL_PHONE)
         }
     }
 

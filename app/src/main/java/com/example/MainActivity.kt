@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Build
@@ -60,6 +61,9 @@ class MainActivity : ComponentActivity() {
     private var pendingStartDictation by mutableStateOf(false)
     private var pendingNfcUri by mutableStateOf<String?>(null)
     private var pendingNfcTagForWrite by mutableStateOf<Tag?>(null)
+    private var pendingSharedText by mutableStateOf<String?>(null)
+    private var pendingSharedStreamUri by mutableStateOf<Uri?>(null)
+    private var pendingSharedSubject by mutableStateOf<String?>(null)
     private var launchedFromAssist by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -199,6 +203,41 @@ class MainActivity : ComponentActivity() {
             var showInterpreter by rememberSaveable { mutableStateOf(false) }
             var showDocBuddy by rememberSaveable { mutableStateOf(false) }
             val autoDockEnabled by rememberUpdatedState(state.settings.autoDockOnCharge)
+
+            LaunchedEffect(pendingSharedText, pendingSharedStreamUri, voiceViewModel) {
+                val sharedText = pendingSharedText
+                val sharedUri = pendingSharedStreamUri
+                val sharedTitle = pendingSharedSubject.orEmpty()
+                if (sharedText != null) {
+                    pendingSharedText = null
+                    pendingSharedSubject = null
+                    voiceViewModel.saveSharedTextToConsole(
+                        content = sharedText,
+                        title = sharedTitle.ifBlank { "Shared Text" },
+                    )
+                    showDeskDock = false
+                    showLiveMode = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = false
+                    activeHubSection = HubSection.CONSOLE
+                } else if (sharedUri != null) {
+                    pendingSharedStreamUri = null
+                    pendingSharedSubject = null
+                    voiceViewModel.importDocumentUriToConsole(
+                        context = this@MainActivity,
+                        uri = sharedUri,
+                        sourceLabel = "Shared File",
+                        fallbackTitle = sharedTitle.ifBlank { "Shared File" },
+                    )
+                    showDeskDock = false
+                    showLiveMode = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = false
+                    activeHubSection = HubSection.CONSOLE
+                }
+            }
 
             DisposableEffect(this) {
                 val powerReceiver = object : BroadcastReceiver() {
@@ -443,6 +482,28 @@ class MainActivity : ComponentActivity() {
         } else if (launchIntent.getBooleanExtra(JarvisQuickTileService.EXTRA_START_DICTATION, false)) {
             launchIntent.removeExtra(JarvisQuickTileService.EXTRA_START_DICTATION)
             pendingStartDictation = true
+        } else if (launchIntent.action == Intent.ACTION_SEND) {
+            val subject = launchIntent.getStringExtra(Intent.EXTRA_SUBJECT)
+                ?: launchIntent.getStringExtra(Intent.EXTRA_TITLE)
+                ?: ""
+            val sharedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                launchIntent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                launchIntent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            val sharedText = launchIntent.getStringExtra(Intent.EXTRA_TEXT)
+                ?: launchIntent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            if (sharedUri != null) {
+                pendingSharedSubject = subject
+                pendingSharedStreamUri = sharedUri
+                launchIntent.action = Intent.ACTION_MAIN
+                launchIntent.removeExtra(Intent.EXTRA_STREAM)
+            } else if (!sharedText.isNullOrBlank()) {
+                pendingSharedSubject = subject
+                pendingSharedText = sharedText
+                launchIntent.action = Intent.ACTION_MAIN
+                launchIntent.removeExtra(Intent.EXTRA_TEXT)
+            }
         }
     }
 }

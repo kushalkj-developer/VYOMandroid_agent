@@ -5,6 +5,7 @@ import com.example.accessibility.AirHandMouseConfig
 import com.example.accessibility.AirHandMouseStatusSnapshot
 import com.example.accessibility.AutoWakeConfig
 import com.example.accessibility.AutoWakeSnapshot
+import com.example.accessibility.PowerOffSign
 import com.example.accessibility.ScrollDistance
 import com.example.admin.BiometricGuardConfig
 import com.example.admin.DeviceSecuritySnapshot
@@ -197,7 +198,26 @@ data class JarvisSettings(
     val airHandMouseSmoothingAlpha: Float = AirHandMouseConfig.DEFAULT_EMA_ALPHA,
     val airHandMousePinchThreshold: Float = AirHandMouseConfig.DEFAULT_PINCH_THRESHOLD,
     val airHandMouseExtraGesturesEnabled: Boolean = true,
+    val airHandMousePowerOffSign: PowerOffSign = PowerOffSign.ROCK_ON,
+    val airHandMouseNoHandIdleTimeoutSec: Int = AirHandMouseConfig.DEFAULT_NO_HAND_IDLE_TIMEOUT_SEC,
+    val autoSkipYouTubeAdsEnabled: Boolean = false,
+    val continuousVoiceNavEnabled: Boolean = true,
     val autoWakeConfig: AutoWakeConfig = AutoWakeConfig(),
+    val universalVisionAgentEnabled: Boolean = true,
+    val universalVisionAgentMaxSteps: Int = 8,
+    val universalVisionAgentConfirmHighRisk: Boolean = true,
+    val universalVisionAgentBlockedPackages: Set<String> = DEFAULT_BLOCKED_SENSITIVE_PACKAGES,
+)
+
+val DEFAULT_BLOCKED_SENSITIVE_PACKAGES: Set<String> = setOf(
+    "com.google.android.apps.nbu.paisa.user",
+    "net.one97.paytm",
+    "com.phonepe.app",
+    "in.org.npci.upiapp",
+    "com.sbi.upi",
+    "com.google.android.apps.authenticator2",
+    "com.azure.authenticator",
+    "com.android.settings",
 )
 
 data class VoiceUiState(
@@ -243,10 +263,12 @@ data class VoiceUiState(
     val motionSensorsAvailable: Boolean = false,
     val lastGestureLabel: String = "",
     val contactsPermissionGranted: Boolean = false,
+    val callPhonePermissionGranted: Boolean = false,
     val pendingMessageDraft: PendingMessageDraft? = null,
     val shoppingList: List<String> = emptyList(),
     val lastMentionedPlaceOrNumber: String = "",
     val requestContactsPermEventId: Int = 0,
+    val requestCallPhonePermEventId: Int = 0,
     val requestScreenShareEventId: Int = 0,
     val requestDrivePickerEventId: Int = 0,
     val accessibilityServiceEnabled: Boolean = false,

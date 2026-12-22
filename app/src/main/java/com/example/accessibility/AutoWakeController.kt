@@ -65,14 +65,20 @@ object AutoWakeController {
     @Volatile
     private var lastWindowEndedElapsedMs: Long = 0L
 
+    @Volatile
+    private var startedAirMouseForWakeWindow: Boolean = false
+
     private var pillOverlay: AutoWakeOverlayPill? = null
     private var countdownRunnable: Runnable? = null
     private var liveBannerDismissRunnable: Runnable? = null
+
+    fun isAirMouseOwnedByWakeWindow(): Boolean = startedAirMouseForWakeWindow
 
     fun init(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
         loadConfigFromPrefs(ctx.getSharedPreferences(WakeWordContract.PREFS_NAME, Context.MODE_PRIVATE))
+        AirHandMouseController.loadConfigFromPrefs(ctx)
     }
 
     fun loadConfigFromPrefs(prefs: SharedPreferences): AutoWakeConfig {
@@ -196,6 +202,83 @@ object AutoWakeController {
         }
     }
 
+    /**
+     * Called on every AirGestureEvent dispatched by AirCursorOverlayService:
+     * TAP, HOLD, GRAB/DRAGGING, SCROLL, SWIPE, BACK, RECENTS, HOME.
+     * Immediately promotes ARMED_WAKE_WINDOW -> ACTIVE_LIVE while keeping Air Hand Mouse running seamlessly.
+     */
+    fun onAirMouseGestureEvent(context: Context, event: AirGestureEvent) {
+        if (event is AirGestureEvent.PowerOff) {
+            onPowerOffGesture(context)
+            return
+        }
+        if (_snapshot.value.state != AutoWakeState.ARMED_WAKE_WINDOW) return
+        val ctx = context.applicationContext
+        Log.d(TAG, "Auto-Wake gesture received during countdown: ${event.badgeLabel}")
+        mainHandler.post {
+            transitionToActiveLive(
+                ctx,
+                AutoWakeTriggerSource.HAND_GESTURE,
+                keepRunningAirMouse = true,
+            )
+        }
+    }
+
+    /**
+     * Immediately transitions Auto-Wake back to IDLE and stops AutoWakeForegroundService
+     * without restarting camera/mic when the user holds the Power-Off sign (or idle guard fires).
+     */
+    fun onPowerOffGesture(context: Context) {
+        val ctx = context.applicationContext
+        mainHandler.post {
+            countdownRunnable?.let { mainHandler.removeCallbacks(it) }
+            countdownRunnable = null
+            liveBannerDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+            liveBannerDismissRunnable = null
+            startedAirMouseForWakeWindow = false
+            stopWakeService(ctx)
+            pillOverlay?.hide()
+            lastWindowEndedElapsedMs = SystemClock.elapsedRealtime()
+            _snapshot.update {
+                it.copy(
+                    state = AutoWakeState.IDLE,
+                    remainingSeconds = 0,
+                    voiceListeningActive = false,
+                    handWatchingActive = false,
+                )
+            }
+        }
+    }
+
+    /** Test-only helper for deterministic state machine assertions in Robolectric tests. */
+    internal fun armForTest(
+        context: Context,
+        durationSeconds: Int = 10,
+        ownedAirMouse: Boolean = true,
+    ) {
+        appContext = context.applicationContext
+        startedAirMouseForWakeWindow = ownedAirMouse
+        _snapshot.value = AutoWakeSnapshot(
+            state = AutoWakeState.ARMED_WAKE_WINDOW,
+            remainingSeconds = durationSeconds,
+            totalSeconds = durationSeconds,
+            voiceListeningActive = false,
+            handWatchingActive = ownedAirMouse,
+        )
+    }
+
+    /** Test-only helper to reset singleton state between Robolectric tests. */
+    internal fun resetForTest() {
+        countdownRunnable?.let { mainHandler.removeCallbacks(it) }
+        countdownRunnable = null
+        liveBannerDismissRunnable?.let { mainHandler.removeCallbacks(it) }
+        liveBannerDismissRunnable = null
+        startedAirMouseForWakeWindow = false
+        lastWindowEndedElapsedMs = 0L
+        _config.value = AutoWakeConfig()
+        _snapshot.value = AutoWakeSnapshot()
+    }
+
     fun reportSensorState(
         voiceListening: Boolean? = null,
         handWatching: Boolean? = null,
@@ -247,6 +330,7 @@ object AutoWakeController {
         val wantVoice = cfg.voiceTriggerEnabled && hasMic && speechAvailable
         val wantHand = cfg.handTriggerEnabled &&
             hasCam &&
+            hasOverlay &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             modelReady &&
             !AirHandMouseController.state.value.running
@@ -254,6 +338,36 @@ object AutoWakeController {
         var blockedNote = ""
         if (cfg.handTriggerEnabled && hasCam && !modelReady) {
             blockedNote = "Hand model not cached yet — enable Air Hand Mouse once to download it."
+        } else if (cfg.handTriggerEnabled && hasCam && !hasOverlay) {
+            blockedNote = "Overlay permission needed for Air Hand Mouse during unlock window."
+        }
+
+        // Start full Air Hand Mouse directly with persisted extraGesturesEnabled / smoothing / pinch config
+        // instead of spawning a second conflicting stripped-down HandLandmarker inside AutoWakeForegroundService.
+        var handStarted = false
+        startedAirMouseForWakeWindow = false
+        if (wantHand) {
+            AirHandMouseController.loadConfigFromPrefs(context)
+            try {
+                handStarted = AirHandMouseController.startAirHandMouse(context, forWakeWindow = true)
+                startedAirMouseForWakeWindow = handStarted
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Air Hand Mouse unlock start denied (SecurityException): ${e.message}")
+                blockedNote = "Silent camera capture blocked by permission policy — tap Wake Now pill."
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "Air Hand Mouse unlock start denied (IllegalStateException): ${e.message}")
+                blockedNote = "Android blocked silent camera start — set Battery to Unrestricted or tap pill."
+            } catch (t: Throwable) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    t is android.app.ForegroundServiceStartNotAllowedException
+                ) {
+                    Log.w(TAG, "ForegroundServiceStartNotAllowedException starting Air Hand Mouse: ${t.message}")
+                    blockedNote = "Android 14+ battery restriction blocked camera — set Battery to Unrestricted or tap pill."
+                } else {
+                    Log.w(TAG, "Failed to start Air Hand Mouse on unlock: ${t.message}")
+                    blockedNote = "Silent hand tracking unavailable — tap Wake Now pill to activate."
+                }
+            }
         }
 
         _snapshot.value = AutoWakeSnapshot(
@@ -261,7 +375,7 @@ object AutoWakeController {
             remainingSeconds = durationSec,
             totalSeconds = durationSec,
             voiceListeningActive = wantVoice,
-            handWatchingActive = wantHand,
+            handWatchingActive = handStarted,
             backgroundBlockedNote = blockedNote,
             lastSkipReason = "",
         )
@@ -271,43 +385,55 @@ object AutoWakeController {
             pill.show(_snapshot.value)
         }
 
-        // Start temporary wake foreground service when voice or hand capture is requested.
-        if (wantVoice || wantHand) {
+        // Keep AutoWakeForegroundService strictly for voice keyword listening (no duplicate camera conflict).
+        if (wantVoice) {
             val intent = Intent(context, AutoWakeForegroundService::class.java).apply {
                 action = AutoWakeForegroundService.ACTION_START_WAKE_WINDOW
-                putExtra(AutoWakeForegroundService.EXTRA_WANT_VOICE, wantVoice)
-                putExtra(AutoWakeForegroundService.EXTRA_WANT_HAND, wantHand)
+                putExtra(AutoWakeForegroundService.EXTRA_WANT_VOICE, true)
+                putExtra(AutoWakeForegroundService.EXTRA_WANT_HAND, false)
             }
             try {
                 ContextCompat.startForegroundService(context, intent)
             } catch (e: SecurityException) {
-                Log.w(TAG, "Background mic/camera FGS blocked (SecurityException): ${e.message}")
-                markBackgroundStartBlocked(
-                    "Silent background capture blocked by permission policy — tap Wake Now pill.",
+                Log.w(TAG, "Background mic FGS blocked (SecurityException): ${e.message}")
+                markVoiceStartBlocked(
+                    "Silent mic capture blocked by permission policy — tap Wake Now pill.",
                 )
             } catch (e: IllegalStateException) {
-                Log.w(TAG, "Background mic/camera FGS blocked (IllegalStateException): ${e.message}")
-                markBackgroundStartBlocked(
-                    "Android blocked silent background capture — set Battery to Unrestricted or tap pill.",
+                Log.w(TAG, "Background mic FGS blocked (IllegalStateException): ${e.message}")
+                markVoiceStartBlocked(
+                    "Android blocked silent mic capture — set Battery to Unrestricted or tap pill.",
                 )
             } catch (t: Throwable) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     t is android.app.ForegroundServiceStartNotAllowedException
                 ) {
-                    Log.w(TAG, "ForegroundServiceStartNotAllowedException on unlock: ${t.message}")
-                    markBackgroundStartBlocked(
-                        "Android 14+ battery restriction blocked silent capture — set Battery to Unrestricted or tap pill.",
+                    Log.w(TAG, "ForegroundServiceStartNotAllowedException on unlock mic: ${t.message}")
+                    markVoiceStartBlocked(
+                        "Android 14+ battery restriction blocked silent mic — set Battery to Unrestricted or tap pill.",
                     )
                 } else {
                     Log.w(TAG, "Failed to start AutoWakeForegroundService: ${t.message}")
-                    markBackgroundStartBlocked(
-                        "Silent sensor start unavailable — tap Wake Now pill to activate.",
+                    markVoiceStartBlocked(
+                        "Silent mic start unavailable — tap Wake Now pill to activate.",
                     )
                 }
             }
         }
 
         scheduleCountdownTick(context)
+    }
+
+    internal fun markVoiceStartBlocked(reason: String) {
+        _snapshot.update {
+            it.copy(
+                voiceListeningActive = false,
+                backgroundBlockedNote = reason,
+            )
+        }
+        mainHandler.post {
+            pillOverlay?.renderSnapshot(_snapshot.value)
+        }
     }
 
     internal fun markBackgroundStartBlocked(reason: String) {
@@ -343,28 +469,40 @@ object AutoWakeController {
         mainHandler.postDelayed(tick, 1_000L)
     }
 
-    private fun transitionToActiveLive(context: Context, source: AutoWakeTriggerSource) {
+    private fun transitionToActiveLive(
+        context: Context,
+        source: AutoWakeTriggerSource,
+        keepRunningAirMouse: Boolean = startedAirMouseForWakeWindow,
+    ) {
         val cur = _snapshot.value
         if (cur.state != AutoWakeState.ARMED_WAKE_WINDOW) return
 
         countdownRunnable?.let { mainHandler.removeCallbacks(it) }
         countdownRunnable = null
 
-        // Stop temporary wake service and sensors FIRST so Live Voice / Air Mouse get clean hardware.
+        val wasAirMouseWakeOwned = startedAirMouseForWakeWindow
+        startedAirMouseForWakeWindow = false
+
+        // Stop temporary wake voice service FIRST so Live Voice gets clean mic hardware.
         stopWakeService(context)
 
         val liveSnapshot = cur.copy(
             state = AutoWakeState.ACTIVE_LIVE,
             remainingSeconds = 0,
             voiceListeningActive = false,
-            handWatchingActive = false,
+            handWatchingActive = keepRunningAirMouse || wasAirMouseWakeOwned,
             lastTriggerSource = source,
         )
         _snapshot.value = liveSnapshot
         pillOverlay?.renderSnapshot(liveSnapshot)
 
         playSubtleWakeFeedback(context)
-        launchSelectedWakeAction(context, _config.value.actionOnWake)
+        launchSelectedWakeAction(
+            context = context,
+            action = _config.value.actionOnWake,
+            source = source,
+            keepExistingAirMouse = keepRunningAirMouse || wasAirMouseWakeOwned,
+        )
 
         // Swap pill briefly to "Z.I.O LIVE", then settle cleanly to IDLE
         val dismiss = Runnable {
@@ -389,7 +527,13 @@ object AutoWakeController {
         liveBannerDismissRunnable?.let { mainHandler.removeCallbacks(it) }
         liveBannerDismissRunnable = null
 
+        val shouldStopAirMouse = startedAirMouseForWakeWindow
+        startedAirMouseForWakeWindow = false
+
         stopWakeService(context)
+        if (shouldStopAirMouse) {
+            AirHandMouseController.stopAirHandMouse(context)
+        }
         pillOverlay?.hide()
         lastWindowEndedElapsedMs = SystemClock.elapsedRealtime()
 
@@ -404,12 +548,26 @@ object AutoWakeController {
         }
     }
 
-    private fun launchSelectedWakeAction(context: Context, action: AutoWakeAction) {
+    private fun launchSelectedWakeAction(
+        context: Context,
+        action: AutoWakeAction,
+        source: AutoWakeTriggerSource,
+        keepExistingAirMouse: Boolean,
+    ) {
         when (action) {
-            AutoWakeAction.VOICE_LIVE -> startVoiceLive(context)
-            AutoWakeAction.AIR_HAND_MOUSE -> startAirMouse(context)
+            AutoWakeAction.VOICE_LIVE -> {
+                if (source == AutoWakeTriggerSource.HAND_GESTURE && keepExistingAirMouse) {
+                    // User deliberately triggered a hand gesture during the 10s window; keep Air Hand Mouse live.
+                    startAirMouse(context, keepExisting = true)
+                } else if (keepExistingAirMouse) {
+                    // Stop wake-owned Air Hand Mouse if action is strictly Voice Live.
+                    AirHandMouseController.stopAirHandMouse(context)
+                }
+                startVoiceLive(context)
+            }
+            AutoWakeAction.AIR_HAND_MOUSE -> startAirMouse(context, keepExisting = keepExistingAirMouse)
             AutoWakeAction.BOTH -> {
-                startAirMouse(context)
+                startAirMouse(context, keepExisting = keepExistingAirMouse)
                 startVoiceLive(context)
             }
         }
@@ -420,9 +578,13 @@ object AutoWakeController {
         LiveVoiceForegroundService.start(context, fromAssist = true)
     }
 
-    private fun startAirMouse(context: Context) {
+    private fun startAirMouse(context: Context, keepExisting: Boolean = false) {
+        if (keepExisting && (AirHandMouseController.state.value.running || AirHandMouseController.state.value.enabled)) {
+            // Seamlessly keep the existing AirCursorOverlayService running without resetting tracker or CameraX.
+            return
+        }
         if (!AirHandMouseController.state.value.running) {
-            AirHandMouseController.startAirHandMouse(context)
+            AirHandMouseController.startAirHandMouse(context, forWakeWindow = false)
         }
     }
 

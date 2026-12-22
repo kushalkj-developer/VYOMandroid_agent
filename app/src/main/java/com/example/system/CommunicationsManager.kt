@@ -149,9 +149,17 @@ object CommunicationsSafety {
     }
 }
 
+enum class CallOutcome {
+    PLACED_DIRECT,
+    OPENED_DIALER,
+    BLOCKED_EMERGENCY,
+    FAILED,
+}
+
 /**
- * Play-Policy compliant Phone Calling & Messaging helper using standard Android Intents
- * (ACTION_DIAL & ACTION_SENDTO) and optional runtime READ_CONTACTS resolution.
+ * Play-Policy compliant Phone Calling & Messaging helper supporting direct ACTION_CALL
+ * (when CALL_PHONE is granted, never for emergency numbers) with ACTION_DIAL fallback,
+ * ACTION_SENDTO messaging, and optional runtime READ_CONTACTS resolution.
  */
 class CommunicationsManager(private val context: Context) {
     private val appContext = context.applicationContext
@@ -160,6 +168,13 @@ class CommunicationsManager(private val context: Context) {
         return ContextCompat.checkSelfPermission(
             appContext,
             Manifest.permission.READ_CONTACTS,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasCallPhonePermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.CALL_PHONE,
         ) == PackageManager.PERMISSION_GRANTED
     }
 
@@ -214,10 +229,37 @@ class CommunicationsManager(private val context: Context) {
         }
     }
 
+    fun callNumber(phoneNumber: String, allowDirectCall: Boolean = true): CallOutcome {
+        val sanitized = phoneNumber.trim().filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
+        if (sanitized.isEmpty()) return CallOutcome.FAILED
+        if (CommunicationsSafety.isEmergencyQueryOrNumber(sanitized)) {
+            return CallOutcome.BLOCKED_EMERGENCY
+        }
+        if (allowDirectCall && hasCallPhonePermission()) {
+            val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:${Uri.encode(sanitized, "+")}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (startSafely(callIntent)) return CallOutcome.PLACED_DIRECT
+        }
+        return if (dialNumber(sanitized)) CallOutcome.OPENED_DIALER else CallOutcome.FAILED
+    }
+
+    fun callVoicemail(allowDirectCall: Boolean = true): CallOutcome {
+        if (allowDirectCall && hasCallPhonePermission()) {
+            val vmCall = Intent(Intent.ACTION_CALL, Uri.parse("voicemail:")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (startSafely(vmCall)) return CallOutcome.PLACED_DIRECT
+            val star86 = callNumber("*86", allowDirectCall = true)
+            if (star86 == CallOutcome.PLACED_DIRECT) return star86
+        }
+        return if (dialVoicemail()) CallOutcome.OPENED_DIALER else CallOutcome.FAILED
+    }
+
     fun dialNumber(phoneNumber: String): Boolean {
         val sanitized = phoneNumber.trim().filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
         if (sanitized.isEmpty()) return false
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(sanitized)}")).apply {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(sanitized, "+")}")).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return startSafely(intent)

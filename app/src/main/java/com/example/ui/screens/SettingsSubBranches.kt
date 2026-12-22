@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,6 +44,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -1157,6 +1160,56 @@ fun SkillsControlsSubBranch(
                         color = TextBody,
                     )
                 }
+            }
+        }
+
+        HudSectionLabel("UNIVERSAL VISION AGENT")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                HudSettingToggleRow(
+                    title = "Universal Vision Agent",
+                    subtitle = "Allow Gemini Vision to operate any Android app using screen observations",
+                    checked = s.universalVisionAgentEnabled,
+                    onCheckedChange = viewModel::setUniversalVisionAgentEnabled,
+                    tag = "universal_vision_agent_switch",
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Max Steps per Goal",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = TextBody,
+                        )
+                        Text(
+                            text = "${s.universalVisionAgentMaxSteps} steps",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.accent,
+                        )
+                    }
+                    Slider(
+                        value = s.universalVisionAgentMaxSteps.toFloat(),
+                        onValueChange = { viewModel.setUniversalVisionAgentMaxSteps(it.toInt()) },
+                        valueRange = 3f..10f,
+                        steps = 7,
+                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.primary),
+                        modifier = Modifier.fillMaxWidth().testTag("vision_agent_max_steps_slider"),
+                    )
+                }
+                HudSettingToggleRow(
+                    title = "Confirm High-Risk Actions",
+                    subtitle = "Pause and require confirmation before pay, buy, send, delete, or transfer actions",
+                    checked = s.universalVisionAgentConfirmHighRisk,
+                    onCheckedChange = viewModel::setUniversalVisionAgentConfirmHighRisk,
+                    tag = "universal_vision_agent_confirm_switch",
+                )
+                Text(
+                    text = "Blocked Sensitive Apps: ${s.universalVisionAgentBlockedPackages.size} protected packages (Banking, UPI, Authenticators)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                )
             }
         }
     }
