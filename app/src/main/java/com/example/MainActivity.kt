@@ -180,9 +180,12 @@ class MainActivity : ComponentActivity() {
             val bridge = object : VyomHubBridge {
                 override fun isConfigured(): Boolean = vyomHubViewModel.isConfigured()
                 override fun shouldHandleViaHub(query: String): Boolean = vyomHubViewModel.shouldHandleViaHub(query)
+                override fun shouldSyncToBackend(query: String): Boolean = vyomHubViewModel.shouldSyncToBackend(query)
                 override fun shouldCheckBackendBeforeOutput(query: String, useSearchGrounding: Boolean): Boolean =
                     vyomHubViewModel.shouldCheckBackendBeforeOutput(query, useSearchGrounding)
                 override fun buildSharedContextSnippet(): String = vyomHubViewModel.buildSharedContextSnippet()
+                override fun saveSharedMemory(content: String, key: String?) =
+                    vyomHubViewModel.saveSharedMemoryFromVoice(content, key)
                 override fun recordUserInput(userText: String) = vyomHubViewModel.recordUserInput(userText)
                 override fun recordAssistantReply(assistantReply: String) =
                     vyomHubViewModel.recordAssistantReply(assistantReply)
@@ -199,11 +202,43 @@ class MainActivity : ComponentActivity() {
                 )
                 override fun recordStandardTurn(userText: String, assistantReply: String) =
                     vyomHubViewModel.recordExternalVoiceTurn(userText, assistantReply)
+                override fun isPcOnline(): Boolean = vyomHubViewModel.isPcOnline()
+                override suspend fun sendAgentPcCommand(action: String, paramsJson: String): Pair<Boolean, String> {
+                    val resp = vyomHubViewModel.sendAgentPcCommand(action, paramsJson)
+                    return resp.ok to resp.summary
+                }
+            }
+            val pcAgentRunner: suspend (String, Int?, Boolean?) -> com.example.hub.VyomLocalCommandExecutor.ExecutionOutcome = { goal, maxSteps, confirmHighRisk ->
+                val result = voiceViewModel.runAgentMissionBlocking(
+                    goal = goal,
+                    maxStepsOverride = maxSteps,
+                    confirmHighRiskOverride = confirmHighRisk,
+                    isPcInitiated = true,
+                )
+                val payload = org.json.JSONObject().apply {
+                    put("mission_id", result.missionId)
+                    put("status", result.status.name)
+                    put("steps_executed", result.currentStep)
+                    put("max_steps", result.maxSteps)
+                    put("summary", result.toStatusSummary())
+                    put("active_package", result.activePackage)
+                }
+                val ok = result.status == com.example.agent.AgentMissionStatus.COMPLETED
+                com.example.hub.VyomLocalCommandExecutor.ExecutionOutcome(
+                    ok = ok,
+                    result = payload,
+                    error = if (ok) null else result.lastError.ifBlank { result.toStatusSummary() },
+                    summary = result.toStatusSummary(),
+                )
             }
             voiceViewModel.vyomHubBridge = bridge
+            vyomHubViewModel.onRunAgentGoalFromPc = pcAgentRunner
             onDispose {
                 if (voiceViewModel.vyomHubBridge === bridge) {
                     voiceViewModel.vyomHubBridge = null
+                }
+                if (vyomHubViewModel.onRunAgentGoalFromPc === pcAgentRunner) {
+                    vyomHubViewModel.onRunAgentGoalFromPc = null
                 }
             }
         }

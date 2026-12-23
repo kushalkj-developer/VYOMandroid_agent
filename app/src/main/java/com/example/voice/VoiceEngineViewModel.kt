@@ -34,6 +34,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.accessibility.AgentCursorController
 import com.example.accessibility.AirHandMouseConfig
 import com.example.accessibility.AirHandMouseController
 import com.example.accessibility.HandLandmarkerModelManager
@@ -50,6 +51,7 @@ import com.example.accessibility.ScreenAutomationExecutor
 import com.example.accessibility.ScreenControlBus
 import com.example.accessibility.ScrollDirection
 import com.example.accessibility.ScrollDistance
+import com.example.accessibility.VisualAppLauncher
 import com.example.accessibility.ZioAccessibilityService
 import com.example.accessibility.ZioGestureAccessibilityService
 import com.example.admin.BiometricCommandGuard
@@ -227,8 +229,10 @@ private const val TAG = "VoiceEngineViewModel"
 interface VyomHubBridge {
     fun isConfigured(): Boolean
     fun shouldHandleViaHub(query: String): Boolean
+    fun shouldSyncToBackend(query: String): Boolean
     fun shouldCheckBackendBeforeOutput(query: String, useSearchGrounding: Boolean): Boolean
     fun buildSharedContextSnippet(): String
+    fun saveSharedMemory(content: String, key: String? = null)
     fun recordUserInput(userText: String)
     fun recordAssistantReply(assistantReply: String)
     suspend fun refreshContextBeforeOutput(): Boolean
@@ -238,12 +242,20 @@ interface VyomHubBridge {
         userAlreadyRecorded: Boolean,
     ): String
     fun recordStandardTurn(userText: String, assistantReply: String)
+    suspend fun sendAgentPcCommand(action: String, paramsJson: String): Pair<Boolean, String> =
+        false to "PC Hub bridge not connected."
+    fun isPcOnline(): Boolean = false
+    suspend fun sendDirectPcCommand(action: String, params: org.json.JSONObject): Pair<Boolean, String> =
+        sendAgentPcCommand(action, params.toString())
 }
 
 class VoiceEngineViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     var vyomHubBridge: VyomHubBridge? = null
+
+    @Volatile
+    private var activeTurnSyncToBackend: Boolean = false
 
     private val prefs = application.getSharedPreferences(WakeWordContract.PREFS_NAME, Context.MODE_PRIVATE)
     private val initialSettings = loadSettings()
@@ -888,6 +900,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         viewModelScope.launch {
+            com.example.agent.UniversalVisionAgentEngine.state.collect { mission ->
+                _uiState.update { it.copy(agentMissionState = mission) }
+            }
+        }
+        viewModelScope.launch {
             ScreenShareBus.isActive.collect { sharing ->
                 _uiState.update { current ->
                     current.copy(liveState = current.liveState.copy(screenSharing = sharing))
@@ -924,6 +941,22 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
         ScreenControlBus.autoSkipYouTubeAdsEnabled = initialSettings.autoSkipYouTubeAdsEnabled
+        AgentCursorController.loadPrefs(application)
+        viewModelScope.launch {
+            AgentCursorController.state.collect { cursorState ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        agentCursorState = cursorState,
+                        settings = cur.settings.copy(
+                            agentCursorAutoShow = cursorState.autoShowEnabled,
+                            agentCursorVisualAppLaunch = cursorState.visualAppLaunchEnabled,
+                            agentCursorManualEnabled = cursorState.manualCursorEnabled,
+                            agentCursorTrackpadSensitivity = cursorState.trackpadSensitivity,
+                        ),
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             AirHandMouseController.state.collect { airState ->
                 _uiState.update { cur ->
@@ -3264,6 +3297,34 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(settings = it.settings.copy(autoHideNumberBadges = enabled)) }
     }
 
+    fun setAgentCursorAutoShow(enabled: Boolean) {
+        AgentCursorController.setAutoShowEnabled(getApplication(), enabled)
+    }
+
+    fun setAgentCursorVisualAppLaunch(enabled: Boolean) {
+        AgentCursorController.setVisualAppLaunchEnabled(getApplication(), enabled)
+    }
+
+    fun setAgentCursorManualEnabled(enabled: Boolean): Boolean {
+        val service = ScreenControlBus.currentService()
+        if (enabled && service == null) {
+            AgentCursorController.setManualCursorEnabled(getApplication(), false)
+            _uiState.update { it.copy(screenAutomationStepBanner = "ENABLE VYOM ACCESSIBILITY FOR CURSOR") }
+            return false
+        }
+        AgentCursorController.setManualCursorEnabled(getApplication(), enabled)
+        return true
+    }
+
+    fun toggleAgentCursorManual(): Boolean {
+        val next = !_uiState.value.settings.agentCursorManualEnabled
+        return setAgentCursorManualEnabled(next)
+    }
+
+    fun setAgentCursorTrackpadSensitivity(sensitivity: Float) {
+        AgentCursorController.setTrackpadSensitivity(getApplication(), sensitivity)
+    }
+
     fun confirmPendingSendAction() {
         val macroRunner = activeMacroRunner
         if (macroRunner != null && _uiState.value.macroRunning && pendingSendConfirmAction == null) {
@@ -3402,6 +3463,114 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 speakLocalReply("Macro cancelled.", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
             }
         }
+    }
+
+    private var activeAgentJob: Job? = null
+
+    fun startAgentMission(
+        goal: String,
+        maxStepsOverride: Int? = null,
+        confirmHighRiskOverride: Boolean? = null,
+        isPcInitiated: Boolean = false,
+    ) {
+        val cleanGoal = goal.trim()
+        if (cleanGoal.isEmpty()) return
+        if (com.example.agent.UniversalVisionAgentEngine.state.value.isRunning) {
+            speakLocalReply(
+                "An autonomous mission is already running. Say stop agent to cancel it.",
+                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+            )
+            return
+        }
+        val settings = _uiState.value.settings
+        if (!settings.universalVisionAgentEnabled) {
+            speakLocalReply(
+                "Universal Vision Agent is disabled in Settings under Voice Skills and Controls.",
+                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+            )
+            return
+        }
+        if (ScreenControlBus.currentService() == null) {
+            speakLocalReply(
+                "Enable VYOM Screen Control in Android Accessibility Settings to run the Vision Agent.",
+                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+            )
+            return
+        }
+        activeAgentJob?.cancel()
+        activeAgentJob = viewModelScope.launch {
+            runAgentMissionBlocking(
+                goal = cleanGoal,
+                maxStepsOverride = maxStepsOverride,
+                confirmHighRiskOverride = confirmHighRiskOverride,
+                isPcInitiated = isPcInitiated,
+            )
+        }
+    }
+
+    suspend fun runAgentMissionBlocking(
+        goal: String,
+        maxStepsOverride: Int? = null,
+        confirmHighRiskOverride: Boolean? = null,
+        isPcInitiated: Boolean = false,
+    ): com.example.agent.AgentMissionState {
+        val s = _uiState.value.settings
+        val config = com.example.agent.AgentRunConfig(
+            enabled = s.universalVisionAgentEnabled,
+            maxSteps = (maxStepsOverride ?: s.universalVisionAgentMaxSteps).coerceIn(1, 12),
+            confirmHighRisk = confirmHighRiskOverride ?: s.universalVisionAgentConfirmHighRisk,
+            blockedPackages = s.universalVisionAgentBlockedPackages,
+            stepDelayMs = 550L,
+            pcAvailable = vyomHubBridge?.isConfigured() == true,
+        )
+        val adapter = com.example.agent.AndroidAgentEnvironmentAdapter(
+            context = getApplication(),
+            assistantRepo = assistantRepo,
+            runtimeContextProvider = { currentRuntimeContext(goal) },
+            showTapHighlight = s.showTapHighlight,
+            visualAppLaunchEnabled = s.agentCursorVisualAppLaunch,
+            onPcDelegate = { action, paramsJson ->
+                val bridge = vyomHubBridge
+                if (bridge == null || !bridge.isConfigured()) {
+                    com.example.agent.AgentPcDelegateResult(false, "PC VYOM Hub is not connected.")
+                } else {
+                    val (ok, summary) = bridge.sendAgentPcCommand(action, paramsJson)
+                    com.example.agent.AgentPcDelegateResult(ok, summary)
+                }
+            },
+            onSpeak = { msg ->
+                speakLocalReply(msg, resumeListeningAfter = false)
+            },
+        )
+        return com.example.agent.UniversalVisionAgentEngine.runMission(
+            goal = goal,
+            config = config,
+            adapter = adapter,
+            isPcInitiated = isPcInitiated,
+        )
+    }
+
+    fun confirmAgentHighRiskAction() {
+        com.example.agent.UniversalVisionAgentEngine.resolveConfirmation(true)
+    }
+
+    fun rejectAgentHighRiskAction() {
+        com.example.agent.UniversalVisionAgentEngine.resolveConfirmation(false)
+    }
+
+    fun cancelAgentMission(speakNotice: Boolean = true) {
+        val wasRunning = com.example.agent.UniversalVisionAgentEngine.state.value.isRunning
+        ScreenControlBus.abortAll()
+        com.example.agent.UniversalVisionAgentEngine.requestCancel()
+        activeAgentJob?.cancel()
+        activeAgentJob = null
+        if (wasRunning && speakNotice) {
+            speakLocalReply("Vision agent stopped.", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+        }
+    }
+
+    fun dismissAgentMissionCard() {
+        com.example.agent.UniversalVisionAgentEngine.clearCompletedState()
     }
 
     fun addRelationship(rawRelation: String, rawContactOrNumber: String): Boolean {
@@ -5275,8 +5444,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 lastCommandWasVoice = isVoice,
             )
         }
-        // Always record/queue every user input to Cloudflare vyom-hub (even local commands or when offline).
-        vyomHubBridge?.recordUserInput(cleaned)
+        // Selectively record user input to vyom-hub ONLY for PC control commands or memory/important triggers.
+        val shouldSyncThisTurn = vyomHubBridge?.shouldSyncToBackend(cleaned)
+            ?: com.example.hub.VyomCommandRegistry.shouldSyncToBackend(cleaned)
+        activeTurnSyncToBackend = shouldSyncThisTurn
+        if (shouldSyncThisTurn) {
+            vyomHubBridge?.recordUserInput(cleaned)
+        }
 
         if (awaitingRambleSpeech) {
             awaitingRambleSpeech = false
@@ -5314,6 +5488,130 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 abortActiveMacro(speakNotice = true)
                 return
             }
+        }
+
+        // Autonomous Universal Vision Agent confirmation & cancellation controls.
+        val liveMission = com.example.agent.UniversalVisionAgentEngine.state.value
+        if (liveMission.isRunning) {
+            val agentNorm = cleaned.lowercase(Locale.US).replace(Regex("""[^\w\s']"""), "").trim()
+            if (liveMission.status == com.example.agent.AgentMissionStatus.AWAITING_CONFIRMATION) {
+                if (agentNorm in setOf("yes", "allow", "confirm", "proceed", "go ahead", "do it", "approve", "ok", "okay")) {
+                    appendTranscriptLine("You: $cleaned")
+                    recordConsoleEntry(inputKind, cleaned)
+                    confirmAgentHighRiskAction()
+                    return
+                }
+                if (agentNorm in setOf("no", "deny", "reject", "cancel", "stop", "abort", "don't", "dont")) {
+                    appendTranscriptLine("You: $cleaned")
+                    recordConsoleEntry(inputKind, cleaned)
+                    rejectAgentHighRiskAction()
+                    return
+                }
+            }
+            if (com.example.agent.AgentSafetyGuard.isAgentCancelCommand(cleaned) ||
+                agentNorm in setOf("stop", "cancel", "abort", "halt")
+            ) {
+                appendTranscriptLine("You: $cleaned")
+                recordConsoleEntry(inputKind, cleaned)
+                cancelAgentMission(speakNotice = true)
+                return
+            }
+        }
+
+        if (com.example.agent.AgentSafetyGuard.isAgentCancelCommand(cleaned)) {
+            appendTranscriptLine("You: $cleaned")
+            recordConsoleEntry(inputKind, cleaned)
+            speakLocalReply(
+                "No autonomous agent mission is running right now.",
+                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+            )
+            return
+        }
+
+        val requestedAgentGoal = com.example.agent.AgentSafetyGuard.extractAgentGoalFromUtterance(cleaned)
+        if (requestedAgentGoal != null) {
+            appendTranscriptLine("You: $cleaned")
+            recordConsoleEntry(inputKind, cleaned)
+            appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+            speakLocalReply("Starting vision agent: $requestedAgentGoal", resumeListeningAfter = false)
+            startAgentMission(goal = requestedAgentGoal, isPcInitiated = false)
+            return
+        }
+
+        // Route PC-targeted commands BEFORE routines, custom prefix macros, confirmations, or local app launchers.
+        if (com.example.hub.VyomHubViewModel.isPcTargetQuery(cleaned)) {
+            Log.i(TAG, "Routing PC-targeted input: $cleaned")
+            val bridge = vyomHubBridge
+            val isConfigured = bridge?.isConfigured() == true
+            val isPcOnline = bridge?.isPcOnline() == true
+
+            _uiState.update {
+                it.copy(
+                    lastPipelineTrace = PipelineTrace(
+                        stagesExecuted = listOf(PipelineStage.INPUT, PipelineStage.OUTPUT),
+                        userInputPreview = cleaned.take(100),
+                        intentLabel = "PC ROUTE",
+                        customPromptApplied = false,
+                        customPromptPreview = "",
+                        recalledMemories = emptyList(),
+                        matchedRuleLabel = "",
+                        activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
+                        chatHistoryTurnsSent = 0,
+                        rollingSummaryUsed = false,
+                        engineLabel = when {
+                            !isConfigured -> "VYOM Cloud Hub (Not Configured)"
+                            !isPcOnline -> "VYOM Cloud Hub (PC Offline)"
+                            else -> "VYOM Cloud Hub (PC Route)"
+                        },
+                        outputSummary = if (!isPcOnline) "PC is offline; blocked backend push." else "Routed to PC hub.",
+                    ),
+                )
+            }
+
+            if (!isConfigured) {
+                appendTranscriptLine("You: $cleaned")
+                recordConsoleEntry(inputKind, cleaned)
+                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+                speakLocalReply(
+                    "To control your PC, add VYOM_SECRET in Settings under VYOM Cloud Hub.",
+                    resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+                )
+                return
+            }
+
+            // Check if PC is online before pushing command to backend
+            if (!isPcOnline) {
+                appendTranscriptLine("You: $cleaned")
+                recordConsoleEntry(inputKind, cleaned)
+                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+                speakLocalReply(
+                    "PC is offline. Connect PC VYOM to control your computer.",
+                    resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+                )
+                return
+            }
+
+            // Check for direct, low-latency PC mouse scroll, click, move, and hotkey actions
+            val directAction = com.example.hub.VyomCommandRegistry.parseDirectPcAction(cleaned)
+            if (directAction != null) {
+                appendTranscriptLine("You: $cleaned")
+                recordConsoleEntry(inputKind, cleaned)
+                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+                com.example.accessibility.AgentCursorController.showTransientAction(directAction.badge)
+                viewModelScope.launch {
+                    val (ok, summary) = bridge.sendDirectPcCommand(directAction.action, directAction.params)
+                    if (ok) {
+                        speakLocalReply(directAction.summary, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                    } else {
+                        speakLocalReply("Failed to execute on PC: $summary", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                    }
+                }
+                return
+            }
+
+            // For general or conversational PC instructions, route through VyomHub AI engine
+            sendQueryToAi(transcriptDisplay = cleaned, aiPrompt = cleaned)
+            return
         }
 
         if (_uiState.value.settings.routinesEnabled) {
@@ -5419,6 +5717,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 recordConsoleEntry(inputKind, cleaned)
                 appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
                 val savedOk = addManualEpisodicMemory(pipelineIntent.fact, category = EpisodicCategory.FACT)
+                if (savedOk) {
+                    vyomHubBridge?.saveSharedMemory(pipelineIntent.fact)
+                }
                 val confirm = if (savedOk) {
                     "Got it, $title. I'll remember that ${pipelineIntent.fact}."
                 } else {
@@ -5583,7 +5884,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         appendTranscriptLine("You: $displayText")
         recordConsoleEntry(liveInputKind, displayText, isLiveSession = true)
-        vyomHubBridge?.recordUserInput(displayText)
+        val syncLiveTurn = vyomHubBridge?.shouldSyncToBackend(displayText)
+            ?: com.example.hub.VyomCommandRegistry.shouldSyncToBackend(displayText)
+        activeTurnSyncToBackend = syncLiveTurn
+        if (syncLiveTurn) {
+            vyomHubBridge?.recordUserInput(displayText)
+        }
         appendLiveMessage(sender = LiveMessageSender.USER, text = displayText, viaVoice = viaVoice, card = userCard)
         val streamingId = appendLiveMessage(sender = LiveMessageSender.JARVIS, text = "", isStreaming = true)
         activeLiveStreamingMsgId = streamingId
@@ -5712,7 +6018,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 appendHistoryWithRetention(displayText, reply)
                 val cleanReply = SpeechTextChunker.cleanForSpeech(reply)
-                vyomHubBridge?.recordAssistantReply(cleanReply)
+                if (syncLiveTurn) {
+                    vyomHubBridge?.recordAssistantReply(cleanReply)
+                    activeTurnSyncToBackend = false
+                }
                 appendTranscriptLine("VYOM: $cleanReply")
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
@@ -5858,14 +6167,15 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     decision.useSearchGrounding,
                 ) == true
                 val shouldRunViaHub = vyomHubBridge?.isConfigured() == true &&
-                    (checkBackendFirst || vyomHubBridge?.shouldHandleViaHub(aiPrompt) == true)
+                    vyomHubBridge?.shouldHandleViaHub(aiPrompt) == true
                 val hubResult = if (shouldRunViaHub && relayedResult == null) {
                     try {
                         val hubText = vyomHubBridge!!.runHubTurn(
                             prompt = aiPrompt,
                             checkBackendFirst = checkBackendFirst,
-                            userAlreadyRecorded = true,
+                            userAlreadyRecorded = activeTurnSyncToBackend,
                         )
+                        activeTurnSyncToBackend = false
                         _uiState.update { it.copy(assistantReply = hubText) }
                         if (liveStreamingId != null) updateStreamingLiveMessage(liveStreamingId, hubText)
                         if (useTts) {
@@ -5970,8 +6280,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
                 val cleanReply = SpeechTextChunker.cleanForSpeech(reply)
                 captureEpisodicFromTurn(transcriptDisplay, cleanReply)
-                if (hubResult == null) {
+                if (hubResult == null && activeTurnSyncToBackend) {
                     vyomHubBridge?.recordAssistantReply(cleanReply)
+                    activeTurnSyncToBackend = false
                 }
                 appendTranscriptLine("VYOM: $cleanReply")
                 recordConsoleEntry(
@@ -6206,12 +6517,54 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             is LocalDeviceCommand.OpenApp -> {
-                val launched = capabilities.findAndLaunchApp(command.appQuery)
-                val msg = launched.fold(
-                    onSuccess = { appLabel -> "Opening $appLabel." },
-                    onFailure = { "I could not find an installed app matching ${command.appQuery}." },
-                )
-                speakLocalReply(msg, resumeListeningAfter = false)
+                if (com.example.hub.VyomHubViewModel.isPcTargetQuery(_uiState.value.lastUserCommand)) {
+                    Log.w(TAG, "Blocked local OpenApp(${command.appQuery}) because active command targets PC")
+                    speakLocalReply(
+                        "I won't open ${command.appQuery} on your phone for a PC command. Make sure PC VYOM is online and VYOM_SECRET is saved in Settings.",
+                        resumeListeningAfter = false,
+                    )
+                    return
+                }
+                val service = ScreenControlBus.currentService()
+                val visualEnabled = _uiState.value.settings.screenControlEnabled &&
+                    _uiState.value.settings.agentCursorVisualAppLaunch
+                if (service != null && visualEnabled) {
+                    val resolvedLabel = capabilities.resolveAppLabel(command.appQuery)
+                    if (resolvedLabel == null) {
+                        speakLocalReply(
+                            "I could not find an installed app matching ${command.appQuery}.",
+                            resumeListeningAfter = false,
+                        )
+                        return
+                    }
+                    viewModelScope.launch {
+                        val result = VisualAppLauncher.launchAppVisually(
+                            service = service,
+                            rawQuery = command.appQuery,
+                            resolvedLabel = resolvedLabel,
+                        )
+                        _uiState.update { it.copy(screenAutomationStepBanner = result.stepTag) }
+                        val spoken = if (result.success) {
+                            "Opening ${result.appLabel}."
+                        } else {
+                            result.message
+                        }
+                        speakLocalReply(spoken, resumeListeningAfter = false)
+                    }
+                } else {
+                    val launched = capabilities.findAndLaunchApp(command.appQuery)
+                    val msg = launched.fold(
+                        onSuccess = { appLabel ->
+                            AgentCursorController.showTransientAction(
+                                badge = "OPENING $appLabel",
+                                clickRipple = true,
+                            )
+                            "Opening $appLabel."
+                        },
+                        onFailure = { "I could not find an installed app matching ${command.appQuery}." },
+                    )
+                    speakLocalReply(msg, resumeListeningAfter = false)
+                }
             }
 
             is LocalDeviceCommand.SetTimer -> {
@@ -7372,6 +7725,14 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun executeAppMacro(request: AppMacroRequest) {
+        if (com.example.hub.VyomHubViewModel.isPcTargetQuery(_uiState.value.lastUserCommand)) {
+            Log.w(TAG, "Blocked local app macro because active command targets PC: ${_uiState.value.lastUserCommand}")
+            speakLocalReply(
+                "I won't run a mobile app macro for a PC command. Make sure PC VYOM is online and VYOM_SECRET is saved in Settings.",
+                resumeListeningAfter = false,
+            )
+            return
+        }
         val settings = _uiState.value.settings
         if (!settings.screenControlEnabled) {
             speakLocalReply(
@@ -8950,7 +9311,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         simulating = false
         thinkingNow = false
         appendTranscriptLine("VYOM: $replyText")
-        vyomHubBridge?.recordAssistantReply(replyText)
+        if (activeTurnSyncToBackend) {
+            vyomHubBridge?.recordAssistantReply(replyText)
+            activeTurnSyncToBackend = false
+        }
         recordConsoleEntry(
             kind = ConsoleEntryKind.JARVIS_REPLY,
             text = replyText,
@@ -9899,6 +10263,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             showTapHighlight = prefs.getBoolean(KEY_SHOW_TAP_HIGHLIGHT, true),
             scrollSpeedDistance = scrollDist,
             autoHideNumberBadges = prefs.getBoolean(KEY_AUTO_HIDE_BADGES, true),
+            agentCursorAutoShow = prefs.getBoolean(AgentCursorController.PREF_CURSOR_AUTO_SHOW, true),
+            agentCursorVisualAppLaunch = prefs.getBoolean(AgentCursorController.PREF_CURSOR_VISUAL_APP_LAUNCH, true),
+            agentCursorManualEnabled = prefs.getBoolean(AgentCursorController.PREF_CURSOR_MANUAL_HUD, false),
+            agentCursorTrackpadSensitivity = prefs.getFloat(
+                AgentCursorController.PREF_CURSOR_TRACKPAD_SENSITIVITY,
+                AgentCursorController.DEFAULT_TRACKPAD_SENSITIVITY,
+            ).coerceIn(0.8f, 3.0f),
             whatsappMacroEnabled = prefs.getBoolean(KEY_WA_MACRO_ENABLED, true),
             youtubeMacroEnabled = prefs.getBoolean(KEY_YT_MACRO_ENABLED, true),
             genericAppSearchMacroEnabled = prefs.getBoolean(KEY_GENERIC_SEARCH_MACRO_ENABLED, true),

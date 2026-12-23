@@ -38,7 +38,7 @@ private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
-private const val MAX_TOOL_ROUNDS = 5
+private const val MAX_TOOL_ROUNDS = 6
 
 private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -82,34 +82,42 @@ class VyomHubAssistantEngine {
     private val controlPcTool = FunctionDeclaration(
         name = "control_pc",
         description = "Send a remote command to PC VYOM over vyom-hub. Supported actions: " +
-            "open_app (params: {name}), open_url (params: {url}), " +
+            "open_app (params: {name}), open_url (params: {url}), close_app (params: {name, confirmed}), " +
             "media_control (params: {command: play_pause|next|prev|mute|volume_up|volume_down, level?: number}), " +
             "system_status (params: {}), show_notification (params: {title, message}), " +
-            "speak (params: {text}), copy_clipboard (params: {text}), ask_vyom (params: {prompt}).",
+            "speak (params: {text}), copy_clipboard (params: {text}), " +
+            "type_text (params: {text}), hotkey (params: {keys}), screenshot (params: {}), " +
+            "list_running_apps (params: {}), open_folder (params: {path}), " +
+            "search_files (params: {query, path?}), search_web (params: {query}), " +
+            "scroll_mouse (params: {direction: up|down|left|right, amount?: number}), " +
+            "click_mouse (params: {button: left|right|double}), move_mouse (params: {dx, dy}), " +
+            "lock_pc (params: {confirmed}), sleep (params: {confirmed}), shutdown (params: {confirmed}), " +
+            "ask_vyom (params: {prompt}). " +
+            "IMPORTANT: Sensitive actions (lock_pc, sleep, shutdown, close_app) REQUIRE confirmed=true ONLY after the user explicitly confirms.",
         parameters = mapOf(
             "action" to Schema.enumeration(
-                values = listOf(
-                    "open_app",
-                    "open_url",
-                    "media_control",
-                    "system_status",
-                    "show_notification",
-                    "speak",
-                    "copy_clipboard",
-                    "ask_vyom",
-                ),
+                values = VyomCommandRegistry.PC_ACTIONS,
                 description = "PC command action to execute.",
             ),
-            "name" to Schema.string(description = "App name for open_app."),
+            "name" to Schema.string(description = "App name for open_app or close_app."),
             "url" to Schema.string(description = "URL for open_url."),
             "command" to Schema.string(description = "Media command for media_control: play_pause, next, prev, mute, volume_up, or volume_down."),
             "level" to Schema.integer(description = "Optional volume level (0-100) for media_control."),
             "title" to Schema.string(description = "Notification title for show_notification."),
             "message" to Schema.string(description = "Notification body for show_notification."),
-            "text" to Schema.string(description = "Text for speak or copy_clipboard."),
+            "text" to Schema.string(description = "Text for speak, copy_clipboard, or type_text."),
+            "keys" to Schema.string(description = "Shortcut combo for hotkey, e.g. 'ctrl+c', 'ctrl+v', 'alt+tab', 'ctrl+t', 'win+d'."),
+            "path" to Schema.string(description = "Folder path or alias for open_folder / optional root for search_files."),
+            "query" to Schema.string(description = "Search query for search_files or search_web."),
+            "direction" to Schema.string(description = "Scroll direction for scroll_mouse: up, down, left, or right."),
+            "amount" to Schema.integer(description = "Scroll amount/ticks for scroll_mouse."),
+            "button" to Schema.string(description = "Mouse button for click_mouse: left, right, or double."),
+            "dx" to Schema.integer(description = "Horizontal mouse delta for move_mouse."),
+            "dy" to Schema.integer(description = "Vertical mouse delta for move_mouse."),
             "prompt" to Schema.string(description = "Prompt for ask_vyom."),
+            "confirmed" to Schema.boolean(description = "Set true ONLY after explicit user confirmation for sensitive actions."),
         ),
-        optionalParameters = listOf("name", "url", "command", "level", "title", "message", "text", "prompt"),
+        optionalParameters = listOf("name", "url", "command", "level", "title", "message", "text", "keys", "path", "query", "direction", "amount", "button", "dx", "dy", "prompt", "confirmed"),
     )
 
     private val hubTools = listOf(
@@ -124,9 +132,13 @@ class VyomHubAssistantEngine {
             appendLine("Guidelines:")
             appendLine("- Keep responses clear, natural, and concise for mobile reading.")
             appendLine("- You share conversation history across BOTH mobile and PC (user messages may originate from either device).")
-            appendLine("- When the user asks you to remember something important, call save_memory(key, content).")
+            appendLine("- Target routing: determine whether the request targets 'pc', 'mobile', or 'both'. Call control_pc only for 'pc' or 'both' targets.")
+            appendLine("- Multi-step chaining: you may call multiple tools in sequence (for example, copy text to PC clipboard AND open a URL, or list running apps before asking which to close).")
+            appendLine("- When the user asks you to remember something or flags something important (such as 'remember', 'yaad rakhna', 'its important' / 'it's important', 'don't forget', 'keep in mind', 'note this', 'save this', or 'bhoolna mat'), call save_memory(key, content).")
             appendLine("- When the user asks to forget or remove a saved memory, call delete_memory(idOrKey).")
-            appendLine("- When the user asks to do something on their PC/computer/laptop/desktop, call control_pc with the matching action and parameters.")
+            appendLine("- For websites or web services on PC (like YouTube, GitHub, Gmail), prefer control_pc(action='open_url', url='https://...') or search_web(query=...). Use open_app for native desktop apps (like Chrome, Spotify, VS Code, Notepad).")
+            appendLine("- SAFETY GATE: Before executing lock_pc, sleep, shutdown, or close_app, ask the user for explicit confirmation first unless they already explicitly confirmed in this turn. Never pass confirmed=true without explicit user confirmation.")
+            appendLine("- If control_pc returns confirmation_required, ask the user clearly to confirm that exact action.")
             appendLine("- If control_pc returns an error (such as 503 PC offline or 504 timeout), report it plainly and helpfully.")
             appendLine()
             appendLine("=== Persistent Shared Memories (from vyom-hub) ===")
@@ -333,9 +345,10 @@ class VyomHubAssistantEngine {
 
             "control_pc" -> {
                 val action = args["action"]?.asString().orEmpty()
+                val confirmed = args["confirmed"]?.let { it is JsonPrimitive && it.booleanOrNull == true } == true
                 val paramsObj = JSONObject().apply {
                     for ((k, v) in args) {
-                        if (k == "action") continue
+                        if (k == "action" || k == "confirmed") continue
                         when {
                             v is JsonPrimitive && v.booleanOrNull != null -> put(k, v.booleanOrNull)
                             v is JsonPrimitive && v.intOrNull != null -> put(k, v.intOrNull)
@@ -345,6 +358,18 @@ class VyomHubAssistantEngine {
                             v is JsonObject || v is JsonArray -> put(k, v.toString())
                         }
                     }
+                }
+                if (VyomCommandRegistry.isSensitiveAction(action) && !confirmed) {
+                    val promptDesc = VyomCommandRegistry.buildConfirmation(action, paramsObj)?.message
+                        ?: "Please confirm before running $action on PC."
+                    return JsonObject(
+                        mapOf(
+                            "ok" to JsonPrimitive(false),
+                            "httpCode" to JsonPrimitive(0),
+                            "error" to JsonPrimitive("confirmation_required"),
+                            "summary" to JsonPrimitive("Confirmation required: $promptDesc"),
+                        ),
+                    )
                 }
                 onToolStatus("Sending PC command: $action…")
                 val res = onControlPc(action, paramsObj)

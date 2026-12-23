@@ -27,6 +27,7 @@ import com.example.hub.VyomHubUiState
 import com.example.hub.VyomHubViewModel
 import com.example.hub.VyomLocalCommandExecutor
 import com.example.hub.VyomMemory
+import com.example.hub.VyomCommandRegistry
 import com.example.hub.VyomMessage
 import com.example.hub.VyomPendingQueueStore
 import com.example.hub.VyomSocketState
@@ -49,6 +50,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -315,6 +317,45 @@ class VyomHubSpecTest {
         assertFalse(badTarget.ok)
 
         executor.shutdown()
+    }
+
+    @Test
+    fun vyomCommandRegistry_parsesDirectPcMouseAndScrollActions() {
+        val scrollDown = VyomCommandRegistry.parseDirectPcAction("scroll down on pc")
+        assertNotNull(scrollDown)
+        assertEquals("scroll_mouse", scrollDown?.action)
+        assertEquals("down", scrollDown?.params?.getString("direction"))
+        assertEquals(5, scrollDown?.params?.getInt("amount"))
+
+        val scrollUpIn = VyomCommandRegistry.parseDirectPcAction("scroll page up in pc")
+        assertNotNull(scrollUpIn)
+        assertEquals("scroll_mouse", scrollUpIn?.action)
+        assertEquals("up", scrollUpIn?.params?.getString("direction"))
+
+        val rightClick = VyomCommandRegistry.parseDirectPcAction("right click on pc")
+        assertNotNull(rightClick)
+        assertEquals("click_mouse", rightClick?.action)
+        assertEquals("right", rightClick?.params?.getString("button"))
+
+        val leftClick = VyomCommandRegistry.parseDirectPcAction("click in my pc")
+        assertNotNull(leftClick)
+        assertEquals("click_mouse", leftClick?.action)
+        assertEquals("left", leftClick?.params?.getString("button"))
+
+        val moveUp = VyomCommandRegistry.parseDirectPcAction("move mouse up on pc")
+        assertNotNull(moveUp)
+        assertEquals("move_mouse", moveUp?.action)
+        assertEquals(0, moveUp?.params?.getInt("dx"))
+        assertEquals(-100, moveUp?.params?.getInt("dy"))
+
+        val hotkey = VyomCommandRegistry.parseDirectPcAction("press ctrl c on pc")
+        assertNotNull(hotkey)
+        assertEquals("hotkey", hotkey?.action)
+        assertEquals("ctrl+c", hotkey?.params?.getString("keys"))
+
+        assertEquals("scroll down", VyomCommandRegistry.stripPcTargetAffixes("scroll down on pc"))
+        assertEquals("click button", VyomCommandRegistry.stripPcTargetAffixes("on pc: click button"))
+        assertNull(VyomCommandRegistry.parseDirectPcAction("scroll down"))
     }
 
     @Test
@@ -638,5 +679,393 @@ class VyomHubSpecTest {
         composeRule.mainClock.advanceTimeByFrame()
         composeRule.onNodeWithTag("home_pc_hub_pill").assertIsDisplayed()
         composeRule.onNodeWithText("PC ONLINE · 3Q").assertIsDisplayed()
+    }
+
+    @Test
+    fun pcTargetedCommands_areNotInterceptedAsMobileFastLocalCommands() {
+        val pcPhrases = listOf(
+            "Open YouTube on PC",
+            "open youtube on my laptop",
+            "Open Chrome on computer",
+            "Pause music on desktop",
+            "Open YouTube on Windows",
+            "Mute my p.c.",
+        )
+        for (phrase in pcPhrases) {
+            assertTrue("Expected PC target for: $phrase", VyomHubViewModel.isPcTargetQuery(phrase))
+            val intent = com.example.voice.ZioRequestPipeline.parseInputIntent(phrase, emptyList())
+            assertEquals(
+                "Expected StandardQuery (not mobile FastLocalCommand) for: $phrase",
+                com.example.voice.PipelineIntent.StandardQuery,
+                intent,
+            )
+        }
+
+        // Plain mobile command without PC target still uses FastLocalCommand
+        val mobileIntent = com.example.voice.ZioRequestPipeline.parseInputIntent("Open YouTube", emptyList())
+        assertTrue(mobileIntent is com.example.voice.PipelineIntent.FastLocalCommand)
+    }
+
+    @Test
+    fun customAppMacro_openChrome_doesNotHijackOpenChromeOnMyPc() {
+        val macro = com.example.macro.CustomAppMacro(
+            id = "m_chrome",
+            title = "Open Chrome",
+            triggerPhrase = "open chrome",
+            targetAppName = "Chrome",
+            steps = listOf(
+                com.example.macro.MacroStep(
+                    type = com.example.macro.MacroStepType.LAUNCH_APP,
+                    target = "Chrome",
+                    stageLabel = "OPENING",
+                ),
+            ),
+            enabled = true,
+        )
+        // Mobile phrase still matches the macro
+        org.junit.Assert.assertNotNull(com.example.macro.CustomAppMacrosCodec.findMatchingMacro("open chrome", listOf(macro)))
+        // PC phrase must NEVER match the prefix macro
+        assertNull(com.example.macro.CustomAppMacrosCodec.findMatchingMacro("open chrome on my PC", listOf(macro)))
+        assertNull(com.example.macro.CustomAppMacrosCodec.findMatchingMacro("open chrome on laptop", listOf(macro)))
+    }
+
+    @Test
+    fun voiceOrb_submitTextQueryOpenChromeOnPc_neverLaunchesMobileApp() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+        shadowApp.clearNextStartedActivities()
+
+        val voiceVm = VoiceEngineViewModel(app)
+        voiceVm.addCustomAppMacro(
+            title = "Open Chrome",
+            triggerPhrase = "open chrome",
+            targetAppName = "Chrome",
+            steps = listOf(
+                com.example.macro.MacroStep(
+                    type = com.example.macro.MacroStepType.LAUNCH_APP,
+                    target = "Chrome",
+                    stageLabel = "OPENING",
+                ),
+            ),
+        )
+
+        voiceVm.submitTextQuery("open chrome on my PC")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertNull("Chrome must NOT be launched on mobile for a PC command", shadowApp.nextStartedActivity)
+        assertEquals("PC ROUTE", voiceVm.uiState.value.lastPipelineTrace?.intentLabel)
+        assertFalse(voiceVm.uiState.value.assistantReply.contains("Opening Chrome", ignoreCase = true))
+        assertTrue(voiceVm.uiState.value.assistantReply.contains("VYOM_SECRET", ignoreCase = true))
+    }
+
+    @Test
+    fun vyomHubClient_openChromeOnPc_503Offline_neverLaunchesMobileApp() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+        shadowApp.clearNextStartedActivities()
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        var capturedTo = ""
+        var capturedAction = ""
+        server.createContext("/command") { exchange ->
+            val bodyText = exchange.requestBody.bufferedReader().readText()
+            val reqJson = JSONObject(bodyText)
+            capturedTo = reqJson.optString("to")
+            capturedAction = reqJson.optString("action")
+            val respBytes = """{"ok":false,"error":"target_device_offline"}""".toByteArray()
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(503, respBytes.size.toLong())
+            exchange.responseBody.use { it.write(respBytes) }
+        }
+        server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = VyomHubClient(
+                scope = scope,
+                baseUrlProvider = { "http://127.0.0.1:$port" },
+                secretProvider = { "test-secret" },
+            )
+            val resp = client.sendPcCommand("open_app", JSONObject().put("name", "Chrome"))
+            assertEquals("pc", capturedTo)
+            assertEquals("open_app", capturedAction)
+            assertFalse(resp.ok)
+            assertEquals(503, resp.httpCode)
+            assertEquals("target_device_offline", resp.errorCode)
+            assertTrue(resp.summary.contains("offline", ignoreCase = true))
+            assertNull("503 PC offline must NEVER launch Chrome on mobile", shadowApp.nextStartedActivity)
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun vyomHubClient_incomingCommandFilter_requiresExactMobileTarget() {
+        assertTrue(VyomHubClient.shouldAcceptIncomingCommand("cmd1", "open_url", "mobile"))
+        assertFalse(VyomHubClient.shouldAcceptIncomingCommand("cmd2", "open_url", ""))
+        assertFalse(VyomHubClient.shouldAcceptIncomingCommand("cmd3", "open_app", "pc"))
+        assertFalse(VyomHubClient.shouldAcceptIncomingCommand("", "open_url", "mobile"))
+        assertFalse(VyomHubClient.shouldAcceptIncomingCommand("cmd4", "", "mobile"))
+    }
+
+    @Test
+    fun vyomCommandRegistry_routesTargetsAndFlagsSensitiveActions() {
+        assertEquals(
+            com.example.hub.VyomCommandTarget.PC,
+            com.example.hub.VyomCommandRegistry.parseCommandTarget("Take a screenshot on my PC"),
+        )
+        assertEquals(
+            com.example.hub.VyomCommandTarget.PC,
+            com.example.hub.VyomCommandRegistry.parseCommandTarget("Mute my p.c."),
+        )
+        assertEquals(
+            com.example.hub.VyomCommandTarget.BOTH,
+            com.example.hub.VyomCommandRegistry.parseCommandTarget("Open Chrome on both devices"),
+        )
+        assertEquals(
+            com.example.hub.VyomCommandTarget.BOTH,
+            com.example.hub.VyomCommandRegistry.parseCommandTarget("Notify my phone and PC"),
+        )
+        assertEquals(
+            com.example.hub.VyomCommandTarget.MOBILE,
+            com.example.hub.VyomCommandRegistry.parseCommandTarget("Set a timer for 5 minutes"),
+        )
+        assertTrue(VyomHubViewModel.isPcTargetQuery("Open Chrome on both"))
+
+        // Sensitive action gating
+        assertTrue(com.example.hub.VyomCommandRegistry.isSensitiveAction("lock_pc"))
+        assertTrue(com.example.hub.VyomCommandRegistry.isSensitiveAction("sleep"))
+        assertTrue(com.example.hub.VyomCommandRegistry.isSensitiveAction("shutdown"))
+        assertTrue(com.example.hub.VyomCommandRegistry.isSensitiveAction("close_app"))
+        assertFalse(com.example.hub.VyomCommandRegistry.isSensitiveAction("system_status"))
+        assertFalse(com.example.hub.VyomCommandRegistry.isSensitiveAction("screenshot"))
+        val closeConfirm = com.example.hub.VyomCommandRegistry.buildConfirmation(
+            "close_app",
+            JSONObject().put("name", "Spotify"),
+        )
+        org.junit.Assert.assertNotNull(closeConfirm)
+        assertTrue(closeConfirm!!.title.contains("Spotify"))
+    }
+
+    @Test
+    fun vyomHubClient_summarizesNewPcCommandResults() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val client = VyomHubClient(
+                scope = scope,
+                baseUrlProvider = { "https://vyom-hub.example" },
+                secretProvider = { "test-secret" },
+            )
+            val appsSummary = client.summarizeCommandResult(
+                "list_running_apps",
+                JSONObject().put("apps", JSONArray(listOf("Chrome", "VS Code", "Spotify"))),
+            )
+            assertEquals("Running (3): Chrome, VS Code, Spotify", appsSummary)
+
+            val filesSummary = client.summarizeCommandResult(
+                "search_files",
+                JSONObject().put("files", JSONArray(listOf("report.pdf", "notes.txt"))),
+            )
+            assertEquals("Found 2: report.pdf, notes.txt", filesSummary)
+
+            val shotSummary = client.summarizeCommandResult(
+                "screenshot",
+                JSONObject().put("path", "C:\\Shots\\s1.png"),
+            )
+            assertEquals("Screenshot saved: C:\\Shots\\s1.png", shotSummary)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun vyomLocalCommandExecutor_handlesUpgradedMobileActions() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        var savedNoteContent = ""
+        val exec = VyomLocalCommandExecutor(
+            context = app,
+            shouldVibrate = { false },
+            onToastBanner = { _, _, _ -> },
+            onAskVyomPrompt = { "ok" },
+            onSaveNote = { key, content ->
+                savedNoteContent = "$key:$content"
+                VyomHttpResult.Success(VyomMemory(id = "n1", key = key.orEmpty(), content = content))
+            },
+        )
+        try {
+            // take_note delegates cleanly to cloud memory callback
+            val noteRes = exec.execute("take_note", JSONObject().put("key", "groceries").put("content", "Buy milk"))
+            assertTrue(noteRes.ok)
+            assertEquals("groceries:Buy milk", savedNoteContent)
+
+            // Validation checks for new actions
+            assertFalse(exec.execute("open_app", JSONObject()).ok)
+            assertFalse(exec.execute("set_timer", JSONObject().put("seconds", -5)).ok)
+            assertFalse(exec.execute("set_alarm", JSONObject().put("hour", 25)).ok)
+            assertFalse(exec.execute("media_control", JSONObject().put("level", 150)).ok)
+
+            // ring_phone stop path succeeds cleanly
+            val stopRing = exec.execute("ring_phone", JSONObject().put("stop", true))
+            assertTrue(stopRing.ok)
+        } finally {
+            exec.shutdown()
+        }
+    }
+
+    @Test
+    fun vyomControlTab_requiresConfirmationBeforeLockPc() {
+        val dispatched = mutableListOf<String>()
+        val state = VyomHubUiState(
+            hasSecret = true,
+            deviceStatus = VyomDeviceStatus(pcOnline = true, mobileOnline = true),
+        )
+        composeRule.setContent {
+            VoiceOrbTheme {
+                VyomControlTab(
+                    state = state,
+                    onSendPcCommand = { action, _ -> dispatched.add(action) },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // New quick action chips are accessible
+        composeRule.onNodeWithTag("pc_cmd_screenshot").assertIsDisplayed()
+        composeRule.onNodeWithTag("pc_cmd_list_running_apps").assertIsDisplayed()
+
+        // Scroll to Power & Safety section and tap Lock PC
+        composeRule.onNodeWithTag("control_lazy_list")
+            .performScrollToNode(hasText("Lock PC"))
+        composeRule.onNodeWithTag("pc_cmd_lock_pc").performClick()
+        composeRule.waitForIdle()
+
+        // Dialog must appear and NOTHING is dispatched yet
+        assertTrue(dispatched.isEmpty())
+        composeRule.onNodeWithText("Lock your PC?").assertIsDisplayed()
+
+        // Cancel dismisses without sending
+        composeRule.onNodeWithTag("pc_confirm_dialog_cancel").performClick()
+        composeRule.waitForIdle()
+        assertTrue(dispatched.isEmpty())
+
+        // Tap Lock PC again and confirm
+        composeRule.onNodeWithTag("pc_cmd_lock_pc").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pc_confirm_dialog_confirm").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("lock_pc"), dispatched)
+    }
+
+    @Test
+    fun vyomCommandRegistry_selectiveBackendSync_onlyPcAndMemoryTriggers() {
+        val shouldSync = listOf(
+            "Open Chrome on my PC",
+            "Mute laptop",
+            "Open link on both devices",
+            "Remember my locker PIN is 4455",
+            "Yaad rakhna kal 10 baje meeting hai",
+            "Yad rakhna my bike is near gate 2",
+            "Its important my exam is on Friday",
+            "It's important server port is 8080",
+            "Don't forget to pay electricity bill",
+            "Bhoolna mat aaj 8 baje call karna",
+            "Keep in mind I prefer dark mode",
+            "Note this down: wifi password alpha",
+            "Save this to memory: birthday is May 4",
+            "Note kar lo train 6 baje hai",
+        )
+        for (phrase in shouldSync) {
+            assertTrue(
+                "Expected backend sync = true for: $phrase",
+                com.example.hub.VyomCommandRegistry.shouldSyncToBackend(phrase),
+            )
+            assertTrue(
+                "Expected hub route = true for: $phrase",
+                VyomHubViewModel.isHubRouteQuery(phrase),
+            )
+        }
+
+        val shouldNotSync = listOf(
+            "Open WhatsApp",
+            "Open YouTube",
+            "Turn on flashlight",
+            "Set a timer for 5 minutes",
+            "Tell me a joke",
+            "What is the weather in Mumbai?",
+            "Why is sleep important?",
+            "Turn on battery saver",
+        )
+        for (phrase in shouldNotSync) {
+            assertFalse(
+                "Expected backend sync = false for: $phrase",
+                com.example.hub.VyomCommandRegistry.shouldSyncToBackend(phrase),
+            )
+            assertFalse(
+                "Expected hub route = false for: $phrase",
+                VyomHubViewModel.isHubRouteQuery(phrase),
+            )
+        }
+    }
+
+    @Test
+    fun vyomHubViewModel_and_voiceOrb_selectivelySyncOnlyPcAndMemoryCommands() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val queueStore = VyomPendingQueueStore(app)
+        queueStore.clear()
+
+        val hubVm = VyomHubViewModel(app)
+        hubVm.clearSecret()
+
+        // Ordinary mobile commands MUST NOT be saved or queued to backend
+        hubVm.recordUserInput("Open WhatsApp")
+        hubVm.recordAssistantReply("Opening WhatsApp.")
+        hubVm.recordExternalVoiceTurn("Turn on flashlight", "Flashlight activated.")
+        assertTrue(queueStore.loadAll().isEmpty())
+
+        // PC commands and remember/yaad rakhna/important inputs MUST be saved/queued
+        hubVm.recordUserInput("Yaad rakhna kal 9 baje class hai")
+        hubVm.recordAssistantReply("Noted, I will remember that.")
+        hubVm.recordUserInput("Its important my flight is at 7 AM")
+        hubVm.recordAssistantReply("Saved as important.")
+        val queued = queueStore.loadAll()
+        assertEquals(4, queued.size)
+        assertTrue(queued.any { it.role == "user" && it.content.contains("Yaad rakhna") })
+        assertTrue(queued.any { it.role == "assistant" && it.content.contains("Saved as important") })
+        queueStore.clear()
+
+        // Verify VoiceEngineViewModel bridge only receives sync calls for qualifying turns
+        val voiceVm = VoiceEngineViewModel(app)
+        val recordedUsers = mutableListOf<String>()
+        val recordedReplies = mutableListOf<String>()
+        voiceVm.vyomHubBridge = object : com.example.voice.VyomHubBridge {
+            override fun isConfigured(): Boolean = false
+            override fun shouldHandleViaHub(query: String): Boolean = VyomHubViewModel.isHubRouteQuery(query)
+            override fun shouldSyncToBackend(query: String): Boolean = VyomHubViewModel.shouldSyncToBackend(query)
+            override fun shouldCheckBackendBeforeOutput(query: String, useSearchGrounding: Boolean): Boolean = true
+            override fun buildSharedContextSnippet(): String = ""
+            override fun saveSharedMemory(content: String, key: String?) {}
+            override fun recordUserInput(userText: String) {
+                recordedUsers.add(userText)
+            }
+            override fun recordAssistantReply(assistantReply: String) {
+                recordedReplies.add(assistantReply)
+            }
+            override suspend fun refreshContextBeforeOutput(): Boolean = false
+            override suspend fun runHubTurn(prompt: String, checkBackendFirst: Boolean, userAlreadyRecorded: Boolean): String = ""
+            override fun recordStandardTurn(userText: String, assistantReply: String) {}
+        }
+
+        // Local command "Battery level" must NOT call recordUserInput / recordAssistantReply
+        voiceVm.submitTextQuery("Check my battery level")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Non-PC/non-memory command must not sync user text", recordedUsers.isEmpty())
+        assertTrue("Non-PC/non-memory reply must not sync assistant text", recordedReplies.isEmpty())
+
+        // PC-targeted command MUST sync to backend bridge
+        voiceVm.submitTextQuery("Open Chrome on my PC")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("Open Chrome on my PC"), recordedUsers)
+        assertTrue(recordedReplies.isNotEmpty())
     }
 }

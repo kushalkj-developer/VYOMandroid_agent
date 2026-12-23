@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
@@ -833,6 +834,173 @@ fun JarvisHomeScreen(
                         }
                     }
 
+                    val agentMission = state.agentMissionState
+                    if (agentMission.status != com.example.agent.AgentMissionStatus.IDLE) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        val awaitingConfirm = agentMission.status == com.example.agent.AgentMissionStatus.AWAITING_CONFIRMATION
+                        val isErrorState = agentMission.status == com.example.agent.AgentMissionStatus.FAILED ||
+                            agentMission.status == com.example.agent.AgentMissionStatus.ABORTED
+                        val cardBorder = when {
+                            awaitingConfirm || isErrorState -> DestructiveRed
+                            agentMission.isRunning -> palette.primary
+                            else -> palette.accentBorderSoft
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardDark.copy(alpha = 0.95f),
+                            border = BorderStroke(1.dp, cardBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                                .testTag("home_agent_mission_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.agent_mission_title),
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontSize = 11.sp,
+                                                letterSpacing = 1.4.sp,
+                                            ),
+                                            color = if (awaitingConfirm || isErrorState) DestructiveRed else palette.accent,
+                                        )
+                                        if (agentMission.isPcInitiated) {
+                                            Text(
+                                                text = stringResource(R.string.agent_mission_pc_badge),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                color = palette.primary,
+                                            )
+                                        }
+                                        Text(
+                                            text = stringResource(
+                                                R.string.agent_mission_step_fmt,
+                                                agentMission.currentStep,
+                                                agentMission.maxSteps,
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = TextMuted,
+                                        )
+                                    }
+                                    if (agentMission.isRunning) {
+                                        Button(
+                                            onClick = { viewModel.cancelAgentMission(speakNotice = true) },
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = DestructiveRed,
+                                                contentColor = Color.White,
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("home_agent_stop_button"),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.agent_mission_stop_btn),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 10.sp),
+                                            )
+                                        }
+                                    } else {
+                                        IconButton(
+                                            onClick = { viewModel.dismissAgentMissionCard() },
+                                            modifier = Modifier.testTag("home_agent_dismiss_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = stringResource(R.string.agent_mission_dismiss_cd),
+                                                tint = TextMuted,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = agentMission.goal,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = TextBody,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val detailLine = when {
+                                    awaitingConfirm && !agentMission.pendingConfirmationPrompt.isNullOrBlank() ->
+                                        agentMission.pendingConfirmationPrompt
+                                    agentMission.isRunning ->
+                                        agentMission.lastThought.ifBlank { agentMission.currentBadge }
+                                    else -> agentMission.toStatusSummary()
+                                }
+                                if (detailLine.isNotBlank()) {
+                                    Text(
+                                        text = detailLine,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                                        color = if (awaitingConfirm || isErrorState) DestructiveRed else palette.accent,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (agentMission.stepLog.isNotEmpty()) {
+                                    val latest = agentMission.stepLog.last()
+                                    Text(
+                                        text = "#${latest.stepNumber} ${latest.actionLabel} · ${latest.outcome}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (awaitingConfirm) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Button(
+                                            onClick = { viewModel.confirmAgentHighRiskAction() },
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = palette.primary,
+                                                contentColor = VoidBlack,
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("home_agent_confirm_button"),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.agent_mission_confirm_btn).uppercase(Locale.US),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { viewModel.rejectAgentHighRiskAction() },
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, BorderSubtle),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextBody),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("home_agent_reject_button"),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.agent_mission_reject_btn).uppercase(Locale.US),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (state.macroProgressBanner.isNotBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Surface(
@@ -1299,6 +1467,42 @@ fun JarvisHomeScreen(
                                 )
                                 Text(
                                     text = stringResource(R.string.home_bubble_chip),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                    color = palette.accent,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        val cursorActive = settings.agentCursorManualEnabled
+                        Surface(
+                            onClick = {
+                                if (!viewModel.toggleAgentCursorManual()) {
+                                    context.startActivity(viewModel.buildAccessibilitySettingsIntent())
+                                }
+                            },
+                            shape = CircleShape,
+                            color = if (cursorActive) palette.primary.copy(alpha = 0.24f) else MutedDark.copy(alpha = 0.72f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (cursorActive) palette.accent else palette.borderSoft,
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_cursor_chip"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GpsFixed,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.home_cursor_chip),
                                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
                                     color = palette.accent,
                                     maxLines = 1,

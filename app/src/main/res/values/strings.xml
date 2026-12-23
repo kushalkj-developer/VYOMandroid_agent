@@ -842,4 +842,23 @@
     <string name="branch_vyom_hub_desc">PC VYOM sync, shared memories, VYOM_SECRET &amp; remote control</string>
     <string name="vyom_hub_queue_section_title">Offline Sync Queue</string>
     <string name="vyom_hub_sync_now">Sync Now</string>
+
+    <string name="agent_cursor_auto_show_title">Auto-Show MK.II Agent Cursor</string>
+    <string name="agent_cursor_auto_show_desc">Animate an amber reticle with action badges whenever VYOM taps, scrolls, types, or executes PC commands</string>
+    <string name="agent_cursor_visual_launch_title">Visual App Launch (Home → Drawer)</string>
+    <string name="agent_cursor_visual_launch_desc">Go Home, swipe pages or App Drawer, glide over the app icon, and tap it visually instead of jumping straight in</string>
+    <string name="agent_cursor_manual_hud_title">Manual Cursor &amp; Virtual Trackpad HUD</string>
+    <string name="agent_cursor_manual_hud_desc">Pin a draggable trackpad, Tap/Hold/Scroll keys, and Quick Type bar over all apps</string>
+    <string name="agent_cursor_sensitivity_label">Trackpad Sensitivity</string>
+    <string name="home_cursor_chip">Cursor</string>
+
+    <string name="agent_mission_title">VISION AGENT</string>
+    <string name="agent_mission_pc_badge">PC MISSION</string>
+    <string name="agent_mission_step_fmt">STEP %1$d/%2$d</string>
+    <string name="agent_mission_confirm_btn">Allow Action</string>
+    <string name="agent_mission_reject_btn">Deny</string>
+    <string name="agent_mission_stop_btn">STOP</string>
+    <string name="agent_mission_dismiss_cd">Dismiss agent mission card</string>
+    <string name="agent_settings_status_idle">Status: Ready — say “Run agent to …” or trigger from PC VYOM</string>
+    <string name="agent_settings_status_fmt">Status: %1$s (%2$d/%3$d steps)</string>
 </resources>

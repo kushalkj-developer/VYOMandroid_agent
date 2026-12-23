@@ -190,6 +190,7 @@ object CustomAppMacrosCodec {
     }
 
     fun findMatchingMacro(utterance: String, macros: List<CustomAppMacro>): AppMacroRequest.CustomMacro? {
+        if (com.example.hub.VyomHubViewModel.isPcTargetQuery(utterance)) return null
         val normUtterance = utterance.lowercase(Locale.US)
             .replace(Regex("""[^\w\s]"""), " ")
             .replace(Regex("""\s+"""), " ")

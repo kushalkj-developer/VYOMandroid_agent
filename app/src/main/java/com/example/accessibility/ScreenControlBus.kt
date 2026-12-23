@@ -70,6 +70,7 @@ object ScreenControlBus {
             Context.MODE_PRIVATE,
         )
         autoSkipYouTubeAdsEnabled = prefs.getBoolean(PREF_AUTO_SKIP_YOUTUBE_ADS, false)
+        AgentCursorController.loadPrefs(context)
     }
 
     fun emitWindowChange(snapshot: WindowChangeSnapshot) {

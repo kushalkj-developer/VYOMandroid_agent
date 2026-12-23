@@ -21,7 +21,6 @@ import org.json.JSONObject
 import java.util.UUID
 
 private const val TAG = "VyomHubViewModel"
-private val HUB_PC_INTENT_REGEX = Regex("\\b(pc|computer|laptop|desktop|trinetra|vyom\\s*hub)\\b", RegexOption.IGNORE_CASE)
 private val HUB_MEMORY_INTENT_REGEX = Regex("\\b(remember|remembering|memory|memories|save|store|forget|delete|remove|recall)\\b", RegexOption.IGNORE_CASE)
 private val HUB_EXPLICIT_MEMORY_REGEX = Regex("\\b(remember|save|store|forget|delete|remove|recall)\\b.*\\b(memory|memories)\\b", RegexOption.IGNORE_CASE)
 private val WEB_BROWSING_REGEX = Regex(
@@ -53,15 +52,62 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     )
     val uiState: StateFlow<VyomHubUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    var onRunAgentGoalFromPc: (suspend (goal: String, maxSteps: Int?, confirmHighRisk: Boolean?) -> VyomLocalCommandExecutor.ExecutionOutcome)? = null
+
     private val localExecutor = VyomLocalCommandExecutor(
         context = application,
         shouldVibrate = { _uiState.value.vibrateOnIncomingCommand },
         onToastBanner = { title, msg, isErr -> showToast(title, msg, isErr) },
         onAskVyomPrompt = { prompt -> runAskVyomForRemote(prompt) },
+        onSaveNote = { key, content -> saveMemoryFromRemote(key, content) },
+        onRunAgentGoal = { goal, maxSteps, confirmHighRisk ->
+            val handler = onRunAgentGoalFromPc
+            if (handler != null) {
+                handler(goal, maxSteps, confirmHighRisk)
+            } else {
+                VyomLocalCommandExecutor.ExecutionOutcome(
+                    ok = false,
+                    error = "Mobile agent runner not ready. Open VYOM on phone.",
+                    summary = "Mobile agent runner not attached.",
+                )
+            }
+        },
+        onGetAgentStatus = {
+            val s = com.example.agent.UniversalVisionAgentEngine.state.value
+            val obj = JSONObject().apply {
+                put("mission_id", s.missionId)
+                put("status", s.status.name)
+                put("goal", s.goal)
+                put("step", s.currentStep)
+                put("max_steps", s.maxSteps)
+                put("badge", s.currentBadge)
+                put("thought", s.lastThought)
+                put("active_package", s.activePackage)
+                put("pending_confirmation", s.pendingConfirmationPrompt ?: JSONObject.NULL)
+                put("summary", s.toStatusSummary())
+            }
+            VyomLocalCommandExecutor.ExecutionOutcome(
+                ok = true,
+                result = obj,
+                summary = s.toStatusSummary(),
+            )
+        },
+        onCancelAgentGoal = {
+            com.example.accessibility.ScreenControlBus.abortAll()
+            com.example.agent.UniversalVisionAgentEngine.requestCancel()
+            VyomLocalCommandExecutor.ExecutionOutcome(
+                ok = true,
+                result = JSONObject().put("cancelled", true),
+                summary = "Cancelled mobile agent mission.",
+            )
+        },
     )
 
     private var toastClearJob: Job? = null
     private var hasSeenInitialSocketOpen = false
+    @Volatile
+    private var lastTurnQualifiedForSync = false
 
     init {
         observeSocketEvents()
@@ -567,6 +613,20 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private suspend fun saveMemoryFromRemote(key: String?, content: String): VyomHttpResult<VyomMemory> {
+        val res = client.saveMemory(key = key, content = content, source = VyomHubDefaults.DEVICE_ID)
+        if (res is VyomHttpResult.Success) {
+            val saved = res.data
+            _uiState.update { cur ->
+                val updated = cur.memories.filterNot {
+                    it.id == saved.id || (saved.key.isNotBlank() && it.key == saved.key)
+                } + saved
+                cur.copy(memories = updated)
+            }
+        }
+        return res
+    }
+
     private suspend fun runAskVyomForRemote(prompt: String): String {
         val snapshot = _uiState.value
         val reply = aiEngine.generateReplyWithTools(
@@ -587,6 +647,18 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
 
     fun isConfigured(): Boolean = secretStore.hasSecret()
 
+    fun isPcOnline(): Boolean = _uiState.value.deviceStatus.pcOnline
+
+    fun shouldSyncToBackend(query: String): Boolean = Companion.shouldSyncToBackend(query)
+
+    fun saveSharedMemoryFromVoice(content: String, key: String? = null) {
+        val clean = content.trim()
+        if (clean.isEmpty() || !secretStore.hasSecret()) return
+        viewModelScope.launch {
+            saveMemoryFromRemote(key = key, content = clean)
+        }
+    }
+
     fun shouldHandleViaHub(query: String): Boolean {
         if (!secretStore.hasSecret()) return false
         return isHubRouteQuery(query)
@@ -596,10 +668,19 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
         Companion.shouldCheckBackendBeforeOutput(query, useSearchGrounding)
 
     companion object {
+        fun isPcTargetQuery(query: String): Boolean {
+            val target = VyomCommandRegistry.parseCommandTarget(query)
+            return target == VyomCommandTarget.PC || target == VyomCommandTarget.BOTH
+        }
+
+        fun shouldSyncToBackend(query: String): Boolean =
+            VyomCommandRegistry.shouldSyncToBackend(query)
+
         fun isHubRouteQuery(query: String): Boolean {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return false
-            return HUB_PC_INTENT_REGEX.containsMatchIn(trimmed) ||
+            return isPcTargetQuery(trimmed) ||
+                VyomCommandRegistry.isMemoryOrImportantTrigger(trimmed) ||
                 HUB_EXPLICIT_MEMORY_REGEX.containsMatchIn(trimmed)
         }
 
@@ -610,7 +691,10 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
         fun isWebBrowsingQuery(query: String, useSearchGrounding: Boolean = false): Boolean {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) return false
-            if (HUB_PC_INTENT_REGEX.containsMatchIn(trimmed) || HUB_MEMORY_INTENT_REGEX.containsMatchIn(trimmed)) {
+            if (isPcTargetQuery(trimmed) ||
+                VyomCommandRegistry.isMemoryOrImportantTrigger(trimmed) ||
+                HUB_MEMORY_INTENT_REGEX.containsMatchIn(trimmed)
+            ) {
                 return false
             }
             return WEB_BROWSING_REGEX.containsMatchIn(trimmed) || (useSearchGrounding && trimmed.contains("?"))
@@ -784,16 +868,22 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
         )
         _uiState.update { cur -> cur.copy(messages = cur.messages + localReplyMsg) }
         postOrQueueMessage("assistant", reply, localReplyMsg.id, "Voice Orb assistant reply")
+        lastTurnQualifiedForSync = false
         return reply
     }
 
     /**
-     * Records every user input (voice, text, local command, rule, quiz, live mode).
-     * Queues persistently if offline or VYOM_SECRET is not configured yet.
+     * Records user inputs selectively to Cloudflare vyom-hub:
+     * only PC-targeted commands and explicit memory/importance triggers
+     * ("remember", "yaad rakhna", "its important", etc.) are persisted.
      */
     fun recordUserInput(userText: String) {
         val clean = userText.trim()
         if (clean.isEmpty()) return
+        val shouldSync = shouldSyncToBackend(clean)
+        lastTurnQualifiedForSync = shouldSync
+        if (!shouldSync) return
+
         val localMsg = VyomMessage(
             id = "local_u_${UUID.randomUUID().toString().take(8)}",
             role = "user",
@@ -814,10 +904,13 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Records every assistant reply or local device command confirmation.
-     * Queues persistently if offline or VYOM_SECRET is not configured yet.
+     * Records assistant replies selectively when the active user turn qualified
+     * for backend sync (PC control or memory/important input).
      */
     fun recordAssistantReply(assistantReply: String) {
+        val qualified = lastTurnQualifiedForSync
+        lastTurnQualifiedForSync = false
+        if (!qualified) return
         val clean = assistantReply.trim()
         if (clean.isEmpty()) return
         val localMsg = VyomMessage(
@@ -840,6 +933,7 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun recordExternalVoiceTurn(userText: String, assistantReply: String) {
+        if (!shouldSyncToBackend(userText)) return
         if (userText.isNotBlank()) recordUserInput(userText)
         if (assistantReply.isNotBlank()) recordAssistantReply(assistantReply)
     }
@@ -1121,6 +1215,15 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(toastBanner = null) }
             }
         }
+    }
+
+    suspend fun sendAgentPcCommand(action: String, paramsJson: String): VyomCommandResponse {
+        val params = try {
+            if (paramsJson.isNotBlank()) JSONObject(paramsJson) else JSONObject()
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        return client.sendPcCommand(action = action, params = params)
     }
 
     override fun onCleared() {

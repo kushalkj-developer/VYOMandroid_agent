@@ -322,6 +322,97 @@ class ScreenAutomationExecutor(
                 ScreenControlBus.publishStep(out.stepTag)
                 AutomationExecutionResult(out.message, out.stepTag)
             }
+
+            ScreenAutomationCommand.ShowAgentCursor -> {
+                val (w, h) = service.getScreenSize()
+                AgentCursorController.updateScreenBounds(w, h)
+                AgentCursorController.setManualCursorEnabled(context, true)
+                ScreenControlBus.publishStep("CURSOR READY")
+                AutomationExecutionResult(
+                    spokenMessage = "Virtual cursor and quick type trackpad are now on screen.",
+                    stepBanner = "CURSOR READY",
+                )
+            }
+
+            ScreenAutomationCommand.HideAgentCursor -> {
+                AgentCursorController.setManualCursorEnabled(context, false)
+                AgentCursorController.hideReticleOnly()
+                ScreenControlBus.publishStep("CURSOR HIDDEN")
+                AutomationExecutionResult(
+                    spokenMessage = "Cursor hidden.",
+                    stepBanner = "CURSOR HIDDEN",
+                )
+            }
+
+            ScreenAutomationCommand.CenterCursor -> {
+                val (w, h) = service.getScreenSize()
+                AgentCursorController.updateScreenBounds(w, h)
+                AgentCursorController.centerCursor()
+                ScreenControlBus.publishStep("CURSOR CENTERED")
+                AutomationExecutionResult(
+                    spokenMessage = "Cursor centered.",
+                    stepBanner = "CURSOR CENTERED",
+                )
+            }
+
+            is ScreenAutomationCommand.NudgeCursor -> {
+                val (w, h) = service.getScreenSize()
+                AgentCursorController.updateScreenBounds(w, h)
+                AgentCursorController.nudge(command.direction, command.distance)
+                val step = "CURSOR ${command.direction.label}"
+                ScreenControlBus.publishStep(step)
+                AutomationExecutionResult(
+                    spokenMessage = "Moved cursor ${command.direction.label.lowercase(Locale.US)}.",
+                    stepBanner = step,
+                )
+            }
+
+            is ScreenAutomationCommand.TapAtCursor -> {
+                val (w, h) = service.getScreenSize()
+                AgentCursorController.updateScreenBounds(w, h)
+                val cur = AgentCursorController.state.value
+                val ok = service.tapAt(
+                    x = cur.x.toInt(),
+                    y = cur.y.toInt(),
+                    doubleTap = command.doubleTap,
+                    longPress = command.longPress,
+                    showHighlight = showHighlight,
+                )
+                val step = when {
+                    command.doubleTap -> "DOUBLE TAP"
+                    command.longPress -> "LONG PRESS"
+                    else -> "TAP CURSOR"
+                }
+                ScreenControlBus.publishStep(step)
+                AutomationExecutionResult(
+                    spokenMessage = if (ok) {
+                        when {
+                            command.doubleTap -> "Double tapped at cursor."
+                            command.longPress -> "Long pressed at cursor."
+                            else -> "Tapped at cursor."
+                        }
+                    } else {
+                        "Unable to tap at cursor."
+                    },
+                    stepBanner = step,
+                )
+            }
+
+            is ScreenAutomationCommand.TypeAtCursor -> {
+                val (w, h) = service.getScreenSize()
+                AgentCursorController.updateScreenBounds(w, h)
+                val cur = AgentCursorController.state.value
+                ScreenControlBus.publishStep("TYPING AT CURSOR")
+                val out = service.typeTextAtCursor(
+                    text = command.text,
+                    cursorX = cur.x.toInt(),
+                    cursorY = cur.y.toInt(),
+                    append = command.append,
+                    showHighlight = showHighlight,
+                )
+                ScreenControlBus.publishStep(out.stepTag)
+                AutomationExecutionResult(out.message, out.stepTag)
+            }
         }
     }
 

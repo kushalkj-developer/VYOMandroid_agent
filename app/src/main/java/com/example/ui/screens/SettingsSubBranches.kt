@@ -76,6 +76,7 @@ import com.example.ui.theme.MutedDark
 import com.example.ui.theme.TextBody
 import com.example.ui.theme.TextDim
 import com.example.ui.theme.TextMuted
+import com.example.accessibility.AgentCursorController
 import com.example.accessibility.ScrollDistance
 import com.example.ui.theme.VoidBlack
 import com.example.voice.AssistantTone
@@ -1064,6 +1065,65 @@ fun SkillsControlsSubBranch(
                     tag = "screen_autohide_badges_switch",
                 )
 
+                HudSettingToggleRow(
+                    title = stringResource(R.string.agent_cursor_auto_show_title),
+                    subtitle = stringResource(R.string.agent_cursor_auto_show_desc),
+                    checked = s.agentCursorAutoShow,
+                    onCheckedChange = viewModel::setAgentCursorAutoShow,
+                    tag = "agent_cursor_auto_show_switch",
+                )
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.agent_cursor_visual_launch_title),
+                    subtitle = stringResource(R.string.agent_cursor_visual_launch_desc),
+                    checked = s.agentCursorVisualAppLaunch,
+                    onCheckedChange = viewModel::setAgentCursorVisualAppLaunch,
+                    tag = "agent_cursor_visual_launch_switch",
+                )
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.agent_cursor_manual_hud_title),
+                    subtitle = stringResource(R.string.agent_cursor_manual_hud_desc),
+                    checked = s.agentCursorManualEnabled,
+                    onCheckedChange = { enabled ->
+                        if (!viewModel.setAgentCursorManualEnabled(enabled) && enabled) {
+                            screenContext.startActivity(viewModel.buildAccessibilitySettingsIntent())
+                        }
+                    },
+                    tag = "agent_cursor_manual_hud_switch",
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.agent_cursor_sensitivity_label),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = TextBody,
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.2fx", s.agentCursorTrackpadSensitivity),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.accent,
+                        )
+                    }
+                    Slider(
+                        value = s.agentCursorTrackpadSensitivity,
+                        onValueChange = viewModel::setAgentCursorTrackpadSensitivity,
+                        valueRange = 0.8f..3.0f,
+                        steps = 10,
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.accent,
+                            activeTrackColor = palette.primary,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("agent_cursor_sensitivity_slider"),
+                    )
+                }
+
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(R.string.screen_ctrl_scroll_speed_label),
@@ -1210,6 +1270,23 @@ fun SkillsControlsSubBranch(
                     text = "Blocked Sensitive Apps: ${s.universalVisionAgentBlockedPackages.size} protected packages (Banking, UPI, Authenticators)",
                     style = MaterialTheme.typography.labelSmall,
                     color = TextMuted,
+                )
+                val agentState = state.agentMissionState
+                val statusText = if (agentState.status == com.example.agent.AgentMissionStatus.IDLE) {
+                    stringResource(R.string.agent_settings_status_idle)
+                } else {
+                    stringResource(
+                        R.string.agent_settings_status_fmt,
+                        agentState.status.label,
+                        agentState.currentStep,
+                        agentState.maxSteps,
+                    )
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.accent,
+                    modifier = Modifier.testTag("vision_agent_live_status"),
                 )
             }
         }

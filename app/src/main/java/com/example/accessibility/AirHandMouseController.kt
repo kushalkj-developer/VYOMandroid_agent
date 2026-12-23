@@ -432,6 +432,7 @@ object AirHandMouseController {
                 statusText = statusText,
             )
         }
+        AgentCursorController.updateAirMouseOwnership(false)
         val intent = Intent(appContext, AirCursorOverlayService::class.java).apply {
             action = AirCursorOverlayService.ACTION_STOP
         }
@@ -477,6 +478,7 @@ object AirHandMouseController {
                 statusText = reason,
             )
         }
+        AgentCursorController.updateAirMouseOwnership(false)
 
         if (stopOverlayService) {
             val intent = Intent(appContext, AirCursorOverlayService::class.java).apply {
@@ -532,6 +534,7 @@ object AirHandMouseController {
         } else if (!running) {
             cancelNoHandIdleTimer()
         }
+        AgentCursorController.updateAirMouseOwnership(running)
     }
 
     internal fun onHandStateUpdated(

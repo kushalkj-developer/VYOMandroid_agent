@@ -51,6 +51,7 @@ class ZioAccessibilityService : AccessibilityService() {
     private var windowManager: WindowManager? = null
     private var overlayView: ScreenOverlayHudView? = null
     private var overlayAttached = false
+    private var trackpadHudWindow: VirtualTrackpadHudWindow? = null
 
     private var lastContentEventMs = 0L
     private var focusOverlayView: LinearLayout? = null
@@ -62,7 +63,13 @@ class ZioAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         ScreenControlBus.loadPrefs(this)
+        val (sw, sh) = getScreenSize()
+        AgentCursorController.updateScreenBounds(sw, sh)
         ScreenControlBus.attachService(this)
+        if (AgentCursorController.state.value.manualCursorEnabled) {
+            syncManualTrackpadWindow(true)
+            refreshAgentCursor()
+        }
         focusObserveJob?.cancel()
         focusObserveJob = serviceScope.launch {
             FocusGuardEngine.state.collectLatest { st ->
@@ -141,6 +148,7 @@ class ZioAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         detachFocusGuardOverlay()
+        syncManualTrackpadWindow(false)
         focusObserveJob?.cancel()
         serviceScope.cancel()
         detachOverlayView()
@@ -166,11 +174,44 @@ class ZioAccessibilityService : AccessibilityService() {
     fun refreshOverlay() {
         val badges = ScreenControlBus.numberedBadges.value
         val activePulse = ScreenControlBus.tapHighlight.value
-        val needsWindow = badges.isNotEmpty() || activePulse != null
+        val cursorVisible = AgentCursorController.state.value.let {
+            it.isReticleVisible && !it.airMouseOwnsReticle
+        }
+        val needsWindow = badges.isNotEmpty() || activePulse != null || cursorVisible
         if (!needsWindow && !overlayAttached) return
         ensureOverlayAttached()
         overlayView?.post {
             overlayView?.updateBadges(badges)
+        }
+    }
+
+    fun refreshAgentCursor() {
+        val cursorState = AgentCursorController.state.value
+        val visible = cursorState.isReticleVisible && !cursorState.airMouseOwnsReticle
+        if (!visible && !overlayAttached) return
+        ensureOverlayAttached()
+        overlayView?.post {
+            overlayView?.updateAgentCursor(cursorState)
+        }
+    }
+
+    fun syncManualTrackpadWindow(show: Boolean) {
+        if (show) {
+            val hud = trackpadHudWindow ?: VirtualTrackpadHudWindow(this).also { trackpadHudWindow = it }
+            val run = Runnable { hud.show() }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                run.run()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post(run)
+            }
+        } else {
+            val hud = trackpadHudWindow
+            val run = Runnable { hud?.hide() }
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                run.run()
+            } else {
+                android.os.Handler(android.os.Looper.getMainLooper()).post(run)
+            }
         }
     }
 
@@ -467,6 +508,12 @@ class ZioAccessibilityService : AccessibilityService() {
         ScreenControlBus.emitTapHighlight(TapHighlightPulse(target.centerX, target.centerY), showHighlight)
         if (node != null && performClickOnSelfOrAncestor(node, AccessibilityNodeInfo.ACTION_CLICK)) {
             val lbl = target.primaryLabel.ifEmpty { "target" }
+            AgentCursorController.triggerClickPulse(
+                badge = "TAP ${lbl.uppercase(Locale.US).take(14)}",
+                x = target.centerX.toFloat(),
+                y = target.centerY.toFloat(),
+                autoHideMs = 1800L,
+            )
             return AccessibilityActionOutcome(
                 success = true,
                 message = "Tapped $lbl.",
@@ -639,6 +686,12 @@ class ZioAccessibilityService : AccessibilityService() {
             val action = if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
             if (performClickOnSelfOrAncestor(node, action)) {
                 val lbl = match.primaryLabel.ifEmpty { targetLabel }
+                AgentCursorController.triggerClickPulse(
+                    badge = if (longPress) "HOLD ${lbl.uppercase(Locale.US).take(12)}" else "TAP ${lbl.uppercase(Locale.US).take(14)}",
+                    x = match.centerX.toFloat(),
+                    y = match.centerY.toFloat(),
+                    autoHideMs = 1800L,
+                )
                 return AccessibilityActionOutcome(
                     success = true,
                     message = "${if (longPress) "Long pressed" else "Tapped"} $lbl.",
@@ -707,6 +760,16 @@ class ZioAccessibilityService : AccessibilityService() {
         val cx = x.coerceIn(1, w - 1).toFloat()
         val cy = y.coerceIn(1, h - 1).toFloat()
         ScreenControlBus.emitTapHighlight(TapHighlightPulse(cx.toInt(), cy.toInt()), showHighlight)
+        AgentCursorController.triggerClickPulse(
+            badge = when {
+                doubleTap -> "DOUBLE TAP"
+                longPress -> "LONG PRESS"
+                else -> "TAPPING"
+            },
+            x = cx,
+            y = cy,
+            autoHideMs = 1800L,
+        )
 
         val builder = GestureDescription.Builder()
         if (doubleTap) {
@@ -721,6 +784,35 @@ class ZioAccessibilityService : AccessibilityService() {
         }
         return try {
             dispatchGesture(builder.build(), null, null)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun performRawSwipe(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long = 280L,
+    ): Boolean {
+        val (w, h) = getScreenSize()
+        val sx = startX.coerceIn(1f, (w - 1).toFloat())
+        val sy = startY.coerceIn(1f, (h - 1).toFloat())
+        val ex = endX.coerceIn(1f, (w - 1).toFloat())
+        val ey = endY.coerceIn(1f, (h - 1).toFloat())
+        val path = Path().apply {
+            moveTo(sx, sy)
+            lineTo(ex, ey)
+        }
+        return try {
+            dispatchGesture(
+                GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(80L, 1200L)))
+                    .build(),
+                null,
+                null,
+            )
         } catch (_: Exception) {
             false
         }
@@ -760,6 +852,11 @@ class ZioAccessibilityService : AccessibilityService() {
             }
             val scrollable = snapshots.firstOrNull { it.scrollable }?.let { nodeMap[it.id] }
             if (scrollable != null && scrollable.performAction(scrollAction)) {
+                AgentCursorController.showTransientAction(
+                    badge = "SCROLLING ${direction.label}",
+                    dragging = true,
+                    autoHideMs = 1800L,
+                )
                 return AccessibilityActionOutcome(
                     success = true,
                     message = "Scrolled ${direction.label.lowercase(Locale.US)}.",
@@ -802,11 +899,42 @@ class ZioAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
             false
         }
+        if (ok) {
+            AgentCursorController.showTransientAction(
+                badge = "SCROLLING ${direction.label}",
+                targetX = ex,
+                targetY = ey,
+                dragging = true,
+                glideDurationMs = durationMs,
+                autoHideMs = 1800L,
+            )
+        }
         return AccessibilityActionOutcome(
             success = ok,
             message = if (ok) "Scrolled ${direction.label.lowercase(Locale.US)}." else "Unable to scroll screen.",
             stepTag = "SCROLLING ${direction.label}",
         )
+    }
+
+    fun typeTextAtCursor(
+        text: String,
+        cursorX: Int,
+        cursorY: Int,
+        append: Boolean = false,
+        showHighlight: Boolean = true,
+    ): AccessibilityActionOutcome {
+        val (snapshots, nodeMap) = collectTree()
+        val targetSnapshot = AccessibilityNodeMatcher.findEditableNearPoint(snapshots, cursorX, cursorY)
+            ?: AccessibilityNodeMatcher.findEditableInput(snapshots, preferFocused = true)
+            ?: AccessibilityNodeMatcher.findSearchInput(snapshots)
+            ?: return AccessibilityActionOutcome(
+                success = false,
+                message = "No editable text field found near the cursor.",
+                stepTag = "NO TEXT FIELD",
+            )
+        val node = nodeMap[targetSnapshot.id]
+            ?: return AccessibilityActionOutcome(false, "Text field disappeared.", "NO TEXT FIELD")
+        return applyTextToNode(targetSnapshot, node, text, append, clearOnly = false, showHighlight = showHighlight)
     }
 
     fun typeText(
@@ -828,7 +956,25 @@ class ZioAccessibilityService : AccessibilityService() {
         )
 
         val node = nodeMap[targetSnapshot.id] ?: return AccessibilityActionOutcome(false, "Text field disappeared.")
+        return applyTextToNode(targetSnapshot, node, text, append, clearOnly = clearOnly, showHighlight = showHighlight)
+    }
+
+    private fun applyTextToNode(
+        targetSnapshot: UiNodeSnapshot,
+        node: AccessibilityNodeInfo,
+        text: String,
+        append: Boolean,
+        clearOnly: Boolean,
+        showHighlight: Boolean,
+    ): AccessibilityActionOutcome {
         if (AccessibilityNodeMatcher.isSensitivePasswordField(targetSnapshot) || node.isPassword) {
+            AgentCursorController.showTransientAction(
+                badge = "PASSWORD BLOCKED",
+                targetX = targetSnapshot.centerX.toFloat(),
+                targetY = targetSnapshot.centerY.toFloat(),
+                isAlert = true,
+                autoHideMs = 2000L,
+            )
             return AccessibilityActionOutcome(
                 success = false,
                 message = "Safety block: VYOM will not voice-type into password or sensitive fields.",
@@ -838,6 +984,14 @@ class ZioAccessibilityService : AccessibilityService() {
         }
 
         ScreenControlBus.emitTapHighlight(TapHighlightPulse(targetSnapshot.centerX, targetSnapshot.centerY), showHighlight)
+        AgentCursorController.showTransientAction(
+            badge = if (clearOnly) "CLEARING TEXT" else "TYPING…",
+            targetX = targetSnapshot.centerX.toFloat(),
+            targetY = targetSnapshot.centerY.toFloat(),
+            typing = !clearOnly,
+            glideDurationMs = 160L,
+            autoHideMs = 1800L,
+        )
         if (!targetSnapshot.focused) {
             if (!node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
                 tapAt(targetSnapshot.centerX, targetSnapshot.centerY, showHighlight = false)
@@ -1114,6 +1268,13 @@ class ZioAccessibilityService : AccessibilityService() {
             }
         }
         val ok = performGlobalAction(actionId)
+        if (ok) {
+            AgentCursorController.showTransientAction(
+                badge = target.label,
+                isAlert = false,
+                autoHideMs = 1800L,
+            )
+        }
         return AccessibilityActionOutcome(
             success = ok,
             message = if (ok) "Executed ${target.label.lowercase(Locale.US)}." else "Unable to perform ${target.label}.",

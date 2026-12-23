@@ -168,6 +168,35 @@ object AccessibilityNodeMatcher {
         }
     }
 
+    fun findEditableNearPoint(
+        nodes: List<UiNodeSnapshot>,
+        x: Int,
+        y: Int,
+    ): UiNodeSnapshot? {
+        val editables = nodes.filter {
+            (it.editable || it.className.contains("EditText", ignoreCase = true)) &&
+                it.width > 0 && it.height > 0
+        }
+        if (editables.isEmpty()) return null
+        val containing = editables.firstOrNull { node ->
+            x in node.boundsLeft..node.boundsRight && y in node.boundsTop..node.boundsBottom
+        }
+        if (containing != null) return containing
+
+        val focused = editables.firstOrNull { it.focused }
+        val closest = editables.minByOrNull { node ->
+            val dx = abs(node.centerX - x)
+            val dy = abs(node.centerY - y)
+            dx + dy
+        }
+        return if (closest != null) {
+            val dist = abs(closest.centerX - x) + abs(closest.centerY - y)
+            if (dist <= 260 || focused == null) closest else focused
+        } else {
+            focused
+        }
+    }
+
     fun findClickableMatch(nodes: List<UiNodeSnapshot>, rawQuery: String): UiNodeSnapshot? {
         val cleanQuery = normalize(rawQuery)
         if (cleanQuery.isEmpty()) return null

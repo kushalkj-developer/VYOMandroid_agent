@@ -1,12 +1,15 @@
 package com.example.voice
 
 import android.graphics.Bitmap
+import com.example.accessibility.AgentCursorController
+import com.example.accessibility.AgentCursorState
 import com.example.accessibility.AirHandMouseConfig
 import com.example.accessibility.AirHandMouseStatusSnapshot
 import com.example.accessibility.AutoWakeConfig
 import com.example.accessibility.AutoWakeSnapshot
 import com.example.accessibility.PowerOffSign
 import com.example.accessibility.ScrollDistance
+import com.example.agent.AgentMissionState
 import com.example.admin.BiometricGuardConfig
 import com.example.admin.DeviceSecuritySnapshot
 import com.example.live.ArVisionTargetBox
@@ -144,6 +147,10 @@ data class JarvisSettings(
     val showTapHighlight: Boolean = true,
     val scrollSpeedDistance: ScrollDistance = ScrollDistance.NORMAL,
     val autoHideNumberBadges: Boolean = true,
+    val agentCursorAutoShow: Boolean = true,
+    val agentCursorVisualAppLaunch: Boolean = true,
+    val agentCursorManualEnabled: Boolean = false,
+    val agentCursorTrackpadSensitivity: Float = AgentCursorController.DEFAULT_TRACKPAD_SENSITIVITY,
     val whatsappMacroEnabled: Boolean = true,
     val youtubeMacroEnabled: Boolean = true,
     val genericAppSearchMacroEnabled: Boolean = true,
@@ -323,6 +330,8 @@ data class VoiceUiState(
     val pendingNfcWriteUri: String? = null,
     val lastBubbleNotice: String? = null,
     val airHandMouseState: AirHandMouseStatusSnapshot = AirHandMouseStatusSnapshot(),
+    val agentCursorState: AgentCursorState = AgentCursorState(),
+    val agentMissionState: AgentMissionState = AgentMissionState(),
     val autoWakeState: AutoWakeSnapshot = AutoWakeSnapshot(),
     val settings: JarvisSettings = JarvisSettings(),
 ) {

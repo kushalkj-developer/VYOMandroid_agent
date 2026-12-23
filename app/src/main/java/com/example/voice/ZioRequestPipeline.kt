@@ -269,6 +269,11 @@ object ZioRequestPipeline {
             return PipelineIntent.MatchedStandingRule(rule = matchedRule, deviceCommand = cmd)
         }
 
+        // Never hijack PC-targeted commands (e.g. "Open YouTube on PC") as mobile local actions.
+        if (com.example.hub.VyomHubViewModel.isPcTargetQuery(clean)) {
+            return PipelineIntent.StandardQuery
+        }
+
         // Zero-latency local interception for navigation, screen control, YouTube & media commands.
         val fastLocal = VoiceDeviceCommandHandler.parse(
             rawUtterance = clean,

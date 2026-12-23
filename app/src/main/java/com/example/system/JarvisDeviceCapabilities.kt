@@ -37,6 +37,26 @@ class JarvisDeviceCapabilities(private val context: Context) {
 
     fun getIndexedAppCount(): Int = loadLauncherApps().size
 
+    fun resolveAppLabel(query: String): String? {
+        val target = normalizeAppName(query)
+        if (target.isEmpty()) return null
+        var match = matchApp(loadLauncherApps(), target)
+        if (match == null) {
+            cachedApps = null
+            match = matchApp(loadLauncherApps(), target)
+        }
+        return match?.label
+    }
+
+    fun resolvePackageLabel(packageName: String): String? {
+        return try {
+            val info = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(info)?.toString()?.trim()?.ifEmpty { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun findAndLaunchApp(query: String): Result<String> {
         val target = normalizeAppName(query)
         if (target.isEmpty()) return Result.failure(IllegalArgumentException("Empty app name"))

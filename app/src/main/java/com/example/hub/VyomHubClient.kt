@@ -565,11 +565,13 @@ class VyomHubClient(
                     val cmdId = json.optString("commandId")
                         .ifBlank { json.optString("id") }
                     val from = json.optString("from", "pc")
-                    val to = json.optString("to", VyomHubDefaults.DEVICE_ID)
+                    val to = json.optString("to", "")
                     val action = json.optString("action", "")
                     val params = json.optJSONObject("params") ?: JSONObject()
-                    if (cmdId.isNotBlank() && action.isNotBlank() && (to == VyomHubDefaults.DEVICE_ID || to.isBlank())) {
+                    if (shouldAcceptIncomingCommand(cmdId, action, to)) {
                         emitEvent(VyomSocketEvent.IncomingCommand(cmdId, from, to, action, params))
+                    } else {
+                        Log.d(TAG, "Ignoring WS command not explicitly targeted to mobile (to='$to', action='$action')")
                     }
                 }
                 else -> {
@@ -681,13 +683,44 @@ class VyomHubClient(
         return 0L
     }
 
-    private fun summarizeCommandResult(action: String, result: Any?): String {
+    internal fun summarizeCommandResult(action: String, result: Any?): String {
         if (result == null) return "PC executed $action."
         val obj = result as? JSONObject
         if (obj != null) {
             obj.optString("message").takeIf { it.isNotBlank() }?.let { return it }
             obj.optString("reply").takeIf { it.isNotBlank() }?.let { return it }
             obj.optString("summary").takeIf { it.isNotBlank() }?.let { return it }
+            obj.optJSONArray("apps")?.let { arr ->
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotEmpty()) add(item)
+                    }
+                }
+                if (list.isNotEmpty()) {
+                    val preview = list.take(8).joinToString(", ")
+                    val suffix = if (list.size > 8) " (+${list.size - 8} more)" else ""
+                    return "Running (${list.size}): $preview$suffix"
+                }
+                return "No running apps reported."
+            }
+            obj.optJSONArray("files")?.let { arr ->
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotEmpty()) add(item)
+                    }
+                }
+                if (list.isNotEmpty()) {
+                    val preview = list.take(5).joinToString(", ")
+                    val suffix = if (list.size > 5) " (+${list.size - 5} more)" else ""
+                    return "Found ${list.size}: $preview$suffix"
+                }
+                return "No matching files found."
+            }
+            obj.optString("path").takeIf { it.isNotBlank() }?.let { path ->
+                return if (action.equals("screenshot", true)) "Screenshot saved: $path" else "Opened $path"
+            }
             obj.optString("status").takeIf { it.isNotBlank() }?.let { return "$action: $it" }
             if (obj.length() > 0) return obj.toString().take(240)
         }
@@ -695,4 +728,11 @@ class VyomHubClient(
     }
 
     // endregion
+
+    companion object {
+        fun shouldAcceptIncomingCommand(cmdId: String, action: String, to: String): Boolean =
+            cmdId.isNotBlank() &&
+                action.isNotBlank() &&
+                to.equals(VyomHubDefaults.DEVICE_ID, ignoreCase = true)
+    }
 }

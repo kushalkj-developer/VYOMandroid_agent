@@ -32,6 +32,21 @@ sealed interface ScreenAutomationCommand {
     data object DeleteLastSentence : ScreenAutomationCommand
     data object SubmitOrSend : ScreenAutomationCommand
     data class GlobalNav(val target: GlobalNavTarget) : ScreenAutomationCommand
+    data object ShowAgentCursor : ScreenAutomationCommand
+    data object HideAgentCursor : ScreenAutomationCommand
+    data object CenterCursor : ScreenAutomationCommand
+    data class NudgeCursor(
+        val direction: ScrollDirection,
+        val distance: NudgeDistance = NudgeDistance.NORMAL,
+    ) : ScreenAutomationCommand
+    data class TapAtCursor(
+        val doubleTap: Boolean = false,
+        val longPress: Boolean = false,
+    ) : ScreenAutomationCommand
+    data class TypeAtCursor(
+        val text: String,
+        val append: Boolean = false,
+    ) : ScreenAutomationCommand
 }
 
 enum class GlobalNavTarget(val label: String) {
@@ -106,6 +121,22 @@ object ScreenAutomationParser {
         """^(?:please\s+)?add\s+(?:more\s+text\s+)?(.+?)[.!?]*$""",
         RegexOption.IGNORE_CASE,
     )
+    private val CURSOR_NUDGE_EN_REGEX = Regex(
+        """^(?:please\s+)?(?:move|nudge|shift|slide|push|bring)?\s*(?:the\s+)?(?:cursor|pointer|mouse|reticle)\s+(?:a\s+little\s+|a\s+bit\s+|slightly\s+|far\s+|all\s+the\s+way\s+)?(up|down|left|right)(?:\s+(a\s+little|a\s+bit|slightly|short|far|all\s+the\s+way|more))?[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CURSOR_MOVE_SHORT_REGEX = Regex(
+        """^(?:please\s+)?move\s+(up|down|left|right)(?:\s+(a\s+little|a\s+bit|slightly|short|far|more))?[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CURSOR_NUDGE_HI_REGEX = Regex(
+        """^(?:thoda\s+|thoda\s+sa\s+|zyada\s+)?(?:cursor|pointer|mouse)?\s*(?:thoda\s+|thoda\s+sa\s+)?(upar|uppar|niche|neeche|left|baaye|baayein|right|daaye|daayein)(?:\s+(?:karo|lao|le\s+jao|hatao))?[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TYPE_HERE_REGEX = Regex(
+        """^(?:please\s+)?(?:type|write|enter|input|dictate)\s+(.+?)\s+(?:here|at\s+(?:the\s+)?cursor|under\s+(?:the\s+)?cursor|yahan)[.!?]*$""",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun parse(rawInput: String): ScreenAutomationCommand? {
         val trimmed = rawInput.trim()
@@ -131,6 +162,46 @@ object ScreenAutomationParser {
                 return ScreenAutomationCommand.GlobalNav(GlobalNavTarget.TAKE_SCREENSHOT)
             "split screen", "toggle split screen", "open split screen", "multi window" ->
                 return ScreenAutomationCommand.GlobalNav(GlobalNavTarget.SPLIT_SCREEN)
+        }
+
+        // 1b. Agent Cursor show/hide/center, nudging, tap-here, type-here
+        if (norm in setOf(
+                "show cursor", "open cursor", "enable cursor", "summon cursor",
+                "show trackpad", "open trackpad", "virtual trackpad", "open virtual trackpad",
+                "show mouse", "cursor dikhao", "show agent cursor",
+            )
+        ) {
+            return ScreenAutomationCommand.ShowAgentCursor
+        }
+        if (norm in setOf(
+                "hide cursor", "close cursor", "disable cursor", "dismiss cursor",
+                "hide trackpad", "close trackpad", "hide mouse", "cursor band karo", "cursor hatao",
+                "hide agent cursor",
+            )
+        ) {
+            return ScreenAutomationCommand.HideAgentCursor
+        }
+        if (norm in setOf("center cursor", "reset cursor", "cursor center")) {
+            return ScreenAutomationCommand.CenterCursor
+        }
+
+        parseCursorNudge(trimmed)?.let { return it }
+
+        if (norm in setOf("double tap here", "double click here", "double tap under cursor", "double click under cursor")) {
+            return ScreenAutomationCommand.TapAtCursor(doubleTap = true, longPress = false)
+        }
+        if (norm in setOf("long press here", "hold here", "press and hold here", "long press under cursor")) {
+            return ScreenAutomationCommand.TapAtCursor(doubleTap = false, longPress = true)
+        }
+        if (norm in setOf("tap here", "click here", "press here", "hit here", "tap under cursor", "click under cursor", "tap cursor", "yahan tap karo")) {
+            return ScreenAutomationCommand.TapAtCursor(doubleTap = false, longPress = false)
+        }
+
+        TYPE_HERE_REGEX.find(trimmed)?.let { m ->
+            val body = m.groupValues[1].trim()
+            if (body.isNotEmpty()) {
+                return ScreenAutomationCommand.TypeAtCursor(text = body, append = false)
+            }
         }
 
         // 2. Numbered HUD Overlay show/hide
@@ -292,6 +363,46 @@ object ScreenAutomationParser {
         }
 
         return null
+    }
+
+    private fun parseCursorNudge(trimmed: String): ScreenAutomationCommand.NudgeCursor? {
+        val full = trimmed.lowercase(Locale.US)
+        val dist = when {
+            full.contains("little") || full.contains("bit") || full.contains("slight") ||
+                full.contains("short") || full.contains("thoda") -> NudgeDistance.SHORT
+            full.contains("far") || full.contains("all the way") || full.contains("more") ||
+                full.contains("zyada") -> NudgeDistance.FAR
+            else -> NudgeDistance.NORMAL
+        }
+        CURSOR_NUDGE_EN_REGEX.find(trimmed)?.let { m ->
+            val dir = parseDirectionToken(m.groupValues[1]) ?: return@let
+            return ScreenAutomationCommand.NudgeCursor(dir, dist)
+        }
+        CURSOR_MOVE_SHORT_REGEX.find(trimmed)?.let { m ->
+            val dir = parseDirectionToken(m.groupValues[1]) ?: return@let
+            return ScreenAutomationCommand.NudgeCursor(dir, dist)
+        }
+        CURSOR_NUDGE_HI_REGEX.find(trimmed)?.let { m ->
+            val lower = trimmed.lowercase(Locale.US)
+            if (lower.contains("cursor") || lower.contains("pointer") ||
+                lower.contains("thoda") || lower.contains("karo") || lower.contains("lao") ||
+                lower.contains("jao")
+            ) {
+                val dir = parseDirectionToken(m.groupValues[1]) ?: return@let
+                return ScreenAutomationCommand.NudgeCursor(dir, dist)
+            }
+        }
+        return null
+    }
+
+    private fun parseDirectionToken(raw: String): ScrollDirection? {
+        return when (raw.trim().lowercase(Locale.US)) {
+            "up", "upar", "uppar" -> ScrollDirection.UP
+            "down", "niche", "neeche" -> ScrollDirection.DOWN
+            "left", "baaye", "baayein" -> ScrollDirection.LEFT
+            "right", "daaye", "daayein" -> ScrollDirection.RIGHT
+            else -> null
+        }
     }
 
     fun parseScreenPosition(raw: String): ScreenPosition? {
