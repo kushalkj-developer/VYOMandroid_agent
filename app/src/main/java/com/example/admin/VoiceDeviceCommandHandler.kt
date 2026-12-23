@@ -81,6 +81,8 @@ sealed interface LocalDeviceCommand {
     data object StopDesktopHandoff : LocalDeviceCommand
     data object OpenLiveMode : LocalDeviceCommand
     data object CloseLiveMode : LocalDeviceCommand
+    data object StartHandsFreeMode : LocalDeviceCommand
+    data object StopHandsFreeMode : LocalDeviceCommand
     data class AddCalendarEvent(val title: String) : LocalDeviceCommand
     data class AddTask(val title: String) : LocalDeviceCommand
     data class AddReminder(val title: String) : LocalDeviceCommand
@@ -167,7 +169,7 @@ sealed interface LocalDeviceCommand {
 }
 
 /**
- * Recognizes instant on-device Z.I.O hardware, Device Admin, calling/messaging,
+ * Recognizes instant on-device VYOM hardware, Device Admin, calling/messaging,
  * everyday app actions, timers/alarms, media/volume, briefing, and personal memory commands.
  */
 object VoiceDeviceCommandHandler {
@@ -334,6 +336,8 @@ object VoiceDeviceCommandHandler {
         // Check live mode, clipboard & desk dock actions before generic remember/open matchers
         if (isCloseLiveModeCommand(norm)) return LocalDeviceCommand.CloseLiveMode
         if (isOpenLiveModeCommand(norm)) return LocalDeviceCommand.OpenLiveMode
+        if (isStopHandsFreeModeCommand(norm)) return LocalDeviceCommand.StopHandsFreeMode
+        if (isStartHandsFreeModeCommand(norm)) return LocalDeviceCommand.StartHandsFreeMode
         if (isClearTasksCommand(norm)) return LocalDeviceCommand.ClearTasks
         if (isListTasksCommand(norm)) return LocalDeviceCommand.ListTasks
         parseCompleteTask(cleanPreserveColon)?.let { return it }
@@ -973,6 +977,85 @@ object VoiceDeviceCommandHandler {
             norm.contains("close live mode") ||
             norm.contains("leave live mode") ||
             norm.contains("stop live mode")
+    }
+
+    private fun isStartHandsFreeModeCommand(norm: String): Boolean {
+        val compact = norm.replace("hands free", "hand free")
+            .replace("handsfree", "hand free")
+            .replace("handfree", "hand free")
+            .replace("hand gesture ", "hand gestures ")
+        if (compact in setOf(
+                "hand free",
+                "hand free mode",
+                "hand free mode on",
+                "air hand mouse",
+                "air mouse",
+                "both hand gestures",
+                "hand gestures",
+                "gesture mode",
+                "air mouse mode",
+            )
+        ) {
+            return true
+        }
+        return compact.contains("start hand free") ||
+            compact.contains("enable hand free") ||
+            compact.contains("turn on hand free") ||
+            compact.contains("activate hand free") ||
+            compact.contains("open hand free") ||
+            compact.contains("enter hand free") ||
+            compact.contains("engage hand free") ||
+            compact.contains("start air hand mouse") ||
+            compact.contains("enable air hand mouse") ||
+            compact.contains("turn on air hand mouse") ||
+            compact.contains("activate air hand mouse") ||
+            compact.contains("start air mouse") ||
+            compact.contains("enable air mouse") ||
+            compact.contains("turn on air mouse") ||
+            compact.contains("activate air mouse") ||
+            compact.contains("start hand gestures") ||
+            compact.contains("start both hand gestures") ||
+            compact.contains("start both gestures") ||
+            compact.contains("enable hand gestures") ||
+            compact.contains("enable both hand gestures") ||
+            compact.contains("enable both gestures") ||
+            compact.contains("turn on hand gestures") ||
+            compact.contains("turn on both hand gestures") ||
+            compact.contains("turn on both gestures") ||
+            compact.contains("activate hand gestures") ||
+            compact.contains("activate both hand gestures") ||
+            compact.contains("start gesture mode") ||
+            compact.contains("enable gesture mode") ||
+            compact.contains("turn on gesture mode") ||
+            compact.contains("activate gesture mode") ||
+            compact.contains("start extra air gestures") ||
+            compact.contains("enable extra air gestures")
+    }
+
+    private fun isStopHandsFreeModeCommand(norm: String): Boolean {
+        val compact = norm.replace("hands free", "hand free")
+            .replace("handsfree", "hand free")
+            .replace("handfree", "hand free")
+        return compact.contains("stop hand free") ||
+            compact.contains("end hand free") ||
+            compact.contains("exit hand free") ||
+            compact.contains("close hand free") ||
+            compact.contains("disable hand free") ||
+            compact.contains("turn off hand free") ||
+            compact.contains("hand free mode off") ||
+            compact.contains("stop air hand mouse") ||
+            compact.contains("disable air hand mouse") ||
+            compact.contains("turn off air hand mouse") ||
+            compact.contains("stop air mouse") ||
+            compact.contains("disable air mouse") ||
+            compact.contains("turn off air mouse") ||
+            compact.contains("stop hand gestures") ||
+            compact.contains("stop both hand gestures") ||
+            compact.contains("disable hand gestures") ||
+            compact.contains("turn off hand gestures") ||
+            compact.contains("stop gesture mode") ||
+            compact.contains("disable gesture mode") ||
+            compact.contains("turn off gesture mode")
     }
 
     private fun parseAddCalendarEvent(clean: String): LocalDeviceCommand.AddCalendarEvent? {

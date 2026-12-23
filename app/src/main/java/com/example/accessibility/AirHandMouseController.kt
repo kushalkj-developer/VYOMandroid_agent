@@ -174,13 +174,18 @@ object AirHandMouseController {
         } else {
             saved.pinchThreshold
         }
-        val extraEnabled = if (intent != null && intent.hasExtra(AirCursorOverlayService.EXTRA_EXTRA_GESTURES_ENABLED)) {
-            intent.getBooleanExtra(
-                AirCursorOverlayService.EXTRA_EXTRA_GESTURES_ENABLED,
-                saved.extraGesturesEnabled,
-            )
-        } else {
-            saved.extraGesturesEnabled
+        val extraEnabled = when {
+            intent != null && intent.hasExtra(AirCursorOverlayService.EXTRA_ENABLE_EXTRA_GESTURES) ->
+                intent.getBooleanExtra(
+                    AirCursorOverlayService.EXTRA_ENABLE_EXTRA_GESTURES,
+                    saved.extraGesturesEnabled,
+                )
+            intent != null && intent.hasExtra(AirCursorOverlayService.EXTRA_EXTRA_GESTURES_ENABLED) ->
+                intent.getBooleanExtra(
+                    AirCursorOverlayService.EXTRA_EXTRA_GESTURES_ENABLED,
+                    saved.extraGesturesEnabled,
+                )
+            else -> saved.extraGesturesEnabled
         }
         val powerOffSign = if (intent != null && intent.hasExtra(AirCursorOverlayService.EXTRA_POWER_OFF_SIGN)) {
             PowerOffSign.fromName(intent.getStringExtra(AirCursorOverlayService.EXTRA_POWER_OFF_SIGN))
@@ -193,6 +198,22 @@ object AirHandMouseController {
             ).seconds
         } else {
             savedIdle
+        }
+        val explicitEnableTrue = intent != null && (
+            (intent.hasExtra(AirCursorOverlayService.EXTRA_ENABLE_EXTRA_GESTURES) &&
+                intent.getBooleanExtra(AirCursorOverlayService.EXTRA_ENABLE_EXTRA_GESTURES, false)) ||
+                (intent.hasExtra(AirCursorOverlayService.EXTRA_EXTRA_GESTURES_ENABLED) &&
+                    intent.getBooleanExtra(AirCursorOverlayService.EXTRA_EXTRA_GESTURES_ENABLED, false))
+            )
+        if (explicitEnableTrue && !saved.extraGesturesEnabled) {
+            saveConfigToPrefs(
+                context = context,
+                smoothingAlpha = alpha,
+                pinchThreshold = threshold,
+                extraGesturesEnabled = true,
+                powerOffSign = powerOffSign,
+                noHandIdleTimeoutSeconds = noHandIdleSec,
+            )
         }
         _state.update {
             it.copy(
@@ -276,7 +297,11 @@ object AirHandMouseController {
         )
     }
 
-    fun startAirHandMouse(context: Context, forWakeWindow: Boolean = false): Boolean {
+    fun startAirHandMouse(
+        context: Context,
+        forWakeWindow: Boolean = false,
+        forceExtraGestures: Boolean? = null,
+    ): Boolean {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
             _state.update {
                 it.copy(
@@ -292,9 +317,28 @@ object AirHandMouseController {
         hostContext = appContext
         ZioGestureAccessibilityService.setHostContext(appContext)
         // Always hydrate from SharedPreferences before launching (especially from background unlock).
-        val cfg = loadConfigFromPrefs(appContext)
+        val loaded = loadConfigFromPrefs(appContext)
         val idleSec = _state.value.noHandIdleTimeoutSeconds
-        _state.update { it.copy(enabled = true, powerOffProgress = 0f) }
+        val cfg = if (forceExtraGestures == true) {
+            saveConfigToPrefs(
+                context = appContext,
+                smoothingAlpha = loaded.emaAlpha,
+                pinchThreshold = loaded.pinchThreshold,
+                extraGesturesEnabled = true,
+                powerOffSign = loaded.powerOffSign,
+                noHandIdleTimeoutSeconds = idleSec,
+            )
+            loaded.copy(extraGesturesEnabled = true)
+        } else {
+            loaded
+        }
+        _state.update {
+            it.copy(
+                enabled = true,
+                powerOffProgress = 0f,
+                extraGesturesEnabled = cfg.extraGesturesEnabled,
+            )
+        }
 
         if (HandLandmarkerModelManager.isModelReady(appContext)) {
             _state.update {
@@ -558,6 +602,39 @@ object AirHandMouseController {
         _state.value = AirHandMouseStatusSnapshot()
     }
 
+    fun promoteRunningServiceToLive(context: Context, forceExtraGestures: Boolean? = null) {
+        val appContext = context.applicationContext
+        hostContext = appContext
+        val loaded = loadConfigFromPrefs(appContext)
+        val idleSec = _state.value.noHandIdleTimeoutSeconds
+        val effectiveExtra = if (forceExtraGestures == true) true else loaded.extraGesturesEnabled
+        if (forceExtraGestures == true) {
+            saveConfigToPrefs(
+                context = appContext,
+                smoothingAlpha = loaded.emaAlpha,
+                pinchThreshold = loaded.pinchThreshold,
+                extraGesturesEnabled = true,
+                powerOffSign = loaded.powerOffSign,
+                noHandIdleTimeoutSeconds = idleSec,
+            )
+            _state.update { it.copy(extraGesturesEnabled = true) }
+        }
+        val intent = Intent(appContext, AirCursorOverlayService::class.java).apply {
+            action = AirCursorOverlayService.ACTION_PROMOTE_LIVE
+            putExtra(AirCursorOverlayService.EXTRA_SMOOTHING_ALPHA, loaded.emaAlpha)
+            putExtra(AirCursorOverlayService.EXTRA_PINCH_THRESHOLD, loaded.pinchThreshold)
+            putExtra(AirCursorOverlayService.EXTRA_EXTRA_GESTURES_ENABLED, effectiveExtra)
+            putExtra(AirCursorOverlayService.EXTRA_ENABLE_EXTRA_GESTURES, effectiveExtra)
+            putExtra(AirCursorOverlayService.EXTRA_POWER_OFF_SIGN, loaded.powerOffSign.name)
+            putExtra(AirCursorOverlayService.EXTRA_NO_HAND_IDLE_TIMEOUT_SEC, idleSec)
+            putExtra(AirCursorOverlayService.EXTRA_STARTED_FOR_WAKE_WINDOW, false)
+        }
+        try {
+            ContextCompat.startForegroundService(appContext, intent)
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun launchService(
         context: Context,
         config: AirHandMouseConfig,
@@ -569,6 +646,7 @@ object AirHandMouseController {
             putExtra(AirCursorOverlayService.EXTRA_SMOOTHING_ALPHA, config.emaAlpha)
             putExtra(AirCursorOverlayService.EXTRA_PINCH_THRESHOLD, config.pinchThreshold)
             putExtra(AirCursorOverlayService.EXTRA_EXTRA_GESTURES_ENABLED, config.extraGesturesEnabled)
+            putExtra(AirCursorOverlayService.EXTRA_ENABLE_EXTRA_GESTURES, config.extraGesturesEnabled)
             putExtra(AirCursorOverlayService.EXTRA_POWER_OFF_SIGN, config.powerOffSign.name)
             putExtra(AirCursorOverlayService.EXTRA_NO_HAND_IDLE_TIMEOUT_SEC, noHandIdleTimeoutSeconds)
             putExtra(AirCursorOverlayService.EXTRA_STARTED_FOR_WAKE_WINDOW, forWakeWindow)

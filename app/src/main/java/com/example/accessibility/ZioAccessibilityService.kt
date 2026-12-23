@@ -243,7 +243,7 @@ class ZioAccessibilityService : AccessibilityService() {
         }
 
         val badge = TextView(this).apply {
-            text = "Z.I.O STUDY GUARD ACTIVE"
+            text = "VYOM STUDY GUARD ACTIVE"
             setTextColor(Color.parseColor("#FFD700"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             letterSpacing = 0.14f
@@ -831,7 +831,7 @@ class ZioAccessibilityService : AccessibilityService() {
         if (AccessibilityNodeMatcher.isSensitivePasswordField(targetSnapshot) || node.isPassword) {
             return AccessibilityActionOutcome(
                 success = false,
-                message = "Safety block: Z.I.O will not voice-type into password or sensitive fields.",
+                message = "Safety block: VYOM will not voice-type into password or sensitive fields.",
                 stepTag = "BLOCKED PASSWORD FIELD",
                 blockedReason = "password",
             )
@@ -877,7 +877,7 @@ class ZioAccessibilityService : AccessibilityService() {
                 append && currentText.isNotEmpty() -> appendChunk
                 else -> text
             }
-            cm?.setPrimaryClip(ClipData.newPlainText("ZIO Input", clipText))
+            cm?.setPrimaryClip(ClipData.newPlainText("VYOM Input", clipText))
             if (!append || clearOnly) {
                 val selArgs = Bundle().apply {
                     putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
@@ -949,7 +949,7 @@ class ZioAccessibilityService : AccessibilityService() {
         }
         return try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText("Z.I.O Copy", rawText))
+            cm?.setPrimaryClip(ClipData.newPlainText("VYOM Copy", rawText))
             AccessibilityActionOutcome(true, "Copied text to clipboard.", "COPIED")
         } catch (_: Exception) {
             AccessibilityActionOutcome(false, "Unable to copy text.", "COPY FAILED")

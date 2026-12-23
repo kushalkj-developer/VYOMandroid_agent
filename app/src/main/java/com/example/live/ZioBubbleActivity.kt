@@ -69,7 +69,7 @@ import com.example.voice.VoiceEngineViewModel
 /**
  * Embedded Activity displayed inside Android's Floating App Bubble window.
  * Provides quick voice tap, text query submission, live reply stream, and one-tap
- * expansion into the full Z.I.O HUD.
+ * expansion into the full VYOM HUD.
  */
 class ZioBubbleActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -155,7 +155,7 @@ private fun BubbleCompactHud(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = "Z.I.O BUBBLE · ${state.status.name}",
+                    text = "VYOM BUBBLE · ${state.status.name}",
                     style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 1.sp),
                     color = palette.accent,
                 )
@@ -200,7 +200,7 @@ private fun BubbleCompactHud(
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        text = if (isUser) "YOU" else "Z.I.O",
+                        text = if (isUser) "YOU" else "VYOM",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.accent,
                     )
@@ -252,7 +252,7 @@ private fun BubbleCompactHud(
             OutlinedTextField(
                 value = draft,
                 onValueChange = { draft = it },
-                placeholder = { Text("Ask Z.I.O...", color = TextMuted) },
+                placeholder = { Text("Ask VYOM...", color = TextMuted) },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { send() }),

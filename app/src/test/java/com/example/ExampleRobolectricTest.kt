@@ -57,9 +57,9 @@ class ExampleRobolectricTest {
         assertFalse(WakeWordMatcher.matches("hello world", "Hey Jarvis"))
         assertFalse(WakeWordMatcher.matches("Hey Jarvis", "   "))
         assertEquals("open settings", WakeWordMatcher.stripWakePhrase("Hey Jarvis, open settings", "Hey Jarvis"))
-        assertTrue(WakeWordMatcher.matches("Hey, ZIO!", "Hey ZIO"))
+        assertTrue(WakeWordMatcher.matches("Hey, VYOM!", "Hey VYOM"))
         assertTrue(WakeWordMatcher.isExitCommand("Stop listening!"))
-        assertTrue(WakeWordMatcher.isExitCommand("Goodbye ZIO"))
+        assertTrue(WakeWordMatcher.isExitCommand("Goodbye VYOM"))
         assertTrue(WakeWordMatcher.isExitCommand("Goodbye Jarvis"))
         assertFalse(WakeWordMatcher.isExitCommand("What is the weather?"))
     }
@@ -135,7 +135,7 @@ class ExampleRobolectricTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = VoiceEngineViewModel(app)
 
-        assertEquals("Hey ZIO", vm.uiState.value.settings.wakePhrase)
+        assertEquals("Hey VYOM", vm.uiState.value.settings.wakePhrase)
         assertFalse(vm.setWakePhrase("   "))
         assertTrue(vm.setWakePhrase("  Hey   Gemini  "))
         assertEquals("Hey Gemini", vm.uiState.value.settings.wakePhrase)
@@ -169,7 +169,7 @@ class ExampleRobolectricTest {
         assertEquals(VoiceEngineStatus.IDLE, vm.uiState.value.status)
 
         vm.resetWakePhraseToDefault()
-        assertEquals("Hey ZIO", vm.uiState.value.settings.wakePhrase)
+        assertEquals("Hey VYOM", vm.uiState.value.settings.wakePhrase)
     }
 
     @Test
@@ -793,8 +793,8 @@ class ExampleRobolectricTest {
 
     @Test
     fun `voice auto corrector fixes misheard phrases, homophones, stutters, typos, and custom words`() {
-        val wake = com.example.voice.VoiceAutoCorrector.correct("hey geo open you tube")
-        assertEquals("Hey ZIO open YouTube", wake.corrected)
+        val wake = com.example.voice.VoiceAutoCorrector.correct("hey viom open you tube")
+        assertEquals("Hey VYOM open YouTube", wake.corrected)
         assertTrue(wake.changed)
 
         val stutter = com.example.voice.VoiceAutoCorrector.correct("open open whats app")
@@ -829,8 +829,8 @@ class ExampleRobolectricTest {
         assertEquals("Hello world", clean.corrected)
         assertFalse(clean.changed)
 
-        val encoded = com.example.voice.VoiceAutoCorrector.encodeCustomFixes(mapOf("geo" to "ZIO"))
-        assertEquals(mapOf("geo" to "ZIO"), com.example.voice.VoiceAutoCorrector.decodeCustomFixes(encoded))
+        val encoded = com.example.voice.VoiceAutoCorrector.encodeCustomFixes(mapOf("viom" to "VYOM"))
+        assertEquals(mapOf("viom" to "VYOM"), com.example.voice.VoiceAutoCorrector.decodeCustomFixes(encoded))
         assertTrue(com.example.voice.VoiceAutoCorrector.decodeCustomFixes("{bad").isEmpty())
     }
 
@@ -840,17 +840,17 @@ class ExampleRobolectricTest {
         val vm = VoiceEngineViewModel(app)
         assertTrue(vm.uiState.value.settings.autoCorrectVoiceEnabled)
 
-        assertFalse(vm.addCustomWordFix("  ", "ZIO"))
-        assertTrue(vm.addCustomWordFix("geo", "ZIO"))
-        assertEquals("ZIO", vm.previewAutoCorrect("geo").corrected)
+        assertFalse(vm.addCustomWordFix("  ", "VYOM"))
+        assertTrue(vm.addCustomWordFix("viom", "VYOM"))
+        assertEquals("VYOM", vm.previewAutoCorrect("viom").corrected)
 
         vm.setAutoCorrectVoiceEnabled(false)
-        assertEquals("geo", vm.previewAutoCorrect("geo").corrected)
-        assertFalse(vm.previewAutoCorrect("geo").changed)
+        assertEquals("viom", vm.previewAutoCorrect("viom").corrected)
+        assertFalse(vm.previewAutoCorrect("viom").changed)
 
         val recreated = VoiceEngineViewModel(app)
         assertFalse(recreated.uiState.value.settings.autoCorrectVoiceEnabled)
-        assertEquals(mapOf("geo" to "ZIO"), recreated.uiState.value.settings.customWordFixes)
+        assertEquals(mapOf("viom" to "VYOM"), recreated.uiState.value.settings.customWordFixes)
 
         recreated.submitTextQuery("Check battery level")
         assertEquals("Check battery level", recreated.uiState.value.lastUserCommand)
@@ -859,7 +859,7 @@ class ExampleRobolectricTest {
         recreated.clearTranscript()
         assertEquals("", recreated.uiState.value.lastUserCommand)
 
-        recreated.removeCustomWordFix("geo")
+        recreated.removeCustomWordFix("viom")
         assertTrue(recreated.uiState.value.settings.customWordFixes.isEmpty())
         recreated.setAutoCorrectVoiceEnabled(true)
     }
@@ -968,7 +968,7 @@ class ExampleRobolectricTest {
     @Test
     fun `lan relay router, active timer handoff codec, and desktop relay http endpoints work end to end`() {
         val complexDecision = com.example.voice.SmartPromptRouter.route("Analyze Kotlin coroutine dispatchers step by step")
-        val fastDecision = com.example.voice.SmartPromptRouter.route("Hello ZIO")
+        val fastDecision = com.example.voice.SmartPromptRouter.route("Hello VYOM")
 
         assertTrue(
             com.example.voice.LanRelayRouter.shouldRelayToDesktop(

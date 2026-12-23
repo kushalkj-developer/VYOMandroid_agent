@@ -32,7 +32,7 @@ data class LiveUpdateSpec(
     val totalUnits: Int,
     val chipShortText: String = "",
     val paused: Boolean = false,
-    val categoryTag: String = "ZIO",
+    val categoryTag: String = "VYOM",
     val canPauseResume: Boolean = true,
 ) {
     val progressPercent: Int
@@ -214,7 +214,7 @@ object LiveUpdateNotificationManager {
             if (existing == null) {
                 val ch = NotificationChannel(
                     CHANNEL_ID,
-                    "Z.I.O Live Status Updates",
+                    "VYOM Live Status Updates",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
                     description = "Ongoing progress chips for background tasks, Focus Guard timers, and screen macros."

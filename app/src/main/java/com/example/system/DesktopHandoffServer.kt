@@ -192,7 +192,7 @@ object HandoffSnapshotCodec {
 }
 
 /**
- * Lightweight token-protected embedded LAN HTTP server that mirrors the active Z.I.O HUD
+ * Lightweight token-protected embedded LAN HTTP server that mirrors the active VYOM HUD
  * (sessions, live transcripts, running timers, standby/lockdown state) to any desktop browser or
  * LAN companion client, and provides a Heavy Reasoning Relay queue for complex queries.
  */
@@ -710,7 +710,7 @@ class DesktopHandoffServer(
         }
 
         /**
-         * Crisp dark Z.I.O desktop companion page.
+         * Crisp dark VYOM desktop companion page.
          * Uses textContent exclusively for all dynamic fields to prevent XSS.
          */
         private fun buildDesktopHudHtml(token: String, pin: String): String {
@@ -720,7 +720,7 @@ class DesktopHandoffServer(
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Z.I.O Desktop HUD</title>
+<title>VYOM Desktop HUD</title>
 <style>
 :root{--bg:#060606;--card:#101010;--primary:#FF8C00;--accent:#FFD700;--text:#EDEDED;--muted:#8C8C8C;--border:rgba(255,140,0,0.28)}
 *{box-sizing:border-box;font-family:Inter,system-ui,-apple-system,sans-serif}
@@ -747,7 +747,7 @@ button{padding:11px 16px;border-radius:10px;border:none;background:var(--primary
 <body>
 <div class="shell">
   <div class="card top">
-    <div class="brand">Z.I.O // ZERO INPUT OPERATOR</div>
+    <div class="brand">VYOM // ZERO INPUT OPERATOR</div>
     <div class="pills">
       <span class="pill" id="statusPill">SYNCING</span>
       <span class="pill" id="sessionPill" style="display:none"></span>
@@ -759,7 +759,7 @@ button{padding:11px 16px;border-radius:10px;border:none;background:var(--primary
   <div class="card orbRow">
     <div class="orb"></div>
     <div style="flex:1;min-width:220px">
-      <p class="reply" id="replyText">Connected to Z.I.O handoff stream.</p>
+      <p class="reply" id="replyText">Connected to VYOM handoff stream.</p>
       <div class="meta" id="metaLine">Waiting for live telemetry…</div>
       <div class="timers" id="timersBox" style="display:none"></div>
     </div>
@@ -781,7 +781,7 @@ button{padding:11px 16px;border-radius:10px;border:none;background:var(--primary
     <pre id="transcriptText">No transcript yet.</pre>
   </div>
   <form class="card" id="cmdForm">
-    <input id="cmdInput" placeholder="Send a command to Z.I.O on your phone…" autocomplete="off"/>
+    <input id="cmdInput" placeholder="Send a command to VYOM on your phone…" autocomplete="off"/>
     <button type="submit">SEND</button>
   </form>
 </div>

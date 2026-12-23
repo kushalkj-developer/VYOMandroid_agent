@@ -199,7 +199,7 @@ object LiveSessionController {
         LiveSessionPhase.MUTED -> "LIVE: MUTED"
         LiveSessionPhase.IDLE,
         LiveSessionPhase.STOPPED,
-        -> "Z.I.O Live"
+        -> "VYOM Live"
     }
 
     fun loadOverlaySettings(context: Context): LiveOverlaySettings =

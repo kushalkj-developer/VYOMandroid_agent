@@ -236,7 +236,7 @@ class VoiceMacroRunner(
             driver.publishStepBanner(banner)
             return MacroExecutionOutcome(
                 success = false,
-                spokenMessage = "Enable Z.I.O Screen Control in Android Accessibility Settings to run app macros.",
+                spokenMessage = "Enable VYOM Screen Control in Android Accessibility Settings to run app macros.",
                 finalBanner = banner,
             )
         }

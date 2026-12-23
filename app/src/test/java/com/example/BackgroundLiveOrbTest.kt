@@ -184,8 +184,8 @@ class BackgroundLiveOrbTest {
         assertTrue(LiveSessionController.handleNotificationAction(LiveSessionController.ACTION_BARGE_IN))
         assertEquals(1, bargeRequests)
 
-        LiveSessionController.handleSwitchOffWord("Sleep ZIO")
-        assertTrue(endReason.orEmpty().contains("Sleep ZIO"))
+        LiveSessionController.handleSwitchOffWord("Sleep VYOM")
+        assertTrue(endReason.orEmpty().contains("Sleep VYOM"))
 
         assertTrue(LiveSessionController.handleNotificationAction(LiveSessionController.ACTION_END_LIVE))
         assertEquals("Ended from notification", endReason)

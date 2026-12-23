@@ -182,7 +182,7 @@ class StandingRuleStore(context: Context) {
 }
 
 /**
- * Strict, unified 5-stage orchestrator for every Z.I.O turn:
+ * Strict, unified 5-stage orchestrator for every VYOM turn:
  *   Stage 1 — INPUT        : Normalize input, check explicit memory/rule saves & standing rules
  *   Stage 2 — MEMORY       : Gather Custom Master Prompt, Saved Memories & Active Rules
  *   Stage 3 — CHAT HISTORY : Pull persisted alternating turns + rolling summary

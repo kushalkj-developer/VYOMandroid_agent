@@ -23,7 +23,7 @@ enum class AutoWakeAction(val label: String) {
 
 enum class AutoWakeTriggerSource(val label: String) {
     MANUAL_TAP("Wake Now"),
-    VOICE_KEYWORD("Voice “Z.I.O”"),
+    VOICE_KEYWORD("Voice “VYOM”"),
     HAND_GESTURE("Hand Gesture"),
 }
 
@@ -34,6 +34,7 @@ data class AutoWakeConfig(
     val handTriggerEnabled: Boolean = true,
     val actionOnWake: AutoWakeAction = AutoWakeAction.BOTH,
     val skipWhenLowBattery: Boolean = true,
+    val autoWakeExtraAirGestures: Boolean = true,
 ) {
     companion object {
         const val MIN_WINDOW_SECONDS = 5
@@ -63,7 +64,7 @@ object AutoWakePolicy {
         FEATURE_DISABLED("Auto-Wake is turned off"),
         NO_TRIGGER_SOURCE("Enable Voice or Hand trigger first"),
         ALREADY_ACTIVE("Wake window already active"),
-        VOICE_LIVE_ACTIVE("Z.I.O Voice Live is already active"),
+        VOICE_LIVE_ACTIVE("VYOM Voice Live is already active"),
         AIR_MOUSE_ACTIVE("Air Hand Mouse is already active"),
         CALL_ACTIVE("Skipped during active phone/VoIP call"),
         COOLDOWN_ACTIVE("Skipped within 5s unlock cooldown"),
@@ -74,25 +75,25 @@ object AutoWakePolicy {
     private val MULTI_SPACE = Regex("\\s+")
 
     private val WAKE_TOKENS = setOf(
-        "zio",
-        "geo",
-        "zeo",
-        "jiyo",
-        "zeoh",
+        "vyom",
+        "viom",
+        "vyoom",
+        "biyom",
+        "vyome",
     )
 
     private val WAKE_PHRASES = listOf(
-        "hey zio",
-        "ok zio",
-        "z i o",
-        "hey geo",
-        "ok geo",
-        "hey zeo",
-        "zio wake",
-        "zio",
-        "geo",
-        "zeo",
-        "jiyo",
+        "hey vyom",
+        "ok vyom",
+        "v y o m",
+        "hey viom",
+        "ok viom",
+        "hey vyoom",
+        "vyom wake",
+        "vyom",
+        "viom",
+        "vyoom",
+        "biyom",
     )
 
     fun evaluateUnlockEligibility(
@@ -143,7 +144,7 @@ object AutoWakePolicy {
         }
 
         val compact = normalized.replace(" ", "")
-        return compact == "zio" || compact == "heyzip" || compact == "heyzio" || compact == "okzio"
+        return compact == "vyom" || compact == "heyvyom" || compact == "okvyom" || compact == "viom"
     }
 }
 
@@ -201,7 +202,21 @@ class AutoWakeHandPoseDetector(
         val deliberatePinch = palmInFrame && validHandScale &&
             hypot(indexTip.x - thumbTip.x, indexTip.y - thumbTip.y) < pinchThreshold
 
-        if (openPalmRaised || deliberatePinch) {
+        val middlePinch = palmInFrame && validHandScale &&
+            hypot(middleTip.x - thumbTip.x, middleTip.y - thumbTip.y) < pinchThreshold
+
+        val ringPinch = palmInFrame && validHandScale &&
+            hypot(ringTip.x - thumbTip.x, ringTip.y - thumbTip.y) < pinchThreshold
+
+        val fistCurled = palmInFrame && validHandScale &&
+            hypot(indexTip.x - wrist.x, indexTip.y - wrist.y) < hypot(indexPip.x - wrist.x, indexPip.y - wrist.y) * 1.15f &&
+            hypot(middleTip.x - wrist.x, middleTip.y - wrist.y) < hypot(middlePip.x - wrist.x, middlePip.y - wrist.y) * 1.15f &&
+            hypot(ringTip.x - wrist.x, ringTip.y - wrist.y) < hypot(ringPip.x - wrist.x, ringPip.y - wrist.y) * 1.15f &&
+            hypot(pinkyTip.x - wrist.x, pinkyTip.y - wrist.y) < hypot(pinkyPip.x - wrist.x, pinkyPip.y - wrist.y) * 1.15f
+
+        val anyValidWakePose = openPalmRaised || deliberatePinch || middlePinch || ringPinch || fistCurled
+
+        if (anyValidWakePose) {
             if (poseStartMs < 0L) {
                 poseStartMs = timestampMs
                 return false

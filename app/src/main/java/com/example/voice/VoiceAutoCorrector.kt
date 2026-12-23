@@ -21,18 +21,20 @@ object VoiceAutoCorrector {
     private val DUPLICATE_WORD = Regex("""\b([A-Za-z0-9]+)\s+\1\b""", RegexOption.IGNORE_CASE)
 
     private val PHRASE_REPLACEMENTS: List<Pair<String, String>> = listOf(
-        "good morning geo" to "good morning ZIO",
-        "good bye zio" to "goodbye ZIO",
-        "good bye geo" to "goodbye ZIO",
-        "goodbye geo" to "goodbye ZIO",
-        "hey z.i.o." to "Hey ZIO",
-        "hey z.i.o" to "Hey ZIO",
-        "hey z i o" to "Hey ZIO",
-        "hey z io" to "Hey ZIO",
-        "hey geo" to "Hey ZIO",
-        "hey ceo" to "Hey ZIO",
-        "hey zero" to "Hey ZIO",
-        "hay zio" to "Hey ZIO",
+        "good morning viom" to "good morning VYOM",
+        "good morning vyoom" to "good morning VYOM",
+        "good bye vyom" to "goodbye VYOM",
+        "good bye viom" to "goodbye VYOM",
+        "goodbye viom" to "goodbye VYOM",
+        "hey v.y.o.m." to "Hey VYOM",
+        "hey v.y.o.m" to "Hey VYOM",
+        "hey v y o m" to "Hey VYOM",
+        "hey v yom" to "Hey VYOM",
+        "hey viom" to "Hey VYOM",
+        "hey vyoom" to "Hey VYOM",
+        "hey biyom" to "Hey VYOM",
+        "hey vyome" to "Hey VYOM",
+        "hay vyom" to "Hey VYOM",
         "notifi cations" to "notifications",
         "spot a fly" to "Spotify",
         "spot if i" to "Spotify",
@@ -51,7 +53,8 @@ object VoiceAutoCorrector {
         "why fi" to "Wi-Fi",
         "wife i" to "Wi-Fi",
         "wi fi" to "Wi-Fi",
-        "bye geo" to "bye ZIO",
+        "bye viom" to "bye VYOM",
+        "bye vyoom" to "bye VYOM",
     ).sortedByDescending { it.first.length }
 
     private val CONTEXT_REGEX_RULES: List<Triple<Regex, String, String>> = listOf(

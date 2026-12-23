@@ -6,7 +6,7 @@ import android.content.Intent
 
 /**
  * Local AppFunctions / Shortcut invocation bridge so Android Shortcuts, widgets,
- * or system automation triggers can invoke Z.I.O's registered AppFunctions directly.
+ * or system automation triggers can invoke VYOM's registered AppFunctions directly.
  */
 class ZioAppFunctionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {

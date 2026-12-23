@@ -500,7 +500,7 @@ fun WakeWordSubBranch(
                             )
                             Text(
                                 text = if (isDefaultAssistant) {
-                                    "Z.I.O is your Default Digital Assistant"
+                                    "VYOM is your Default Digital Assistant"
                                 } else {
                                     "Not yet selected in Android Settings"
                                 },
@@ -622,7 +622,7 @@ fun WakeWordSubBranch(
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(
-                    text = "If you wake Z.I.O and forget to say a switch-off word, the microphone closes and releases automatically after:",
+                    text = "If you wake VYOM and forget to say a switch-off word, the microphone closes and releases automatically after:",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted,
                 )

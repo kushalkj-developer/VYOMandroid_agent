@@ -1342,7 +1342,7 @@ fun WidgetExportSubBranch(
                             exportNotice = emptyText
                         } else {
                             exportNotice = null
-                            WeatherNavigationClient.shareText(context, "Z.I.O Memory Notes", text)
+                            WeatherNavigationClient.shareText(context, "VYOM Memory Notes", text)
                         }
                     },
                     shape = CircleShape,
@@ -1364,7 +1364,7 @@ fun WidgetExportSubBranch(
                             exportNotice = emptyText
                         } else {
                             exportNotice = null
-                            WeatherNavigationClient.shareText(context, "Z.I.O Transcript", state.transcript)
+                            WeatherNavigationClient.shareText(context, "VYOM Transcript", state.transcript)
                         }
                     },
                     shape = CircleShape,

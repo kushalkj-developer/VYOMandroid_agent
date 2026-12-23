@@ -36,9 +36,9 @@ object SwitchOffWordContract {
     val DEFAULT_PHRASES: List<String> = listOf(
         "Power off",
         "Switch off",
-        "Sleep ZIO",
+        "Sleep VYOM",
         "Go to sleep",
-        "Goodbye ZIO",
+        "Goodbye VYOM",
         "Stop listening",
         "Standby",
     )
@@ -46,7 +46,7 @@ object SwitchOffWordContract {
 
 /**
  * Case-insensitive and fuzzy matcher for Switch-Off Words so minor ASR slips
- * (e.g. "sleep geo", "power of", "go to slep") still cleanly power down the mic.
+ * (e.g. "sleep viom", "power of", "go to slep") still cleanly power down the mic.
  */
 object SwitchOffWordMatcher {
     private val NON_ALNUM_SPACE = Regex("[^a-z0-9\\s]")
@@ -82,20 +82,20 @@ object SwitchOffWordMatcher {
         val compactText = normalized.replace(" ", "")
         if (compactTarget.length >= 5 && compactText == compactTarget) return true
 
-        // Common phonetic alias: ASR often transcribes "ZIO" as "geo" or "zio"
-        val geoNormalized = normalized.replace(Regex("\\bgeo\\b"), "zio")
-        if (geoNormalized == target || " $geoNormalized ".contains(" $target ")) return true
+        // Common phonetic alias: ASR often transcribes "VYOM" as "viom", "vyoom", or "biyom"
+        val phoneticNormalized = normalized.replace(Regex("\\b(?:viom|vyoom|biyom|vyome)\\b"), "vyom")
+        if (phoneticNormalized == target || " $phoneticNormalized ".contains(" $target ")) return true
 
         // Fuzzy edit-distance match against full utterance when lengths are comparable
-        if (target.length >= 5 && abs(geoNormalized.length - target.length) <= 2) {
-            val dist = levenshtein(geoNormalized, target)
+        if (target.length >= 5 && abs(phoneticNormalized.length - target.length) <= 2) {
+            val dist = levenshtein(phoneticNormalized, target)
             val maxAllowed = if (target.length >= 10) 2 else 1
             if (dist <= maxAllowed) return true
         }
 
         // Check sliding word window for short fuzzy embeds
         val targetWords = target.split(' ')
-        val inputWords = geoNormalized.split(' ')
+        val inputWords = phoneticNormalized.split(' ')
         if (targetWords.size <= inputWords.size && target.length >= 6) {
             val maxAllowed = if (target.length >= 10) 2 else 1
             for (i in 0..(inputWords.size - targetWords.size)) {

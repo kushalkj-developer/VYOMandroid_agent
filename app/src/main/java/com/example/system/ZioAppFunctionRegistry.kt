@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /**
  * Schema marker matching Android 16+ AppFunctions discovery conventions so
- * Z.I.O productivity actions can be inspected as structured JSON tools and invoked
+ * VYOM productivity actions can be inspected as structured JSON tools and invoked
  * via Android AppFunctions / Intents / Broadcast bridges.
  */
 @Target(AnnotationTarget.FUNCTION)
@@ -75,7 +75,7 @@ interface ZioAppFunctionHost {
 }
 
 /**
- * Android AppFunctions & Agent Tool Registry exposing Z.I.O's core productivity
+ * Android AppFunctions & Agent Tool Registry exposing VYOM's core productivity
  * tools (`createNote`, `addTask`, `listTasks`, `runCustomRoutine`, `toggleWhisperMode`)
  * with structured JSON schemas and a direct invocation bridge.
  */
@@ -92,7 +92,7 @@ object ZioAppFunctionRegistry {
         AppFunctionSchema(
             id = "zio.createNote",
             displayName = "createNote",
-            description = "Saves a persistent personal memory note in Z.I.O's Memory Vault.",
+            description = "Saves a persistent personal memory note in VYOM's Memory Vault.",
             parameters = listOf(
                 AppFunctionParamSchema("text", "string", true, "Content of the note or fact to remember."),
             ),
@@ -100,7 +100,7 @@ object ZioAppFunctionRegistry {
         AppFunctionSchema(
             id = "zio.addTask",
             displayName = "addTask",
-            description = "Adds a task or reminder to Z.I.O's local task list.",
+            description = "Adds a task or reminder to VYOM's local task list.",
             parameters = listOf(
                 AppFunctionParamSchema("title", "string", true, "Short task or reminder description."),
                 AppFunctionParamSchema("kind", "string", false, "Optional kind: TASK or REMINDER."),
@@ -109,13 +109,13 @@ object ZioAppFunctionRegistry {
         AppFunctionSchema(
             id = "zio.listTasks",
             displayName = "listTasks",
-            description = "Lists open and completed tasks stored in Z.I.O.",
+            description = "Lists open and completed tasks stored in VYOM.",
             parameters = emptyList(),
         ),
         AppFunctionSchema(
             id = "zio.runCustomRoutine",
             displayName = "runCustomRoutine",
-            description = "Executes a configured Z.I.O custom routine by name or ID.",
+            description = "Executes a configured VYOM custom routine by name or ID.",
             parameters = listOf(
                 AppFunctionParamSchema("routine", "string", true, "Routine name, trigger phrase, or ID."),
             ),
@@ -123,7 +123,7 @@ object ZioAppFunctionRegistry {
         AppFunctionSchema(
             id = "zio.toggleWhisperMode",
             displayName = "toggleWhisperMode",
-            description = "Toggles or sets Z.I.O Whisper Voice Mode for discreet low-volume output.",
+            description = "Toggles or sets VYOM Whisper Voice Mode for discreet low-volume output.",
             parameters = listOf(
                 AppFunctionParamSchema("enabled", "boolean", false, "True to enable, false to disable, omit to toggle."),
             ),
@@ -153,7 +153,7 @@ object ZioAppFunctionRegistry {
     @ZioAppFunctionDeclaration(
         id = "zio.createNote",
         displayName = "createNote",
-        description = "Saves a persistent personal memory note in Z.I.O.",
+        description = "Saves a persistent personal memory note in VYOM.",
     )
     fun createNote(text: String): AppFunctionCallResult {
         val clean = text.trim()
@@ -161,13 +161,13 @@ object ZioAppFunctionRegistry {
             return AppFunctionCallResult(false, "zio.createNote", "Note text cannot be empty.")
         }
         return host?.onCreateNote(clean)
-            ?: AppFunctionCallResult(false, "zio.createNote", "Z.I.O host is not active yet.")
+            ?: AppFunctionCallResult(false, "zio.createNote", "VYOM host is not active yet.")
     }
 
     @ZioAppFunctionDeclaration(
         id = "zio.addTask",
         displayName = "addTask",
-        description = "Creates a new Z.I.O task or reminder.",
+        description = "Creates a new VYOM task or reminder.",
     )
     fun addTask(title: String, kind: String = "TASK"): AppFunctionCallResult {
         val clean = title.trim()
@@ -175,23 +175,23 @@ object ZioAppFunctionRegistry {
             return AppFunctionCallResult(false, "zio.addTask", "Task title cannot be empty.")
         }
         return host?.onAddTask(clean, kind.trim().ifEmpty { "TASK" })
-            ?: AppFunctionCallResult(false, "zio.addTask", "Z.I.O host is not active yet.")
+            ?: AppFunctionCallResult(false, "zio.addTask", "VYOM host is not active yet.")
     }
 
     @ZioAppFunctionDeclaration(
         id = "zio.listTasks",
         displayName = "listTasks",
-        description = "Returns Z.I.O's saved tasks as structured JSON.",
+        description = "Returns VYOM's saved tasks as structured JSON.",
     )
     fun listTasks(): AppFunctionCallResult {
         return host?.onListTasks()
-            ?: AppFunctionCallResult(false, "zio.listTasks", "Z.I.O host is not active yet.")
+            ?: AppFunctionCallResult(false, "zio.listTasks", "VYOM host is not active yet.")
     }
 
     @ZioAppFunctionDeclaration(
         id = "zio.runCustomRoutine",
         displayName = "runCustomRoutine",
-        description = "Runs a custom Z.I.O routine by ID, title, or trigger phrase.",
+        description = "Runs a custom VYOM routine by ID, title, or trigger phrase.",
     )
     fun runCustomRoutine(routine: String): AppFunctionCallResult {
         val clean = routine.trim()
@@ -199,17 +199,17 @@ object ZioAppFunctionRegistry {
             return AppFunctionCallResult(false, "zio.runCustomRoutine", "Routine identifier is required.")
         }
         return host?.onRunCustomRoutine(clean)
-            ?: AppFunctionCallResult(false, "zio.runCustomRoutine", "Z.I.O host is not active yet.")
+            ?: AppFunctionCallResult(false, "zio.runCustomRoutine", "VYOM host is not active yet.")
     }
 
     @ZioAppFunctionDeclaration(
         id = "zio.toggleWhisperMode",
         displayName = "toggleWhisperMode",
-        description = "Enables, disables, or toggles Z.I.O Whisper Mode.",
+        description = "Enables, disables, or toggles VYOM Whisper Mode.",
     )
     fun toggleWhisperMode(enabled: Boolean? = null): AppFunctionCallResult {
         return host?.onToggleWhisperMode(enabled)
-            ?: AppFunctionCallResult(false, "zio.toggleWhisperMode", "Z.I.O host is not active yet.")
+            ?: AppFunctionCallResult(false, "zio.toggleWhisperMode", "VYOM host is not active yet.")
     }
 
     fun invoke(functionId: String, params: Map<String, String> = emptyMap()): AppFunctionCallResult {

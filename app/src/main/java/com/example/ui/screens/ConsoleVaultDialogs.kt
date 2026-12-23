@@ -178,7 +178,7 @@ fun ConsoleVaultInputSheet(
                 },
             )
 
-            // Share-to-Z.I.O info banner
+            // Share-to-VYOM info banner
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = palette.container.copy(alpha = 0.55f),

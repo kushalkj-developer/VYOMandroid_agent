@@ -7,7 +7,7 @@ import com.example.MainActivity
 
 /**
  * Invisible trampoline Activity that intercepts `zio://routine/<id>` and `zio://mode/study`
- * NDEF NFC tag scans and routes them into the running Z.I.O MainActivity cleanly.
+ * NDEF NFC tag scans and routes them into the running VYOM MainActivity cleanly.
  */
 class ZioNfcDispatchActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {

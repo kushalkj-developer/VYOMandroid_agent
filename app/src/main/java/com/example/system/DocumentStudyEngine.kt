@@ -296,7 +296,7 @@ object DocumentStudyEngine {
     }
 
     /**
-     * Provides active document context so follow-up Q&A in Z.I.O answers from the loaded doc.
+     * Provides active document context so follow-up Q&A in VYOM answers from the loaded doc.
      */
     fun buildActiveContextBlock(query: String, maxChars: Int = 2200): String {
         val cur = _state.value

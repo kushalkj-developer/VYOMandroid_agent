@@ -36,6 +36,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.R
 import com.example.accessibility.AirHandMouseConfig
 import com.example.accessibility.AirHandMouseController
+import com.example.accessibility.HandLandmarkerModelManager
 import com.example.accessibility.AirHandNoHandIdleOption
 import com.example.accessibility.AutoWakeAction
 import com.example.accessibility.AutoWakeConfig
@@ -248,6 +249,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         prefs.getString(KEY_AVAILABLE_GEMINI_MODELS_JSON, null),
     )
     private val initialModelsLastRefreshed = prefs.getLong(KEY_MODELS_LAST_REFRESHED, 0L)
+    private val vyomHubClient = com.example.hub.VyomHubClient(
+        tokenProvider = { com.example.BuildConfig.VYOM_HUB_SECRET },
+    )
     private val assistantRepo = JarvisAssistantRepository(
         customApiKeyProvider = { apiKeyStore.loadKey() },
         engineModeProvider = { _uiState.value.settings.apiEngineMode },
@@ -257,6 +261,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         onModelsFetched = { fetched ->
             viewModelScope.launch(Dispatchers.Main.immediate) {
                 applyFetchedModels(fetched)
+            }
+        },
+        pcCommandExecutor = { action, params ->
+            vyomHubClient.sendPcCommand(action, params).getOrElse { err ->
+                err.message ?: "Failed to execute PC command."
             }
         },
     )
@@ -751,6 +760,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 publishCompanionSnapshot(st)
             }
         }
+        startVyomHubBridge()
         registerAmbientContextReceiver(application)
         viewModelScope.launch {
             BackgroundTaskOrchestrator.tasks.collect { list ->
@@ -890,21 +900,37 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         syncMotionDriver()
         AirHandMouseController.refreshModelState(application)
-        AirHandMouseController.updateConfig(
-            smoothingAlpha = initialSettings.airHandMouseSmoothingAlpha,
-            pinchThreshold = initialSettings.airHandMousePinchThreshold,
-            extraGesturesEnabled = initialSettings.airHandMouseExtraGesturesEnabled,
-            powerOffSign = initialSettings.airHandMousePowerOffSign,
-            noHandIdleTimeoutSeconds = initialSettings.airHandMouseNoHandIdleTimeoutSec,
-        )
+        val persistedAirCfg = AirHandMouseController.loadConfigFromPrefs(application)
+        val persistedAirIdle = AirHandMouseController.state.value.noHandIdleTimeoutSeconds
+        _uiState.update { cur ->
+            cur.copy(
+                settings = cur.settings.copy(
+                    airHandMouseSmoothingAlpha = persistedAirCfg.emaAlpha,
+                    airHandMousePinchThreshold = persistedAirCfg.pinchThreshold,
+                    airHandMouseExtraGesturesEnabled = persistedAirCfg.extraGesturesEnabled,
+                    airHandMousePowerOffSign = persistedAirCfg.powerOffSign,
+                    airHandMouseNoHandIdleTimeoutSec = persistedAirIdle,
+                ),
+            )
+        }
         ScreenControlBus.autoSkipYouTubeAdsEnabled = initialSettings.autoSkipYouTubeAdsEnabled
         viewModelScope.launch {
             AirHandMouseController.state.collect { airState ->
-                _uiState.update { it.copy(airHandMouseState = airState) }
+                _uiState.update { cur ->
+                    cur.copy(
+                        airHandMouseState = airState,
+                        settings = cur.settings.copy(
+                            airHandMouseExtraGesturesEnabled = airState.extraGesturesEnabled,
+                            airHandMouseSmoothingAlpha = airState.smoothingAlpha,
+                            airHandMousePinchThreshold = airState.pinchThreshold,
+                            airHandMousePowerOffSign = airState.powerOffSign,
+                            airHandMouseNoHandIdleTimeoutSec = airState.noHandIdleTimeoutSeconds,
+                        ),
+                    )
+                }
             }
         }
         AutoWakeController.init(application)
-        AutoWakeController.saveConfigToPrefs(prefs, initialSettings.autoWakeConfig)
         viewModelScope.launch {
             AutoWakeController.snapshot.collect { wakeState ->
                 _uiState.update { it.copy(autoWakeState = wakeState) }
@@ -1333,11 +1359,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setAirHandMouseEnabled(enabled: Boolean) {
         val app = getApplication<Application>()
         if (enabled) {
+            val loaded = AirHandMouseController.loadConfigFromPrefs(app)
             val s = _uiState.value.settings
             AirHandMouseController.updateConfig(
                 smoothingAlpha = s.airHandMouseSmoothingAlpha,
                 pinchThreshold = s.airHandMousePinchThreshold,
-                extraGesturesEnabled = s.airHandMouseExtraGesturesEnabled,
+                extraGesturesEnabled = loaded.extraGesturesEnabled,
                 powerOffSign = s.airHandMousePowerOffSign,
                 noHandIdleTimeoutSeconds = s.airHandMouseNoHandIdleTimeoutSec,
                 context = app,
@@ -1502,6 +1529,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         updateAutoWakeConfig { it.copy(actionOnWake = action) }
     }
 
+    fun setAutoWakeExtraAirGestures(enabled: Boolean) {
+        updateAutoWakeConfig { it.copy(autoWakeExtraAirGestures = enabled) }
+    }
+
     fun setAutoWakeSkipLowBattery(skip: Boolean) {
         updateAutoWakeConfig { it.copy(skipWhenLowBattery = skip) }
     }
@@ -1580,7 +1611,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun speakTestVoice(voiceName: String, testLine: String = "Z.I.O online. Voice module calibrated.") {
+    fun speakTestVoice(voiceName: String, testLine: String = "VYOM online. Voice module calibrated.") {
         neuralTts.setVoiceName(voiceName)
         val muted = ttsEngine.isMediaVolumeMuted()
         if (muted) {
@@ -1745,7 +1776,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun previewVoice(voiceName: String, testLine: String = "Z.I.O online. Voice module calibrated.") {
+    fun previewVoice(voiceName: String, testLine: String = "VYOM online. Voice module calibrated.") {
         speakTestVoice(voiceName, testLine)
     }
 
@@ -1765,7 +1796,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             "calm_focus", "sulafat_warm" -> "Deep focus initiated. Ready for instructions."
             "whisper_mode", "enceladus_breathy" -> "Systems silent. Standing by in stealth mode."
             "gacrux_mature", "sarcastic_scifi" -> "Oh wonderful. Another routine diagnostic passed."
-            else -> "Z.I.O online. Voice module calibrated."
+            else -> "VYOM online. Voice module calibrated."
         }
         val livePreset = VoiceStyleDeliveryEngine.mapToLiveVoicePreset(preset)
         neuralTts.setVoiceName(preset.recommendedGeminiVoice)
@@ -3118,7 +3149,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
         val transcriptLines = activeChatSession.turns.takeLast(12).joinToString("\n") { t ->
-            if (t.role == "user") "You: ${t.text}" else "Z.I.O: ${t.text}"
+            if (t.role == "user") "You: ${t.text}" else "VYOM: ${t.text}"
         }
         _uiState.update { st ->
             st.copy(
@@ -3418,7 +3449,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 resumeListeningAfter = false,
             )
             CallOutcome.BLOCKED_EMERGENCY -> speakLocalReply(
-                "For safety, Z.I.O cannot place emergency calls. Please use your device's regular Phone app directly.",
+                "For safety, VYOM cannot place emergency calls. Please use your device's regular Phone app directly.",
                 resumeListeningAfter = false,
             )
             CallOutcome.FAILED -> speakLocalReply(
@@ -3616,7 +3647,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         lastFailedPrompt = null,
                     )
                 }
-                appendTranscriptLine("Z.I.O: $cleanReply")
+                appendTranscriptLine("VYOM: $cleanReply")
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
@@ -4555,7 +4586,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 appendHistoryWithRetention("[Analyzed an image] $prompt", reply)
                 val cleanReply = SpeechTextChunker.cleanForSpeech(reply)
-                appendTranscriptLine("Z.I.O: $cleanReply")
+                appendTranscriptLine("VYOM: $cleanReply")
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
@@ -5128,6 +5159,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             ""
         }
         val docBlock = DocumentStudyEngine.buildActiveContextBlock(queryForRecall)
+        val hubSnapshot = vyomHubClient.currentContext()
+        val hubBlock = if (vyomHubClient.isConfigured()) {
+            com.example.hub.VyomHubProtocol.formatContextForPrompt(hubSnapshot)
+        } else {
+            ""
+        }
         val mergedMemoryBlock = buildString {
             if (prepared.assembledMemoryContext.isNotBlank()) append(prepared.assembledMemoryContext)
             if (docBlock.isNotBlank()) {
@@ -5149,6 +5186,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             customMasterPrompt = activeCustomPrompt,
             activeRulesBlock = prepared.assembledRulesContext,
             generativeHudCardsEnabled = state.settings.generativeHudCardsEnabled,
+            vyomHubContextBlock = hubBlock,
         )
     }
 
@@ -5530,6 +5568,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         appendTranscriptLine("You: $displayText")
         recordConsoleEntry(liveInputKind, displayText, isLiveSession = true)
+        postVyomHubMessageAsync("user", displayText)
         appendLiveMessage(sender = LiveMessageSender.USER, text = displayText, viaVoice = viaVoice, card = userCard)
         val streamingId = appendLiveMessage(sender = LiveMessageSender.JARVIS, text = "", isStreaming = true)
         activeLiveStreamingMsgId = streamingId
@@ -5578,6 +5617,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             if (useTts) beginVoiceStream()
 
             try {
+                if (vyomHubClient.isConfigured()) {
+                    kotlinx.coroutines.withTimeoutOrNull(2_500L) { vyomHubClient.fetchContext() }
+                }
                 val result = assistantRepo.streamLiveTurn(
                     prompt = effectiveAiPrompt,
                     history = conversationHistory.toList(),
@@ -5635,7 +5677,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 if (rawReply.isBlank()) {
                     _uiState.update { it.copy(isArScanning = false) }
                     if (useTts) completeVoiceStream()
-                    handleAiFailure("No response received from Z.I.O.", aiPrompt)
+                    handleAiFailure("No response received from VYOM.", aiPrompt)
                     return@launch
                 }
                 _uiState.update {
@@ -5653,7 +5695,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 appendHistoryWithRetention(displayText, reply)
                 val cleanReply = SpeechTextChunker.cleanForSpeech(reply)
-                appendTranscriptLine("Z.I.O: $cleanReply")
+                appendTranscriptLine("VYOM: $cleanReply")
+                postVyomHubMessageAsync("assistant", cleanReply)
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
@@ -5729,6 +5772,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         cancelIdleAutoOffTimer()
 
         appendTranscriptLine("You: $transcriptDisplay")
+        postVyomHubMessageAsync("user", transcriptDisplay)
         recordConsoleEntry(
             kind = if (lastTurnWasVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT,
             text = transcriptDisplay,
@@ -5793,6 +5837,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     null
                 }
 
+                if (vyomHubClient.isConfigured()) {
+                    kotlinx.coroutines.withTimeoutOrNull(2_500L) { vyomHubClient.fetchContext() }
+                }
                 val result = relayedResult ?: assistantRepo.streamReply(
                     userMessage = aiPrompt,
                     history = conversationHistory.toList(),
@@ -5846,7 +5893,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 if (rawReply.isBlank()) {
                     if (useTts) completeVoiceStream()
-                    handleAiFailure("No response received from Z.I.O.", aiPrompt)
+                    handleAiFailure("No response received from VYOM.", aiPrompt)
                     return@launch
                 }
 
@@ -5875,7 +5922,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
                 val cleanReply = SpeechTextChunker.cleanForSpeech(reply)
                 captureEpisodicFromTurn(transcriptDisplay, cleanReply)
-                appendTranscriptLine("Z.I.O: $cleanReply")
+                appendTranscriptLine("VYOM: $cleanReply")
+                postVyomHubMessageAsync("assistant", cleanReply)
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
@@ -6054,7 +6102,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 adminManager.acknowledgeIntrusionAlert()
                 refreshSecuritySnapshot()
                 val text = if (!snap.isAdminActive) {
-                    "Intrusion watch requires Z.I.O Device Admin to be enabled in Settings."
+                    "Intrusion watch requires VYOM Device Admin to be enabled in Settings."
                 } else if (snap.failedUnlockCount == 0) {
                     "All clear. Zero failed unlock attempts have been recorded."
                 } else {
@@ -6248,7 +6296,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             LocalDeviceCommand.LikeVideo -> {
                 val service = ScreenControlBus.currentService()
                 val msg = if (service == null) {
-                    "Enable Z.I.O Screen Control to like videos."
+                    "Enable VYOM Screen Control to like videos."
                 } else {
                     val out = service.tapLikeVideo(_uiState.value.settings.showTapHighlight)
                     if (out.success) "Liked." else out.message
@@ -6259,7 +6307,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             LocalDeviceCommand.ToggleCaptions -> {
                 val service = ScreenControlBus.currentService()
                 val msg = if (service == null) {
-                    "Enable Z.I.O Screen Control to toggle captions."
+                    "Enable VYOM Screen Control to toggle captions."
                 } else {
                     val out = service.tapToggleCaptions(_uiState.value.settings.showTapHighlight)
                     if (out.success) "Toggled captions." else out.message
@@ -6270,7 +6318,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             LocalDeviceCommand.OpenComments -> {
                 val service = ScreenControlBus.currentService()
                 val msg = if (service == null) {
-                    "Enable Z.I.O Screen Control to open comments."
+                    "Enable VYOM Screen Control to open comments."
                 } else {
                     val out = service.tapOpenComments(_uiState.value.settings.showTapHighlight)
                     if (out.success) "Opened comments." else out.message
@@ -6300,7 +6348,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 val service = ScreenControlBus.currentService()
                 if (service == null) {
                     speakLocalReply(
-                        "Enable Z.I.O Screen Control in Accessibility Settings to skip ads automatically.",
+                        "Enable VYOM Screen Control in Accessibility Settings to skip ads automatically.",
                         resumeListeningAfter = shouldChainNavFollowUp(command),
                     )
                 } else {
@@ -6316,7 +6364,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 val service = ScreenControlBus.currentService()
                 if (service == null) {
                     speakLocalReply(
-                        "Enable Z.I.O Screen Control in Accessibility Settings to toggle fullscreen.",
+                        "Enable VYOM Screen Control in Accessibility Settings to toggle fullscreen.",
                         resumeListeningAfter = shouldChainNavFollowUp(command),
                     )
                 } else {
@@ -6332,7 +6380,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 val service = ScreenControlBus.currentService()
                 if (service == null) {
                     speakLocalReply(
-                        "Enable Z.I.O Screen Control in Accessibility Settings to exit fullscreen.",
+                        "Enable VYOM Screen Control in Accessibility Settings to exit fullscreen.",
                         resumeListeningAfter = shouldChainNavFollowUp(command),
                     )
                 } else {
@@ -6542,6 +6590,76 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 speakLocalReply("Exiting live voice mode.", resumeListeningAfter = false, skipLiveAppend = true)
             }
 
+            LocalDeviceCommand.StartHandsFreeMode -> {
+                val app = getApplication<Application>()
+                // Always enable & persist Extra Air Gestures alongside Air Hand Mouse.
+                prefs.edit().putBoolean(KEY_AIR_MOUSE_EXTRA_GESTURES, true).apply()
+                _uiState.update {
+                    it.copy(settings = it.settings.copy(airHandMouseExtraGesturesEnabled = true))
+                }
+                val s = _uiState.value.settings
+                AirHandMouseController.updateConfig(
+                    smoothingAlpha = s.airHandMouseSmoothingAlpha,
+                    pinchThreshold = s.airHandMousePinchThreshold,
+                    extraGesturesEnabled = true,
+                    powerOffSign = s.airHandMousePowerOffSign,
+                    noHandIdleTimeoutSeconds = s.airHandMouseNoHandIdleTimeoutSec,
+                    context = app,
+                )
+                val hasCam = hasCameraPermission()
+                val hasOverlay = hasOverlayPermission()
+                if (!hasCam && !hasOverlay) {
+                    speakLocalReply(
+                        "Hands-free mode needs Camera and Display over other apps permissions in Settings.",
+                        resumeListeningAfter = autoResume,
+                    )
+                } else if (!hasCam) {
+                    speakLocalReply(
+                        "Hands-free mode needs Camera permission to track your hand gestures.",
+                        resumeListeningAfter = autoResume,
+                    )
+                } else if (!hasOverlay) {
+                    speakLocalReply(
+                        "Hands-free mode needs Display over other apps permission to show the air cursor.",
+                        resumeListeningAfter = autoResume,
+                    )
+                } else if (AirHandMouseController.state.value.running && AirHandMouseController.state.value.extraGesturesEnabled) {
+                    AirHandMouseController.promoteRunningServiceToLive(app, forceExtraGestures = true)
+                    playHudSound(HudSoundCue.CONFIRM_TONE)
+                    speakLocalReply(
+                        "Hands-free mode is already active with Air Hand Mouse and Extra Air Gestures.",
+                        resumeListeningAfter = autoResume,
+                    )
+                } else {
+                    val started = AirHandMouseController.startAirHandMouse(
+                        context = app,
+                        forWakeWindow = false,
+                        forceExtraGestures = true,
+                    )
+                    if (started) {
+                        playHudSound(HudSoundCue.CONFIRM_TONE)
+                        val msg = if (HandLandmarkerModelManager.isModelReady(app)) {
+                            "Hands-free mode engaged. Air Hand Mouse and Extra Air Gestures are now active."
+                        } else {
+                            "Hands-free mode enabled with both hand gesture sets. Downloading the hand tracking model now."
+                        }
+                        speakLocalReply(msg, resumeListeningAfter = autoResume)
+                    } else {
+                        val reason = AirHandMouseController.state.value.statusText.ifBlank {
+                            "Unable to start hands-free mode on this device."
+                        }
+                        speakLocalReply(reason, resumeListeningAfter = autoResume)
+                    }
+                }
+            }
+
+            LocalDeviceCommand.StopHandsFreeMode -> {
+                val app = getApplication<Application>()
+                AirHandMouseController.stopAirHandMouse(app)
+                playHudSound(HudSoundCue.CONFIRM_TONE)
+                speakLocalReply("Hands-free mode stopped.", resumeListeningAfter = autoResume)
+            }
+
             is LocalDeviceCommand.AddCalendarEvent -> {
                 val ok = openCalendarEvent(command.title)
                 val msg = if (ok) {
@@ -6616,7 +6734,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
             LocalDeviceCommand.CallEmergencyBlocked -> {
                 speakLocalReply(
-                    "For safety, Z.I.O cannot place emergency calls. Please use your device's regular Phone app directly.",
+                    "For safety, VYOM cannot place emergency calls. Please use your device's regular Phone app directly.",
                     resumeListeningAfter = false,
                 )
             }
@@ -7020,7 +7138,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         action = ProtectedCommandAction.WIPE_MEMORY_VAULT,
                         config = _uiState.value.settings.biometricGuardConfig,
                         reasonTitle = "Verify Memory Wipe",
-                        subtitle = "Clears saved Z.I.O memories",
+                        subtitle = "Clears saved VYOM memories",
                         onAuthorized = runForget,
                         onDenied = { msg -> speakLocalReply(msg, resumeListeningAfter = false) },
                     )
@@ -7484,7 +7602,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             val msg = when (outcome) {
                 CallOutcome.PLACED_DIRECT -> "Calling your voicemail."
                 CallOutcome.OPENED_DIALER -> "Opening your voicemail in the dialer."
-                CallOutcome.BLOCKED_EMERGENCY -> "For safety, Z.I.O cannot place emergency calls."
+                CallOutcome.BLOCKED_EMERGENCY -> "For safety, VYOM cannot place emergency calls."
                 CallOutcome.FAILED -> "No compatible phone dialer app was found."
             }
             speakLocalReply(msg, resumeListeningAfter = false)
@@ -7499,7 +7617,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         )
         if (CommunicationsSafety.isEmergencyQueryOrNumber(resolved)) {
             speakLocalReply(
-                "For safety, Z.I.O cannot place emergency calls. Please use your device's regular Phone app directly.",
+                "For safety, VYOM cannot place emergency calls. Please use your device's regular Phone app directly.",
                 resumeListeningAfter = false,
             )
             return
@@ -7555,7 +7673,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private fun placeCallWithPermissionFlow(phoneNumber: String, displayLabel: String) {
         if (CommunicationsSafety.isEmergencyQueryOrNumber(phoneNumber)) {
             speakLocalReply(
-                "For safety, Z.I.O cannot place emergency calls. Please use your device's regular Phone app directly.",
+                "For safety, VYOM cannot place emergency calls. Please use your device's regular Phone app directly.",
                 resumeListeningAfter = false,
             )
             return
@@ -7584,7 +7702,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 resumeListeningAfter = false,
             )
             CallOutcome.BLOCKED_EMERGENCY -> speakLocalReply(
-                "For safety, Z.I.O cannot place emergency calls. Please use your device's regular Phone app directly.",
+                "For safety, VYOM cannot place emergency calls. Please use your device's regular Phone app directly.",
                 resumeListeningAfter = false,
             )
             CallOutcome.FAILED -> speakLocalReply(
@@ -8702,7 +8820,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         } else {
             ""
         }
-        return "Good day, $name. It is $time on $day.$weatherStr$commuteStr$batteryStr$securityStr$notesStr All Z.I.O systems are online."
+        return "Good day, $name. It is $time on $day.$weatherStr$commuteStr$batteryStr$securityStr$notesStr All VYOM systems are online."
     }
 
     private fun formatDuration(totalSeconds: Int): String {
@@ -8781,7 +8899,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         active = true
         simulating = false
         thinkingNow = false
-        appendTranscriptLine("Z.I.O: $replyText")
+        appendTranscriptLine("VYOM: $replyText")
         recordConsoleEntry(
             kind = ConsoleEntryKind.JARVIS_REPLY,
             text = replyText,
@@ -10220,10 +10338,132 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         motionDriver.release()
         stop()
         handoffServer.stop()
+        vyomHubClient.release()
         networkMonitor.release()
         neuralTts.shutdown()
         ttsEngine.shutdown()
         super.onCleared()
+    }
+
+    private fun startVyomHubBridge() {
+        viewModelScope.launch {
+            vyomHubClient.state.collect { hubState ->
+                _uiState.update { it.copy(vyomHubState = hubState) }
+            }
+        }
+        viewModelScope.launch {
+            vyomHubClient.incomingPcMessages.collect { msg ->
+                handleIncomingPcMessage(msg)
+            }
+        }
+        viewModelScope.launch {
+            vyomHubClient.incomingMobileCommands.collect { cmd ->
+                handleIncomingMobileCommand(cmd)
+            }
+        }
+        vyomHubClient.startWebSocket()
+        refreshVyomHubContext()
+    }
+
+    fun refreshVyomHubContext() {
+        if (!vyomHubClient.isConfigured()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            vyomHubClient.fetchContext(limit = com.example.hub.VyomHubConfig.DEFAULT_CONTEXT_LIMIT)
+        }
+    }
+
+    fun dismissPcAlertBanner() {
+        _uiState.update { it.copy(pcAlertBanner = "") }
+    }
+
+    private fun postVyomHubMessageAsync(role: String, content: String) {
+        if (!vyomHubClient.isConfigured() || content.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            vyomHubClient.postMessage(role = role, content = content)
+        }
+    }
+
+    private fun handleIncomingPcMessage(msg: com.example.hub.VyomHubMessage) {
+        val sender = if (msg.role.equals("user", ignoreCase = true)) {
+            LiveMessageSender.USER
+        } else {
+            LiveMessageSender.JARVIS
+        }
+        val label = if (msg.role.equals("user", ignoreCase = true)) "PC" else "VYOM (PC)"
+        appendTranscriptLine("$label: ${msg.content}")
+        appendLiveMessage(sender = sender, text = "[PC] ${msg.content}")
+        recordConsoleEntry(
+            kind = if (sender == LiveMessageSender.USER) ConsoleEntryKind.TEXT_INPUT else ConsoleEntryKind.JARVIS_REPLY,
+            text = "[PC] ${msg.content}",
+            routeLabel = "PC-SYNC",
+        )
+    }
+
+    private fun handleIncomingMobileCommand(cmd: com.example.hub.VyomHubCommandPacket) {
+        when (cmd.action) {
+            "show_alert" -> {
+                val text = (cmd.params["message"] ?: cmd.params["text"] ?: cmd.params["title"])
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                    .take(300)
+                if (text.isEmpty()) {
+                    vyomHubClient.sendCommandResult(
+                        commandId = cmd.id,
+                        to = cmd.from,
+                        ok = false,
+                        error = "show_alert requires message or text param.",
+                    )
+                    return
+                }
+                _uiState.update { it.copy(pcAlertBanner = text) }
+                ScreenControlBus.publishStep("PC Alert: ${text.take(80)}")
+                playHudSound(HudSoundCue.CONFIRM_TONE)
+                vyomHubClient.sendCommandResult(
+                    commandId = cmd.id,
+                    to = cmd.from,
+                    ok = true,
+                    result = "Alert displayed on mobile.",
+                )
+            }
+            "speak_text" -> {
+                val text = (cmd.params["text"] ?: cmd.params["message"])
+                    ?.toString()
+                    ?.trim()
+                    .orEmpty()
+                    .take(400)
+                if (text.isEmpty()) {
+                    vyomHubClient.sendCommandResult(
+                        commandId = cmd.id,
+                        to = cmd.from,
+                        ok = false,
+                        error = "speak_text requires text param.",
+                    )
+                    return
+                }
+                mainHandler.post {
+                    speakLocalReply(
+                        replyText = text,
+                        resumeListeningAfter = false,
+                        forceSpeak = true,
+                    )
+                }
+                vyomHubClient.sendCommandResult(
+                    commandId = cmd.id,
+                    to = cmd.from,
+                    ok = true,
+                    result = "Speaking text on mobile.",
+                )
+            }
+            else -> {
+                vyomHubClient.sendCommandResult(
+                    commandId = cmd.id,
+                    to = cmd.from,
+                    ok = false,
+                    error = "Unsupported mobile command '${cmd.action}'.",
+                )
+            }
+        }
     }
 
     companion object {

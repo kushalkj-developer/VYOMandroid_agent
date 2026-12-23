@@ -153,7 +153,7 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
             } else {
                 Log.w(TAG, "AutoWake FGS failed: ${t.message}")
                 AutoWakeController.markBackgroundStartBlocked(
-                    "Silent wake capture unavailable — tap Wake Now pill to open Z.I.O.",
+                    "Silent wake capture unavailable — tap Wake Now pill to open VYOM.",
                 )
             }
             stopSelf()
@@ -173,6 +173,7 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
             voiceStarted = startSilentVoiceWakeListener()
         }
         if (wantHand) {
+            AirHandMouseController.applyIntentOverridesAndLoadPrefs(this, intent)
             val modelFile = HandLandmarkerModelManager.modelFile(this)
             if (initHandLandmarker(modelFile)) {
                 handStarted = startFrontCameraWakeWatcher()
@@ -542,7 +543,7 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "Z.I.O Unlock Wake Window",
+                    "VYOM Unlock Wake Window",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
                     description = "Temporary 10-second wake listener after unlocking your device."
@@ -572,8 +573,8 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Z.I.O Wake Window Active")
-            .setContentText("Listening briefly for “Z.I.O” or hand wake gesture")
+            .setContentTitle("VYOM Wake Window Active")
+            .setContentText("Listening briefly for “VYOM” or hand wake gesture")
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)

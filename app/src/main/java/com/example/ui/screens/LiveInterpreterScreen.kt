@@ -157,7 +157,7 @@ fun LiveInterpreterScreen(
                         onClick = {
                             val export = viewModel.buildInterpreterExportText()
                             if (export.isNotBlank()) {
-                                WeatherNavigationClient.shareText(context, "Z.I.O Interpreter", export)
+                                WeatherNavigationClient.shareText(context, "VYOM Interpreter", export)
                             }
                         },
                         modifier = Modifier.testTag("interpreter_share_btn"),

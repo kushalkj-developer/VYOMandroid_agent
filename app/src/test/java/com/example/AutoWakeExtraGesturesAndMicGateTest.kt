@@ -143,4 +143,89 @@ class AutoWakeExtraGesturesAndMicGateTest {
         assertFalse(LiveSessionController.snapshot.value.isServiceRunning)
         assertEquals(LiveSessionPhase.IDLE, LiveSessionController.snapshot.value.phase)
     }
+
+    @Test
+    fun `autoWakeExtraAirGestures defaults true and EXTRA_ENABLE_EXTRA_GESTURES persists true`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences(WakeWordContract.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        // Default must be true
+        val defaultCfg = AutoWakeController.loadConfigFromPrefs(prefs)
+        assertTrue(defaultCfg.autoWakeExtraAirGestures)
+
+        // Round-trip false and back to true
+        AutoWakeController.saveConfigToPrefs(prefs, defaultCfg.copy(autoWakeExtraAirGestures = false))
+        assertFalse(AutoWakeController.loadConfigFromPrefs(prefs).autoWakeExtraAirGestures)
+        AutoWakeController.saveConfigToPrefs(prefs, defaultCfg.copy(autoWakeExtraAirGestures = true))
+        assertTrue(AutoWakeController.loadConfigFromPrefs(prefs).autoWakeExtraAirGestures)
+
+        // Starting with persisted extraGesturesEnabled = false and EXTRA_ENABLE_EXTRA_GESTURES = true must persist true
+        AirHandMouseController.updateConfig(
+            smoothingAlpha = 0.25f,
+            pinchThreshold = 0.055f,
+            extraGesturesEnabled = false,
+            context = context,
+        )
+        val enableIntent = Intent().apply {
+            putExtra(AirCursorOverlayService.EXTRA_ENABLE_EXTRA_GESTURES, true)
+        }
+        val applied = AirHandMouseController.applyIntentOverridesAndLoadPrefs(context, enableIntent)
+        assertTrue(applied.extraGesturesEnabled)
+        assertTrue(prefs.getBoolean(AirHandMouseController.PREF_EXTRA_GESTURES_ENABLED, false))
+
+        // Reloading with empty Intent must never reset back to false
+        val emptyReload = AirHandMouseController.applyIntentOverridesAndLoadPrefs(context, Intent())
+        assertTrue(emptyReload.extraGesturesEnabled)
+    }
+
+    @Test
+    fun `voice and text commands start and stop hands-free mode with both hand gestures`() {
+        val startPhrases = listOf(
+            "start hand free mode",
+            "start hands free mode",
+            "start handsfree mode",
+            "enable hands free mode",
+            "turn on hand free mode",
+            "activate hands free mode",
+            "hands free mode",
+            "start air hand mouse",
+            "turn on air mouse",
+            "start both hand gestures",
+            "enable hand gestures",
+            "start gesture mode",
+        )
+        for (phrase in startPhrases) {
+            assertEquals(
+                "Expected StartHandsFreeMode for '$phrase'",
+                com.example.admin.LocalDeviceCommand.StartHandsFreeMode,
+                com.example.admin.VoiceDeviceCommandHandler.parse(phrase),
+            )
+        }
+
+        val stopPhrases = listOf(
+            "stop hand free mode",
+            "stop hands free mode",
+            "turn off hands free mode",
+            "disable hands free mode",
+            "stop air hand mouse",
+            "stop both hand gestures",
+            "stop gesture mode",
+        )
+        for (phrase in stopPhrases) {
+            assertEquals(
+                "Expected StopHandsFreeMode for '$phrase'",
+                com.example.admin.LocalDeviceCommand.StopHandsFreeMode,
+                com.example.admin.VoiceDeviceCommandHandler.parse(phrase),
+            )
+        }
+
+        // Compound chaining support
+        val chained = com.example.admin.VoiceDeviceCommandHandler.parse("start hands free mode and open YouTube")
+        assertTrue(chained is com.example.admin.LocalDeviceCommand.CompoundChain)
+        val steps = (chained as com.example.admin.LocalDeviceCommand.CompoundChain).commands
+        assertEquals(2, steps.size)
+        assertEquals(com.example.admin.LocalDeviceCommand.StartHandsFreeMode, steps[0])
+        assertEquals(com.example.admin.LocalDeviceCommand.OpenApp("youtube"), steps[1])
+    }
 }

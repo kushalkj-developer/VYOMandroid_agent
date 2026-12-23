@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +75,7 @@ import com.example.R
 import com.example.firebase.GoogleSignInButton
 import com.example.firebase.attemptAutoSignIn
 import com.example.firebase.authenticateWithEmail
+import com.example.firebase.sendPasswordReset
 import com.example.ui.components.HudAtmosphere
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
@@ -108,11 +110,16 @@ fun CloudAuthScreen(
     var isCreateAccount by rememberSaveable { mutableStateOf(false) }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var isEmailLoading by remember { mutableStateOf(false) }
+    var isResetLoading by remember { mutableStateOf(false) }
+    var resetStatusMessage by remember { mutableStateOf<String?>(null) }
+    var showCreateAccountHint by remember { mutableStateOf(false) }
 
     val submitEmailAuth: () -> Unit = {
-        if (!isEmailLoading) {
+        if (!isEmailLoading && !isResetLoading) {
             isEmailLoading = true
             errorMessage = null
+            resetStatusMessage = null
+            showCreateAccountHint = false
             authenticateWithEmail(
                 context = context,
                 email = email,
@@ -121,10 +128,36 @@ fun CloudAuthScreen(
                 onAuthSuccess = {
                     isEmailLoading = false
                     errorMessage = null
+                    showCreateAccountHint = false
                     onAuthSuccess()
                 },
                 onAuthError = { msg ->
                     isEmailLoading = false
+                    errorMessage = msg
+                },
+                scope = scope,
+                onInvalidCredential = {
+                    showCreateAccountHint = true
+                },
+            )
+        }
+    }
+
+    val submitPasswordReset: () -> Unit = {
+        if (!isEmailLoading && !isResetLoading) {
+            isResetLoading = true
+            errorMessage = null
+            resetStatusMessage = null
+            showCreateAccountHint = false
+            sendPasswordReset(
+                context = context,
+                email = email,
+                onSuccess = { sentEmail ->
+                    isResetLoading = false
+                    resetStatusMessage = context.getString(R.string.auth_reset_sent, sentEmail)
+                },
+                onError = { msg ->
+                    isResetLoading = false
                     errorMessage = msg
                 },
                 scope = scope,
@@ -253,6 +286,8 @@ fun CloudAuthScreen(
                             onClick = {
                                 isCreateAccount = false
                                 errorMessage = if (firebaseReady) null else errorMessage
+                                resetStatusMessage = null
+                                showCreateAccountHint = false
                             },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(
@@ -278,6 +313,8 @@ fun CloudAuthScreen(
                             onClick = {
                                 isCreateAccount = true
                                 errorMessage = if (firebaseReady) null else errorMessage
+                                resetStatusMessage = null
+                                showCreateAccountHint = false
                             },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(
@@ -312,7 +349,7 @@ fun CloudAuthScreen(
                             )
                         },
                         singleLine = true,
-                        enabled = firebaseReady && !isEmailLoading,
+                        enabled = firebaseReady && !isEmailLoading && !isResetLoading,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Email,
                             imeAction = ImeAction.Next,
@@ -355,7 +392,7 @@ fun CloudAuthScreen(
                             }
                         },
                         singleLine = true,
-                        enabled = firebaseReady && !isEmailLoading,
+                        enabled = firebaseReady && !isEmailLoading && !isResetLoading,
                         visualTransformation = if (passwordVisible) {
                             VisualTransformation.None
                         } else {
@@ -377,9 +414,33 @@ fun CloudAuthScreen(
                             .testTag("auth_password_input"),
                     )
 
+                    if (!isCreateAccount) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                onClick = submitPasswordReset,
+                                enabled = firebaseReady && !isEmailLoading && !isResetLoading,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("auth_forgot_password_button"),
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        if (isResetLoading) R.string.auth_sending_reset
+                                        else R.string.auth_forgot_password,
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = palette.accent,
+                                )
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = submitEmailAuth,
-                        enabled = firebaseReady && !isEmailLoading,
+                        enabled = firebaseReady && !isEmailLoading && !isResetLoading,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = palette.accent,
@@ -445,13 +506,35 @@ fun CloudAuthScreen(
                     GoogleSignInButton(
                         onAuthSuccess = {
                             errorMessage = null
+                            resetStatusMessage = null
+                            showCreateAccountHint = false
                             onAuthSuccess()
                         },
                         onAuthError = { msg ->
                             errorMessage = msg
                         },
-                        enabled = firebaseReady && !isEmailLoading,
+                        enabled = firebaseReady && !isEmailLoading && !isResetLoading,
                     )
+
+                    if (!resetStatusMessage.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.primary.copy(alpha = 0.14f))
+                                .border(1.dp, palette.accentBorderSoft, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = resetStatusMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.accent,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("auth_reset_status_text"),
+                            )
+                        }
+                    }
 
                     if (!errorMessage.isNullOrBlank()) {
                         Column(
@@ -471,6 +554,34 @@ fun CloudAuthScreen(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.testTag("auth_error_text"),
                             )
+                            if (!isCreateAccount && showCreateAccountHint && firebaseReady) {
+                                OutlinedButton(
+                                    onClick = {
+                                        isCreateAccount = true
+                                        errorMessage = null
+                                        resetStatusMessage = null
+                                        showCreateAccountHint = false
+                                    },
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.65f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = palette.primary.copy(alpha = 0.14f),
+                                        contentColor = palette.accent,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("auth_switch_to_create_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.auth_switch_to_create_hint).uppercase(Locale.US),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.2.sp,
+                                        ),
+                                    )
+                                }
+                            }
                             OutlinedButton(
                                 onClick = onContinueOffline,
                                 shape = CircleShape,

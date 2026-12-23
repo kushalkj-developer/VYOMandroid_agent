@@ -54,7 +54,7 @@ import kotlin.math.roundToInt
 
 /**
  * Foreground camera service that tracks front-camera hand landmarks via MediaPipe
- * HandLandmarker (LIVE_STREAM mode), renders a glowing MK.II amber/gold Z.I.O reticle
+ * HandLandmarker (LIVE_STREAM mode), renders a glowing MK.II amber/gold VYOM reticle
  * cursor + gesture feedback badge in a non-touchable TYPE_APPLICATION_OVERLAY window
  * aligned 1:1 with real physical display coordinates, and dispatches full multi-gesture
  * actions through [ZioGestureAccessibilityService].
@@ -658,6 +658,7 @@ class AirCursorOverlayService : Service(), LifecycleOwner {
         const val EXTRA_SMOOTHING_ALPHA = "extra_air_smoothing_alpha"
         const val EXTRA_PINCH_THRESHOLD = "extra_air_pinch_threshold"
         const val EXTRA_EXTRA_GESTURES_ENABLED = "extra_air_extra_gestures_enabled"
+        const val EXTRA_ENABLE_EXTRA_GESTURES = "extra_air_enable_extra_gestures"
         const val EXTRA_POWER_OFF_SIGN = "extra_air_power_off_sign"
         const val EXTRA_NO_HAND_IDLE_TIMEOUT_SEC = "extra_air_no_hand_idle_timeout_sec"
         const val EXTRA_STARTED_FOR_WAKE_WINDOW = "extra_air_started_for_wake_window"

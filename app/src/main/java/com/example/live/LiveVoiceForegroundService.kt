@@ -49,7 +49,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
- * Play-policy compliant Android 14+ microphone foreground service keeping Z.I.O Live Mode
+ * Play-policy compliant Android 14+ microphone foreground service keeping VYOM Live Mode
  * alive across app switches and screen lock, driving the ongoing notification and the
  * compact [LowerScreenOrbOverlay].
  *
@@ -104,7 +104,7 @@ class LiveVoiceForegroundService : Service() {
             val powerManager = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
             wakeLock = powerManager.newWakeLock(
                 android.os.PowerManager.PARTIAL_WAKE_LOCK,
-                "ZIO:LiveVoiceWakeLock",
+                "VYOM:LiveVoiceWakeLock",
             ).apply {
                 acquire(4 * 60 * 60 * 1000L)
             }
@@ -627,10 +627,10 @@ class LiveVoiceForegroundService : Service() {
             val mgr = getSystemService(NotificationManager::class.java) ?: return
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Z.I.O Background Live Voice",
+                "VYOM Background Live Voice",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "Ongoing status and controls while Z.I.O Live Mode is running in the background."
+                description = "Ongoing status and controls while VYOM Live Mode is running in the background."
                 setShowBadge(false)
             }
             mgr.createNotificationChannel(channel)
@@ -682,7 +682,7 @@ class LiveVoiceForegroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(LiveSessionController.notificationTitleForPhase(phase))
-            .setContentText("Tap to open Z.I.O Live or use quick controls below")
+            .setContentText("Tap to open VYOM Live or use quick controls below")
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)

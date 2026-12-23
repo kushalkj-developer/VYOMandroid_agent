@@ -25,7 +25,7 @@ data class MotionGestureConfig(
 }
 
 /**
- * Pure, deterministic accelerometer + gyroscope state machine for hands-free Z.I.O triggers:
+ * Pure, deterministic accelerometer + gyroscope state machine for hands-free VYOM triggers:
  * - Flip face-down -> STANDBY / mute
  * - Quick double-shake/flick -> Wake listening
  * - Upright stationary posture -> Desk Dock mode

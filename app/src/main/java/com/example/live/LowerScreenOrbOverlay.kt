@@ -170,7 +170,7 @@ class LowerScreenOrbOverlay(
 
         val openApp = createMiniButton(
             iconRes = android.R.drawable.ic_menu_view,
-            contentDesc = "Open full Z.I.O app",
+            contentDesc = "Open full VYOM app",
             bgColor = Color.parseColor("#1D1D22"),
             tintColor = Color.parseColor("#F5E6C8"),
         ) {
@@ -181,7 +181,7 @@ class LowerScreenOrbOverlay(
         val diameterPx = dp(snapshot.overlaySettings.floatingOrbSize.diameterDp)
         val orb = FloatingOrbCanvasView(context)
         val orbContainer = FrameLayout(context).apply {
-            contentDescription = "Z.I.O Live Orb. Tap to toggle mute and controls, drag to move, swipe down to end."
+            contentDescription = "VYOM Live Orb. Tap to toggle mute and controls, drag to move, swipe down to end."
             addView(orb, FrameLayout.LayoutParams(diameterPx, diameterPx, Gravity.CENTER))
         }
 
@@ -466,7 +466,7 @@ class LowerScreenOrbOverlay(
 }
 
 /**
- * Lightweight 60fps native Canvas orb matching Z.I.O's dark obsidian + amber/gold aesthetic
+ * Lightweight 60fps native Canvas orb matching VYOM's dark obsidian + amber/gold aesthetic
  * (and dimmed stealth amber when Whisper Mode is active).
  */
 private class FloatingOrbCanvasView(context: Context) : View(context) {

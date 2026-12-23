@@ -140,7 +140,7 @@ object BiometricCommandGuard {
             val builder = BiometricPrompt.Builder(activity)
                 .setTitle(reasonTitle)
                 .setSubtitle(subtitle)
-                .setDescription("Z.I.O Biometric Command Guard protects high-impact actions.")
+                .setDescription("VYOM Biometric Command Guard protects high-impact actions.")
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 builder.setAllowedAuthenticators(

@@ -12,7 +12,7 @@ import android.speech.RecognitionService
 import com.example.MainActivity
 
 /**
- * Helper utilities for registering, querying, and launching Z.I.O as the
+ * Helper utilities for registering, querying, and launching VYOM as the
  * Android Default Digital Assistant (power-button hold / corner swipe).
  */
 object AssistSettingsHelper {
@@ -66,7 +66,7 @@ object AssistSettingsHelper {
 class ZioVoiceInteractionService : VoiceInteractionService() {
     override fun onReady() {
         super.onReady()
-        // Zero standby microphone usage: Z.I.O waits passively until the OS invokes onShow().
+        // Zero standby microphone usage: VYOM waits passively until the OS invokes onShow().
     }
 }
 

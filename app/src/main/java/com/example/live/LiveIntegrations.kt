@@ -15,13 +15,13 @@ object LiveIntegrations {
         context: Context,
         title: String,
         startMillis: Long? = null,
-        description: String = "Scheduled via Z.I.O Live",
+        description: String = "Scheduled via VYOM Live",
     ): Boolean {
         val begin = startMillis ?: defaultNextHourMillis()
         val end = begin + 60 * 60 * 1000L
         val intent = Intent(Intent.ACTION_INSERT).apply {
             data = CalendarContract.Events.CONTENT_URI
-            putExtra(CalendarContract.Events.TITLE, title.trim().ifEmpty { "Z.I.O Event" })
+            putExtra(CalendarContract.Events.TITLE, title.trim().ifEmpty { "VYOM Event" })
             putExtra(CalendarContract.Events.DESCRIPTION, description)
             putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
             putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end)

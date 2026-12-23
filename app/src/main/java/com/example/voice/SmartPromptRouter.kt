@@ -40,7 +40,7 @@ object SmartPromptRouter {
     )
 
     private val SIMPLE_GREETINGS_REGEX = Regex(
-        """^\s*(?:hi|hello|hey|yo|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you|ok|okay|bye|goodbye|how\s+are\s+you|what'?s\s+up|yes|no|sure|cool|nice|got\s+it)(?:\s+(?:jarvis|zio|z\.?i\.?o\.?))?[!.?\s]*$""",
+        """^\s*(?:hi|hello|hey|yo|good\s+(?:morning|afternoon|evening|night)|thanks|thank\s+you|ok|okay|bye|goodbye|how\s+are\s+you|what'?s\s+up|yes|no|sure|cool|nice|got\s+it)(?:\s+(?:jarvis|vyom|v\.?y\.?o\.?m\.?))?[!.?\s]*$""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -72,7 +72,14 @@ object SmartPromptRouter {
         "comprehensive", "compare", "analysis", "update on",
     )
 
+    private val PC_CONTROL_REGEX = Regex(
+        """\b(?:my\s+pc|the\s+pc|on\s+pc|pc\s+status|trinetra|workstation|windows\s+pc|lock\s+(?:my\s+)?pc|mute\s+(?:my\s+)?pc|desktop\s+cpu|pc\s+cpu|pc\s+ram|pc\s+storage|pc\s+volume|computer\s+status|lock\s+(?:my\s+)?computer|mute\s+(?:my\s+)?computer)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val WORD_SPLIT_REGEX = Regex("""\s+""")
+
+    fun isPcControlPrompt(text: String): Boolean = PC_CONTROL_REGEX.containsMatchIn(text)
 
     fun route(
         rawPrompt: String,
@@ -99,15 +106,27 @@ object SmartPromptRouter {
         }
 
         val lower = cleaned.lowercase()
-        val needsSearch = needsSearchGrounding(lower)
+        val isPcPrompt = isPcControlPrompt(cleaned)
+        val needsSearch = if (isPcPrompt) false else needsSearchGrounding(lower)
         val hasFastNegation = FAST_NEGATION_REGEX.containsMatchIn(lower)
+
+        if (isPcPrompt && !hasMultimodal && !hasFileAttachment) {
+            return RoutingDecision(
+                route = QueryRoute.FAST,
+                cleanedPrompt = cleaned,
+                modelName = resolvedFast,
+                useSearchGrounding = false,
+                forcedByUser = false,
+                reason = "PC control tool request",
+            )
+        }
 
         if (proModeEnabled) {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
                 modelName = resolvedHigh,
-                useSearchGrounding = needsSearch || !SIMPLE_GREETINGS_REGEX.matches(cleaned),
+                useSearchGrounding = if (isPcPrompt) false else (needsSearch || !SIMPLE_GREETINGS_REGEX.matches(cleaned)),
                 forcedByUser = true,
                 reason = "Pro Mode enabled",
             )

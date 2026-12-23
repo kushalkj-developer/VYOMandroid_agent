@@ -66,7 +66,7 @@ class ScreenAutomationExecutor(
                 )
             }
             return AutomationExecutionResult(
-                spokenMessage = "Enable Z.I.O Screen Control in Android Accessibility Settings to use hands-free taps, scrolling, and voice typing.",
+                spokenMessage = "Enable VYOM Screen Control in Android Accessibility Settings to use hands-free taps, scrolling, and voice typing.",
                 stepBanner = "ACCESSIBILITY REQUIRED",
             )
         }

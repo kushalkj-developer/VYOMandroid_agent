@@ -189,7 +189,7 @@ object RollingSummaryEngine {
         val kept = turns.drop(overflowCount)
         val summaryBuilder = StringBuilder(existingSummary.trim())
         evicted.forEach { turn ->
-            val roleTag = if (turn.role == "model") "Z.I.O" else "User"
+            val roleTag = if (turn.role == "model") "VYOM" else "User"
             val snippet = turn.text.replace('\n', ' ').replace(Regex("""\s+"""), " ").trim().take(90)
             if (snippet.isNotEmpty()) {
                 if (summaryBuilder.isNotEmpty()) summaryBuilder.append(" | ")

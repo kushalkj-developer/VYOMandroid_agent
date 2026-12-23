@@ -26,7 +26,7 @@ import androidx.core.content.ContextCompat
  * - performSwipe(startX, startY, endX, endY, durationMs = 260L)
  * - performBack() / performHome() / performRecents() -> performGlobalAction(...)
  *
- * Also hosts a dynamically registered unlock/screen-off receiver for Z.I.O's optional
+ * Also hosts a dynamically registered unlock/screen-off receiver for VYOM's optional
  * Auto-Wake on Unlock (10s window) feature (Android 14+ compliant).
  *
  * All dispatchGesture / performGlobalAction calls are marshaled onto the Main Thread and
@@ -215,7 +215,7 @@ class ZioGestureAccessibilityService : AccessibilityService() {
             val fallbackService = if (targetService == null) ScreenControlBus.currentService() else null
             if (targetService == null && fallbackService == null) {
                 Log.w(TAG, "performTap skipped: Accessibility Service not connected (instance == null)")
-                notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                 return false
             }
             runOnMain {
@@ -228,7 +228,7 @@ class ZioGestureAccessibilityService : AccessibilityService() {
                     val fb = ScreenControlBus.currentService()
                     if (fb == null) {
                         Log.w(TAG, "performTap skipped on main thread: instance == null")
-                        notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                        notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                     } else {
                         val (cx, cy) = clampPoint(fb, x, y)
                         val path = Path().apply { moveTo(cx, cy) }
@@ -246,7 +246,7 @@ class ZioGestureAccessibilityService : AccessibilityService() {
             val fallbackService = if (targetService == null) ScreenControlBus.currentService() else null
             if (targetService == null && fallbackService == null) {
                 Log.w(TAG, "performLongPress skipped: Accessibility Service not connected (instance == null)")
-                notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                 return false
             }
             runOnMain {
@@ -258,7 +258,7 @@ class ZioGestureAccessibilityService : AccessibilityService() {
                 } else {
                     val fb = ScreenControlBus.currentService()
                     if (fb == null) {
-                        notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                        notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                     } else {
                         val (cx, cy) = clampPoint(fb, x, y)
                         val path = Path().apply { moveTo(cx, cy) }
@@ -282,7 +282,7 @@ class ZioGestureAccessibilityService : AccessibilityService() {
             val fallbackService = if (targetService == null) ScreenControlBus.currentService() else null
             if (targetService == null && fallbackService == null) {
                 Log.w(TAG, "performSwipe skipped: Accessibility Service not connected (instance == null)")
-                notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                 return false
             }
             runOnMain {
@@ -298,7 +298,7 @@ class ZioGestureAccessibilityService : AccessibilityService() {
                 } else {
                     val fb = ScreenControlBus.currentService()
                     if (fb == null) {
-                        notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                        notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                     } else {
                         val (sx, sy) = clampPoint(fb, startX, startY)
                         val (ex, ey) = clampPoint(fb, endX, endY)
@@ -320,7 +320,7 @@ class ZioGestureAccessibilityService : AccessibilityService() {
             val fallbackService = if (targetService == null) ScreenControlBus.currentService() else null
             if (targetService == null && fallbackService == null) {
                 Log.w(TAG, "performDoubleTap skipped: Accessibility Service not connected (instance == null)")
-                notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                 return false
             }
             runOnMain {
@@ -356,7 +356,7 @@ class ZioGestureAccessibilityService : AccessibilityService() {
         ): Boolean {
             val ctx = instance ?: ScreenControlBus.currentService() ?: run {
                 Log.w(TAG, "performScroll skipped: Accessibility Service not connected")
-                notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                 return false
             }
             val (w, h) = getRealScreenBounds(ctx)
@@ -410,14 +410,14 @@ class ZioGestureAccessibilityService : AccessibilityService() {
             val fallbackService = if (targetService == null) ScreenControlBus.currentService() else null
             if (targetService == null && fallbackService == null) {
                 Log.w(TAG, "perform$label skipped: Accessibility Service not connected (instance == null)")
-                notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                 return false
             }
             runOnMain {
                 val svc = instance ?: ScreenControlBus.currentService()
                 if (svc == null) {
                     Log.w(TAG, "perform$label skipped on main thread: instance == null")
-                    notifyFailure(appContext, "Enable Z.I.O Air Gesture Clicker in Accessibility Settings")
+                    notifyFailure(appContext, "Enable VYOM Air Gesture Clicker in Accessibility Settings")
                 } else {
                     val ok = try {
                         svc.performGlobalAction(action)

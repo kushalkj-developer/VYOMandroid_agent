@@ -240,7 +240,7 @@ class AutoWakeOverlayPill(
 
         when (snapshot.state) {
             AutoWakeState.ACTIVE_LIVE -> {
-                label.text = "Z.I.O LIVE"
+                label.text = "VYOM LIVE"
                 label.setTextColor(Color.parseColor("#FFFFD54F"))
                 mic.visibility = View.GONE
                 hand.visibility = View.GONE
@@ -253,9 +253,9 @@ class AutoWakeOverlayPill(
                 val readyFallback = snapshot.backgroundBlockedNote.isNotBlank() ||
                     (!snapshot.voiceListeningActive && !snapshot.handWatchingActive)
                 label.text = if (readyFallback) {
-                    "Z.I.O Ready • ${sec}s"
+                    "VYOM Ready • ${sec}s"
                 } else {
-                    "Z.I.O • ${sec}s"
+                    "VYOM • ${sec}s"
                 }
                 label.setTextColor(Color.parseColor("#FFF5E6C8"))
                 mic.visibility = if (snapshot.voiceListeningActive) View.VISIBLE else View.GONE

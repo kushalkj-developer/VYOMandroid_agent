@@ -44,7 +44,7 @@ class LongTermMemoryAndHistoryTest {
 
         val original = ActiveChatSession(
             sessionId = "session-123",
-            rollingSummary = "User: Hi | Z.I.O: Hello, Sir.",
+            rollingSummary = "User: Hi | VYOM: Hello, Sir.",
             turns = listOf(
                 ChatTurn(id = "t1", sessionId = "session-123", role = "user", text = "What is Kotlin?", timestampMillis = 100L),
                 ChatTurn(id = "t2", sessionId = "session-123", role = "model", text = "A modern JVM and Android language.", timestampMillis = 101L),

@@ -39,7 +39,7 @@ object EpisodicMemoryEngine {
         "about", "what", "when", "where", "which", "who", "how", "why", "can",
         "please", "tell", "give", "show", "make", "into", "just", "like", "know",
         "there", "their", "they", "them", "then", "than", "also", "some", "more",
-        "very", "much", "good", "hey", "zio", "jarvis", "okay", "sure", "thanks",
+        "very", "much", "good", "hey", "vyom", "jarvis", "okay", "sure", "thanks",
     )
 
     private val PREFERENCE_REGEXES = listOf(

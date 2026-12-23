@@ -31,7 +31,7 @@ data class QuickCallContact(
 }
 
 /**
- * Manages up to 6 Quick-Call Speed Dial contacts for the Z.I.O Control Deck Home Screen Widget
+ * Manages up to 6 Quick-Call Speed Dial contacts for the VYOM Control Deck Home Screen Widget
  * and mirrors quick-toggle actions back into VoiceEngineViewModel.
  */
 object QuickCallContactsStore {

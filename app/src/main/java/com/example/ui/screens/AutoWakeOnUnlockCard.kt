@@ -325,6 +325,16 @@ fun AutoWakeOnUnlockCard(
                 }
             }
 
+            if (cfg.actionOnWake == AutoWakeAction.AIR_HAND_MOUSE || cfg.actionOnWake == AutoWakeAction.BOTH) {
+                HudSettingToggleRow(
+                    title = "Include Extra Air Gestures",
+                    subtitle = "Auto-enable Pinch Drag scroll/swipe, Back, Recents & Fist Home on unlock",
+                    checked = cfg.autoWakeExtraAirGestures,
+                    onCheckedChange = viewModel::setAutoWakeExtraAirGestures,
+                    tag = "auto_wake_extra_air_gestures_switch",
+                )
+            }
+
             HudSettingToggleRow(
                 title = stringResource(R.string.auto_wake_low_battery_title),
                 subtitle = stringResource(R.string.auto_wake_low_battery_desc),

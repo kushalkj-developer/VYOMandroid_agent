@@ -353,7 +353,7 @@ fun DocumentStudyBuddyScreen(
                         OutlinedTextField(
                             value = docQuestion,
                             onValueChange = { docQuestion = it },
-                            placeholder = { Text("Ask Z.I.O a question about this document...", color = TextMuted) },
+                            placeholder = { Text("Ask VYOM a question about this document...", color = TextMuted) },
                             singleLine = true,
                             colors = hudTextFieldColors(),
                             shape = CircleShape,

@@ -82,7 +82,7 @@ class TaskExecutionContext internal constructor(
 }
 
 /**
- * Coordinates multi-step Z.I.O background jobs (app macros, document summaries,
+ * Coordinates multi-step VYOM background jobs (app macros, document summaries,
  * notification digests, chained routines, webhooks) so they continue cleanly even if
  * Live Voice Mode ends, the user switches apps, or the screen locks.
  */

@@ -166,7 +166,7 @@ object RambleDictationEngine {
     fun copyToClipboardFallback(context: Context, cleanedText: String): Boolean {
         return try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-            cm.setPrimaryClip(ClipData.newPlainText("Z.I.O Dictation", cleanedText))
+            cm.setPrimaryClip(ClipData.newPlainText("VYOM Dictation", cleanedText))
             true
         } catch (_: Exception) {
             false

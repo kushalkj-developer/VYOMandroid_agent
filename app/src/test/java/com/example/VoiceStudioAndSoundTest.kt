@@ -98,7 +98,7 @@ class VoiceStudioAndSoundTest {
     @Test
     fun `tts payload injects selected voice name and extended voice json parses safely`() {
         val payload = GeminiDirectRestClient.buildTtsPayloadJson(
-            text = "Z.I.O online. Voice module calibrated.",
+            text = "VYOM online. Voice module calibrated.",
             voiceName = "Sulafat",
         )
         val root = JSONObject(payload)
@@ -207,10 +207,10 @@ class VoiceStudioAndSoundTest {
         assertEquals(0.35f, offlineParams.volumeScale, 0.001f)
         assertTrue(offlineParams.muteChimes)
 
-        val injected = VoiceStyleDeliveryEngine.injectStyleDirective("You are Z.I.O.", butler.geminiStyleDirective)
-        assertTrue(injected.startsWith("You are Z.I.O."))
+        val injected = VoiceStyleDeliveryEngine.injectStyleDirective("You are VYOM.", butler.geminiStyleDirective)
+        assertTrue(injected.startsWith("You are VYOM."))
         assertTrue(injected.contains("British RP"))
-        assertEquals("You are Z.I.O.", VoiceStyleDeliveryEngine.injectStyleDirective("You are Z.I.O.", "   "))
+        assertEquals("You are VYOM.", VoiceStyleDeliveryEngine.injectStyleDirective("You are VYOM.", "   "))
 
         val customGenerated = VoiceStyleDeliveryEngine.buildCustomDirective("Australian", "Playful", "Expressive", "")
         assertTrue(customGenerated.contains("Australian"))

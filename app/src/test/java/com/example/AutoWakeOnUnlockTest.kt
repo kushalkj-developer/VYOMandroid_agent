@@ -144,11 +144,11 @@ class AutoWakeOnUnlockTest {
     }
 
     @Test
-    fun `voice wake keyword matcher matches ZIO variants and rejects unrelated speech`() {
-        assertTrue(AutoWakePolicy.matchesWakeKeyword("Z.I.O"))
-        assertTrue(AutoWakePolicy.matchesWakeKeyword("Hey zio"))
-        assertTrue(AutoWakePolicy.matchesWakeKeyword("ok geo wake up"))
-        assertTrue(AutoWakePolicy.matchesWakeKeyword("zeo"))
+    fun `voice wake keyword matcher matches VYOM variants and rejects unrelated speech`() {
+        assertTrue(AutoWakePolicy.matchesWakeKeyword("VYOM"))
+        assertTrue(AutoWakePolicy.matchesWakeKeyword("Hey vyom"))
+        assertTrue(AutoWakePolicy.matchesWakeKeyword("ok viom wake up"))
+        assertTrue(AutoWakePolicy.matchesWakeKeyword("vyoom"))
         assertFalse(AutoWakePolicy.matchesWakeKeyword("check my calendar for tomorrow"))
         assertFalse(AutoWakePolicy.matchesWakeKeyword("open youtube"))
     }

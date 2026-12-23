@@ -23,7 +23,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * Foreground service keeping Z.I.O multi-step background tasks (macros, document analysis,
+ * Foreground service keeping VYOM multi-step background tasks (macros, document analysis,
  * notification digests, routines, webhooks) alive when Live Voice ends or the screen locks.
  */
 class BackgroundTaskService : Service() {
@@ -38,7 +38,7 @@ class BackgroundTaskService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val activeTitle = intent?.getStringExtra(EXTRA_TASK_TITLE)?.takeIf { it.isNotBlank() }
-            ?: "Running Z.I.O background task"
+            ?: "Running VYOM background task"
         val notification = buildOngoingNotification(this, activeTitle)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -131,9 +131,9 @@ class BackgroundTaskService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
                 val title = if (record.status == BackgroundTaskStatus.COMPLETED) {
-                    "Z.I.O Task Finished: ${record.title}"
+                    "VYOM Task Finished: ${record.title}"
                 } else {
-                    "Z.I.O Task Update: ${record.title}"
+                    "VYOM Task Update: ${record.title}"
                 }
                 val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS_ID)
                     .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
@@ -156,7 +156,7 @@ class BackgroundTaskService : Service() {
                     nm.createNotificationChannel(
                         NotificationChannel(
                             CHANNEL_ONGOING_ID,
-                            "Z.I.O Background Activity",
+                            "VYOM Background Activity",
                             NotificationManager.IMPORTANCE_LOW,
                         ),
                     )
@@ -165,7 +165,7 @@ class BackgroundTaskService : Service() {
                     nm.createNotificationChannel(
                         NotificationChannel(
                             CHANNEL_ALERTS_ID,
-                            "Z.I.O Task Completions",
+                            "VYOM Task Completions",
                             NotificationManager.IMPORTANCE_DEFAULT,
                         ),
                     )
@@ -176,7 +176,7 @@ class BackgroundTaskService : Service() {
         private fun buildOngoingNotification(context: Context, subtitle: String) =
             NotificationCompat.Builder(context, CHANNEL_ONGOING_ID)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle("Z.I.O Activity Manager")
+                .setContentTitle("VYOM Activity Manager")
                 .setContentText(subtitle)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

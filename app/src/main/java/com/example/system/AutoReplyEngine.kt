@@ -110,7 +110,7 @@ data class AutoReplyConfig(
     val excludedContacts: Set<String> = emptySet(),
 ) {
     companion object {
-        const val DEFAULT_TEMPLATE = "Hello, {user} is currently busy and will get back to you shortly. — Z.I.O"
+        const val DEFAULT_TEMPLATE = "Hello, {user} is currently busy and will get back to you shortly. — VYOM"
     }
 }
 
@@ -147,7 +147,7 @@ object AutoReplyEngine {
         "teacher", "sir", "madam", "ma'am", "doctor", "dr", "principal", "mentor",
     )
     private val AUTO_RESPONDER_HINTS = listOf(
-        "auto-reply", "auto reply", "out of office", "— z.i.o", "- z.i.o", "do not reply",
+        "auto-reply", "auto reply", "out of office", "— vyom", "- vyom", "do not reply",
     )
 
     fun senderCooldownKey(packageName: String, sender: String): String {
@@ -250,11 +250,11 @@ object AutoReplyEngine {
         val reasonClause = if (busyContext.isNotBlank()) "currently ${busyContext.trim()}" else "currently busy"
         return when (tier) {
             RelationshipTier.RESPECTFUL_CLOSE ->
-                "Warm regards — $displayUser is $reasonClause right now and will respond thoughtfully as soon as possible. — Z.I.O"
+                "Warm regards — $displayUser is $reasonClause right now and will respond thoughtfully as soon as possible. — VYOM"
             RelationshipTier.PROFESSIONAL ->
-                "Hello, thank you for reaching out. $displayUser is $reasonClause at the moment and will reply promptly once available. — Z.I.O"
+                "Hello, thank you for reaching out. $displayUser is $reasonClause at the moment and will reply promptly once available. — VYOM"
             RelationshipTier.FRIENDLY_CONCISE ->
-                "Hi! $displayUser is $reasonClause and will get back to you shortly. — Z.I.O"
+                "Hi! $displayUser is $reasonClause and will get back to you shortly. — VYOM"
         }
     }
 
@@ -277,13 +277,13 @@ object AutoReplyEngine {
         val ctxText = busyContext.trim().ifEmpty { "unavailable / focused" }
         return buildString {
             append("Draft a single short SMS/WhatsApp auto-reply (max 2 short sentences, plain text, no quotes, no markdown). ")
-            append("You are Z.I.O replying politely on behalf of $displayUser who is currently: $ctxText. ")
+            append("You are VYOM replying politely on behalf of $displayUser who is currently: $ctxText. ")
             append("$toneGuide ")
             append("Sender name: ${message.sender}. Incoming message: \"${message.text.take(240)}\". ")
             if (etiquette.neverRudeOrSlang) {
                 append("Avoid slang or rude phrasing. ")
             }
-            append("End concisely with \"— Z.I.O\" so the sender knows it was sent automatically.")
+            append("End concisely with \"— VYOM\" so the sender knows it was sent automatically.")
         }
     }
 

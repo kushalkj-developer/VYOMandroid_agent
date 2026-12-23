@@ -30,7 +30,7 @@ data class OnDeviceAiStatus(
  * (Prompt, Summarization, and Rewriting APIs via AICore on supported API 26+ devices).
  * Safely inspects feature availability (`AVAILABLE` / `DOWNLOADABLE` / `UNAVAILABLE`)
  * via reflection and handles `BUSY` or quota exceptions cleanly without crashing,
- * falling back to Z.I.O's deterministic local offline responder, extractive
+ * falling back to VYOM's deterministic local offline responder, extractive
  * summarizer, and etiquette-aware rewriter on unsupported devices/environments.
  */
 object OnDeviceAiProvider {
@@ -48,7 +48,7 @@ object OnDeviceAiProvider {
             return OnDeviceAiStatus(
                 availability = OnDeviceAiAvailability.STANDARD_OFFLINE_FALLBACK,
                 label = OnDeviceAiAvailability.STANDARD_OFFLINE_FALLBACK.badgeText,
-                detail = "API $sdk below 26; using Z.I.O local responder & extractive engine.",
+                detail = "API $sdk below 26; using VYOM local responder & extractive engine.",
                 apiLevel = sdk,
             )
         }
@@ -60,7 +60,7 @@ object OnDeviceAiProvider {
             return OnDeviceAiStatus(
                 availability = OnDeviceAiAvailability.STANDARD_OFFLINE_FALLBACK,
                 label = OnDeviceAiAvailability.STANDARD_OFFLINE_FALLBACK.badgeText,
-                detail = "AICore / ML Kit GenAI module not installed on this device; Z.I.O offline engine active.",
+                detail = "AICore / ML Kit GenAI module not installed on this device; VYOM offline engine active.",
                 apiLevel = sdk,
             )
         }
@@ -76,7 +76,7 @@ object OnDeviceAiProvider {
             FEATURE_DOWNLOADABLE -> OnDeviceAiStatus(
                 availability = OnDeviceAiAvailability.DOWNLOADABLE,
                 label = OnDeviceAiAvailability.DOWNLOADABLE.badgeText,
-                detail = "AICore model downloadable; using Z.I.O Standard Offline Fallback until ready.",
+                detail = "AICore model downloadable; using VYOM Standard Offline Fallback until ready.",
                 apiLevel = sdk,
             )
             FEATURE_DOWNLOADING -> OnDeviceAiStatus(
@@ -88,7 +88,7 @@ object OnDeviceAiProvider {
             else -> OnDeviceAiStatus(
                 availability = OnDeviceAiAvailability.STANDARD_OFFLINE_FALLBACK,
                 label = OnDeviceAiAvailability.STANDARD_OFFLINE_FALLBACK.badgeText,
-                detail = "Device AICore status unavailable; using Z.I.O local extractive & offline AI.",
+                detail = "Device AICore status unavailable; using VYOM local extractive & offline AI.",
                 apiLevel = sdk,
             )
         }

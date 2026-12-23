@@ -324,6 +324,8 @@ data class VoiceUiState(
     val lastBubbleNotice: String? = null,
     val airHandMouseState: AirHandMouseStatusSnapshot = AirHandMouseStatusSnapshot(),
     val autoWakeState: AutoWakeSnapshot = AutoWakeSnapshot(),
+    val vyomHubState: com.example.hub.VyomHubState = com.example.hub.VyomHubState(),
+    val pcAlertBanner: String = "",
     val settings: JarvisSettings = JarvisSettings(),
 ) {
     val isSimulating: Boolean

@@ -219,7 +219,7 @@ fun DesktopHandoffSubBranch(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                if (viewModel.copyTextToClipboard("Z.I.O Desktop Link", handoff.url)) {
+                                if (viewModel.copyTextToClipboard("VYOM Desktop Link", handoff.url)) {
                                     noticeText = copiedLabel
                                 }
                             },
@@ -242,7 +242,7 @@ fun DesktopHandoffSubBranch(
                             onClick = {
                                 WeatherNavigationClient.shareText(
                                     context,
-                                    "Z.I.O Desktop HUD",
+                                    "VYOM Desktop HUD",
                                     handoff.url,
                                 )
                             },
@@ -332,7 +332,7 @@ fun DesktopHandoffSubBranch(
                     OutlinedButton(
                         onClick = {
                             val json = viewModel.exportHandoffSnapshotJson()
-                            if (viewModel.copyTextToClipboard("Z.I.O HUD State", json)) {
+                            if (viewModel.copyTextToClipboard("VYOM HUD State", json)) {
                                 noticeText = copiedLabel
                             }
                         },

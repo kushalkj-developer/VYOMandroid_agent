@@ -33,7 +33,7 @@ object WidgetSyncBus {
 }
 
 /**
- * Resizable dark amber/gold Z.I.O Control Deck & Quick-Call Home Screen Widget.
+ * Resizable dark amber/gold VYOM Control Deck & Quick-Call Home Screen Widget.
  * Features Live Orb launch, Whisper Mode / Auto-Reply / Flashlight live toggles,
  * and up to 6 Quick-Call speed dial contacts.
  */

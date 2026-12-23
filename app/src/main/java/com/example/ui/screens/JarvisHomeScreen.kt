@@ -96,6 +96,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -310,7 +313,7 @@ fun JarvisHomeScreen(
                         Column {
                             Text(
                                 text = buildAnnotatedString {
-                                    withStyle(SpanStyle(color = Color.White)) { append("Z.I.O") }
+                                    withStyle(SpanStyle(color = Color.White)) { append("VYOM") }
                                 },
                                 style = MaterialTheme.typography.titleMedium,
                             )
@@ -448,6 +451,10 @@ fun JarvisHomeScreen(
                             color = palette.accent,
                         )
                     }
+                    PcHubStatusPill(
+                        online = state.vyomHubState.pcOnline,
+                        onClick = { viewModel.refreshVyomHubContext() },
+                    )
                     if (state.isEffectivelyOffline) {
                         HomeModePill(
                             text = stringResource(R.string.pill_offline),
@@ -511,6 +518,65 @@ fun JarvisHomeScreen(
                             trace = activeTrace,
                             onDismiss = { showTraceDialog = false },
                         )
+                    }
+                }
+
+                if (state.pcAlertBanner.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = CardDark.copy(alpha = 0.95f),
+                        border = BorderStroke(1.dp, palette.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 600.dp)
+                            .padding(top = 6.dp)
+                            .testTag("home_pc_alert_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Computer,
+                                    contentDescription = stringResource(R.string.pc_alert_title),
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.pc_alert_title),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = palette.primary,
+                                    )
+                                    Text(
+                                        text = state.pcAlertBanner,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.dismissPcAlertBanner() },
+                                modifier = Modifier.testTag("pc_alert_dismiss_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.error_dismiss_cd),
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1749,3 +1815,52 @@ private fun PendingMessageDraftCard(
         }
     }
 }
+
+@Composable
+private fun PcHubStatusPill(
+    online: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalOrbPalette.current
+    val dotColor = if (online) palette.accent else TextMuted
+    val borderColor = if (online) palette.accentBorderMed else BorderSubtle
+    val label = stringResource(if (online) R.string.pc_status_online else R.string.pc_status_offline)
+    val cd = stringResource(R.string.pc_status_badge_cd)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "$label. $cd" }
+            .testTag("home_pc_status_pill"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(MutedDark)
+                .border(1.dp, borderColor, CircleShape)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    letterSpacing = 0.8.sp,
+                ),
+                color = if (online) Color.White else TextMuted,
+                maxLines = 1,
+            )
+        }
+    }
+}
+

@@ -9,13 +9,13 @@ object WakeWordContract {
     const val PREFS_NAME = "jarvis_voice_prefs"
     const val KEY_WAKE_ENABLED = "wake_word_enabled"
     const val KEY_WAKE_PHRASE = "wake_word_phrase"
-    const val DEFAULT_WAKE_PHRASE = "Hey ZIO"
+    const val DEFAULT_WAKE_PHRASE = "Hey VYOM"
 
     const val EXTRA_WAKE_TRIGGERED = "com.example.voice.EXTRA_WAKE_TRIGGERED"
     const val EXTRA_WAKE_PHRASE = "com.example.voice.EXTRA_WAKE_PHRASE"
     const val EXTRA_WAKE_QUERY = "com.example.voice.EXTRA_WAKE_QUERY"
 
-    val PRESETS = listOf("Hey ZIO", "ZIO", "Hey Operator")
+    val PRESETS = listOf("Hey VYOM", "VYOM", "Hey Operator")
 }
 
 data class WakeTriggerEvent(
@@ -50,7 +50,7 @@ object WakeWordMatcher {
         "stop",
         "cancel",
         "goodbye",
-        "bye zio",
+        "bye vyom",
         "goodbye jarvis",
         "bye jarvis",
         "go to standby",

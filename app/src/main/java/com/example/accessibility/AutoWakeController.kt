@@ -47,6 +47,7 @@ object AutoWakeController {
     const val KEY_AUTO_WAKE_HAND_TRIGGER = "auto_wake_unlock_hand_trigger"
     const val KEY_AUTO_WAKE_ACTION = "auto_wake_unlock_action"
     const val KEY_AUTO_WAKE_SKIP_LOW_BATTERY = "auto_wake_unlock_skip_low_battery"
+    const val KEY_AUTO_WAKE_EXTRA_AIR_GESTURES = "auto_wake_unlock_extra_air_gestures"
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -94,6 +95,7 @@ object AutoWakeController {
                 prefs.getString(KEY_AUTO_WAKE_ACTION, AutoWakeAction.BOTH.name),
             ),
             skipWhenLowBattery = prefs.getBoolean(KEY_AUTO_WAKE_SKIP_LOW_BATTERY, true),
+            autoWakeExtraAirGestures = prefs.getBoolean(KEY_AUTO_WAKE_EXTRA_AIR_GESTURES, true),
         )
         _config.value = loaded
         return loaded
@@ -113,6 +115,7 @@ object AutoWakeController {
             .putBoolean(KEY_AUTO_WAKE_HAND_TRIGGER, normalized.handTriggerEnabled)
             .putString(KEY_AUTO_WAKE_ACTION, normalized.actionOnWake.name)
             .putBoolean(KEY_AUTO_WAKE_SKIP_LOW_BATTERY, normalized.skipWhenLowBattery)
+            .putBoolean(KEY_AUTO_WAKE_EXTRA_AIR_GESTURES, normalized.autoWakeExtraAirGestures)
             .apply()
         _config.value = normalized
     }
@@ -347,9 +350,14 @@ object AutoWakeController {
         var handStarted = false
         startedAirMouseForWakeWindow = false
         if (wantHand) {
+            val forceExtra = cfg.autoWakeExtraAirGestures
             AirHandMouseController.loadConfigFromPrefs(context)
             try {
-                handStarted = AirHandMouseController.startAirHandMouse(context, forWakeWindow = true)
+                handStarted = AirHandMouseController.startAirHandMouse(
+                    context = context,
+                    forWakeWindow = true,
+                    forceExtraGestures = if (forceExtra) true else null,
+                )
                 startedAirMouseForWakeWindow = handStarted
             } catch (e: SecurityException) {
                 Log.w(TAG, "Air Hand Mouse unlock start denied (SecurityException): ${e.message}")
@@ -504,7 +512,7 @@ object AutoWakeController {
             keepExistingAirMouse = keepRunningAirMouse || wasAirMouseWakeOwned,
         )
 
-        // Swap pill briefly to "Z.I.O LIVE", then settle cleanly to IDLE
+        // Swap pill briefly to "VYOM LIVE", then settle cleanly to IDLE
         val dismiss = Runnable {
             pillOverlay?.hide()
             lastWindowEndedElapsedMs = SystemClock.elapsedRealtime()
@@ -579,12 +587,18 @@ object AutoWakeController {
     }
 
     private fun startAirMouse(context: Context, keepExisting: Boolean = false) {
+        val forceExtra = if (_config.value.autoWakeExtraAirGestures) true else null
         if (keepExisting && (AirHandMouseController.state.value.running || AirHandMouseController.state.value.enabled)) {
-            // Seamlessly keep the existing AirCursorOverlayService running without resetting tracker or CameraX.
+            // Seamlessly keep the existing AirCursorOverlayService running while enforcing Extra Air Gestures if configured.
+            AirHandMouseController.promoteRunningServiceToLive(context, forceExtraGestures = forceExtra)
             return
         }
         if (!AirHandMouseController.state.value.running) {
-            AirHandMouseController.startAirHandMouse(context, forWakeWindow = false)
+            AirHandMouseController.startAirHandMouse(
+                context = context,
+                forWakeWindow = false,
+                forceExtraGestures = forceExtra,
+            )
         }
     }
 

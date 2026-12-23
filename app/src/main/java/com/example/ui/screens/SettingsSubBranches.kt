@@ -433,7 +433,7 @@ fun PersonaMemorySubBranch(
                 )
                 HudSettingToggleRow(
                     title = "Continue Last Chat on Open",
-                    subtitle = "Reload your active conversation thread when opening or waking Z.I.O.",
+                    subtitle = "Reload your active conversation thread when opening or waking VYOM.",
                     checked = settings.continueLastChatOnOpen,
                     onCheckedChange = viewModel::setContinueLastChatOnOpen,
                     tag = "memory_continue_last_switch",

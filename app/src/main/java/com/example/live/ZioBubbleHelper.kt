@@ -59,7 +59,7 @@ object ZioBubbleHelper {
         if (!hasNotifPerm) {
             return BubblePublishResult(
                 published = false,
-                message = "Grant Notification permission first so Z.I.O can dock a system bubble.",
+                message = "Grant Notification permission first so VYOM can dock a system bubble.",
             )
         }
 
@@ -69,15 +69,15 @@ object ZioBubbleHelper {
 
         val icon = IconCompat.createWithResource(context, R.mipmap.ic_launcher)
         val person = Person.Builder()
-            .setName("Z.I.O")
+            .setName("VYOM")
             .setIcon(icon)
             .setImportant(true)
             .build()
 
         val bubbleIntent = buildBubbleLaunchIntent(context)
         val shortcut = ShortcutInfoCompat.Builder(context, BUBBLE_SHORTCUT_ID)
-            .setShortLabel("Z.I.O Bubble")
-            .setLongLabel("Z.I.O Floating Assistant")
+            .setShortLabel("VYOM Bubble")
+            .setLongLabel("VYOM Floating Assistant")
             .setIcon(icon)
             .setLongLived(true)
             .setPerson(person)
@@ -113,13 +113,13 @@ object ZioBubbleHelper {
 
         val notif = NotificationCompat.Builder(context, BUBBLE_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Z.I.O Floating HUD")
-            .setContentText("Tap to expand compact Z.I.O voice & chat bubble.")
+            .setContentTitle("VYOM Floating HUD")
+            .setContentText("Tap to expand compact VYOM voice & chat bubble.")
             .setShortcutId(BUBBLE_SHORTCUT_ID)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setStyle(
                 NotificationCompat.MessagingStyle(person)
-                    .setConversationTitle("Z.I.O Quick Bubble")
+                    .setConversationTitle("VYOM Quick Bubble")
                     .addMessage("Ready at your service.", System.currentTimeMillis(), person),
             )
             .setBubbleMetadata(bubbleMeta)
@@ -131,7 +131,7 @@ object ZioBubbleHelper {
             nm.notify(BUBBLE_NOTIF_ID, notif)
             BubblePublishResult(
                 published = true,
-                message = "Z.I.O docked as a floating bubble. Tap the edge bubble anytime.",
+                message = "VYOM docked as a floating bubble. Tap the edge bubble anytime.",
             )
         } catch (e: Exception) {
             BubblePublishResult(
@@ -147,10 +147,10 @@ object ZioBubbleHelper {
             if (existing == null) {
                 val ch = NotificationChannel(
                     BUBBLE_CHANNEL_ID,
-                    "Z.I.O Floating Bubbles",
+                    "VYOM Floating Bubbles",
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply {
-                    description = "Interactive floating Z.I.O assistant bubbles."
+                    description = "Interactive floating VYOM assistant bubbles."
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         setAllowBubbles(true)
                     }

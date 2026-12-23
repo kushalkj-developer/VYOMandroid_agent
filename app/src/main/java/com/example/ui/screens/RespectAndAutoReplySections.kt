@@ -295,7 +295,7 @@ fun SmartAutoReplySettingsSection(
 
             HudSettingToggleRow(
                 title = "Only Reply When Busy Mode Is ON",
-                subtitle = "Safety guard so Z.I.O only replies automatically when Focus / Busy Mode is active",
+                subtitle = "Safety guard so VYOM only replies automatically when Focus / Busy Mode is active",
                 checked = cfg.onlyWhenBusyMode,
                 onCheckedChange = viewModel::setAutoReplyOnlyWhenBusyMode,
                 tag = "auto_reply_only_busy_switch",

@@ -148,7 +148,7 @@ object ZioA2uiSchema {
         return try {
             val root = JSONObject(rawJson)
             val container = root.optJSONObject("a2ui") ?: root
-            val title = container.optString("title", "").trim().take(80).ifEmpty { "Z.I.O HUD Card" }
+            val title = container.optString("title", "").trim().take(80).ifEmpty { "VYOM HUD Card" }
             val subtitle = container.optString("subtitle", "").trim().take(120)
             val rawBlocks = container.optJSONArray("blocks") ?: container.optJSONArray("components") ?: return null
 

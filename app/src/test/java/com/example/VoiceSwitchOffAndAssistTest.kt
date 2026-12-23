@@ -39,21 +39,21 @@ class VoiceSwitchOffAndAssistTest {
     fun `default switch off words match case-insensitively, with punctuation, and fuzzy typos`() {
         val defaults = SwitchOffWordContract.DEFAULT_PHRASES
         assertEquals(
-            listOf("Power off", "Switch off", "Sleep ZIO", "Go to sleep", "Goodbye ZIO", "Stop listening", "Standby"),
+            listOf("Power off", "Switch off", "Sleep VYOM", "Go to sleep", "Goodbye VYOM", "Stop listening", "Standby"),
             defaults,
         )
 
         // Exact & case-insensitive + punctuation
         assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("power off!"))
         assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("SWITCH OFF"))
-        assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("Sleep ZIO, please."))
+        assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("Sleep VYOM, please."))
         assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("Go to sleep"))
-        assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("goodbye zio"))
+        assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("goodbye vyom"))
         assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("Stop listening."))
         assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("standby"))
 
         // Fuzzy ASR mistakes & phonetic alias
-        assertEquals("Sleep ZIO", SwitchOffWordMatcher.findMatchingSwitchOffWord("sleep geo"))
+        assertEquals("Sleep VYOM", SwitchOffWordMatcher.findMatchingSwitchOffWord("sleep viom"))
         assertEquals("Power off", SwitchOffWordMatcher.findMatchingSwitchOffWord("power of"))
         assertEquals("Go to sleep", SwitchOffWordMatcher.findMatchingSwitchOffWord("go to slep"))
 

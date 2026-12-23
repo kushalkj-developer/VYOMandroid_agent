@@ -564,7 +564,7 @@ fun AppearanceAudioSubBranch(
 
                 HudSettingToggleRow(
                     title = "Show Live Subtitle Pill Above Orb",
-                    subtitle = "Display a compact 1-line translucent caption of what Z.I.O hears or is saying",
+                    subtitle = "Display a compact 1-line translucent caption of what VYOM hears or is saying",
                     checked = settings.showLiveSubtitlePill,
                     onCheckedChange = viewModel::setShowLiveSubtitlePill,
                     tag = "floating_orb_subtitle_switch",

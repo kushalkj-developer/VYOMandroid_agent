@@ -17,7 +17,7 @@ data class WebhookConfig(
     val url: String = "",
     val method: String = "POST",
     val headersJson: String = "",
-    val bodyTemplate: String = """{"source":"Z.I.O","command":"{{input}}","trigger":"{{trigger}}"}""",
+    val bodyTemplate: String = """{"source":"VYOM","command":"{{input}}","trigger":"{{trigger}}"}""",
     val timeoutSeconds: Int = 8,
 ) {
     fun toJsonObject(): JSONObject = JSONObject().apply {
@@ -41,7 +41,7 @@ data class WebhookConfig(
                 headersJson = obj.optString("headersJson", ""),
                 bodyTemplate = obj.optString(
                     "bodyTemplate",
-                    """{"source":"Z.I.O","command":"{{input}}","trigger":"{{trigger}}"}""",
+                    """{"source":"VYOM","command":"{{input}}","trigger":"{{trigger}}"}""",
                 ),
                 timeoutSeconds = obj.optInt("timeoutSeconds", 8).coerceIn(2, 30),
             )
@@ -203,7 +203,7 @@ object WebhookBridgeEngine {
                 }
                 val payload = renderBodyTemplate(
                     template = config.bodyTemplate.ifBlank {
-                        """{"source":"Z.I.O","command":"{{input}}","trigger":"{{trigger}}"}"""
+                        """{"source":"VYOM","command":"{{input}}","trigger":"{{trigger}}"}"""
                     },
                     commandText = commandText,
                     triggerText = ruleTrigger,

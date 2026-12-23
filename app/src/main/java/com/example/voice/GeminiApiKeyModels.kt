@@ -1,7 +1,7 @@
 package com.example.voice
 
 /**
- * Controls how Z.I.O chooses between the user's personal Gemini API key and the built-in
+ * Controls how VYOM chooses between the user's personal Gemini API key and the built-in
  * keyless Firebase AI Logic backend.
  */
 enum class ApiEngineMode(

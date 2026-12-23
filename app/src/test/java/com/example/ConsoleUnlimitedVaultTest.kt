@@ -35,7 +35,7 @@ class ConsoleUnlimitedVaultTest {
 
         val hugeContent = buildString {
             repeat(5_000) { idx ->
-                append("Line $idx: Z.I.O Unlimited Text Vault verifies lossless streaming storage without 1MB IPC crashes.\n")
+                append("Line $idx: VYOM Unlimited Text Vault verifies lossless streaming storage without 1MB IPC crashes.\n")
             }
         }
         assertTrue("Expected > 400KB test payload", hugeContent.toByteArray(Charsets.UTF_8).size > 400_000)

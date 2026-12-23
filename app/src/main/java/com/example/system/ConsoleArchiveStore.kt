@@ -23,7 +23,7 @@ enum class ConsoleCategory(val label: String) {
     NOTE("NOTES"),
     VOICE("VOICE"),
     CHAT("CHAT"),
-    REPLY("Z.I.O"),
+    REPLY("VYOM"),
     VISION("VISION"),
     SYSTEM("SYS"),
     ;
@@ -41,7 +41,7 @@ enum class ConsoleCategory(val label: String) {
 enum class ConsoleEntryKind(val label: String) {
     VOICE_INPUT("VOICE"),
     TEXT_INPUT("TEXT"),
-    JARVIS_REPLY("Z.I.O"),
+    JARVIS_REPLY("VYOM"),
     VISION("VISION"),
     NOTE("NOTES"),
     SYSTEM("SYS"),
@@ -461,7 +461,7 @@ object ConsoleArchiveCodec {
 }
 
 /**
- * File-backed Unlimited Text Vault for Z.I.O's Console Archive.
+ * File-backed Unlimited Text Vault for VYOM's Console Archive.
  *
  * - Lightweight metadata + 240-char preview snippets live in `jarvis_console_archive.json`.
  * - Every entry's full UTF-8 body is streamed into its own file under

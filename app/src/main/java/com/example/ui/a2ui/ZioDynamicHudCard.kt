@@ -56,7 +56,7 @@ import com.example.ui.theme.VoidBlack
 
 /**
  * Interactive dark-obsidian + amber/gold A2UI card renderer for checklists,
- * telemetry grids, multi-step workflows, comparison tables, and safe Z.I.O action triggers.
+ * telemetry grids, multi-step workflows, comparison tables, and safe VYOM action triggers.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

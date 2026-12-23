@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">Z.I.O</string>
-    <string name="hud_brand_title">Z.I.O</string>
+    <string name="app_name">VYOM</string>
+    <string name="hud_brand_title">VYOM</string>
     <string name="hud_brand_subtitle">Zero Input Operator</string>
-    <string name="hero_title_prefix">Z.I.O </string>
+    <string name="hero_title_prefix">VYOM </string>
     <string name="hero_title_accent">Zero Input Operator</string>
     <string name="hero_subtitle">Zero Input Operator · Audio Reactive</string>
     <string name="status_standby">STANDBY</string>
@@ -23,51 +23,51 @@
     <string name="btn_linking">Linking…</string>
     <string name="btn_demo_signal">Start Demo Signal</string>
     <string name="btn_stop_demo">Stop Demo</string>
-    <string name="ask_jarvis_hint">Type a quick command for Z.I.O…</string>
+    <string name="ask_jarvis_hint">Type a quick command for VYOM…</string>
     <string name="cd_ask_keyboard">Type a command</string>
     <string name="cd_send_query">Send command</string>
     <string name="transcript_header">Transcript // Live Feed</string>
     <string name="transcript_badge_supported">Android Speech API</string>
     <string name="transcript_badge_unavailable">Recognizer N/A</string>
-    <string name="transcript_placeholder">Awaiting voice input — Z.I.O is standing by…</string>
+    <string name="transcript_placeholder">Awaiting voice input — VYOM is standing by…</string>
     <string name="transcript_clear_desc">Clear transcript</string>
     <string name="mic_unavailable_toast">Microphone unavailable — running simulated voice input.</string>
-    <string name="cd_radar_emblem">Z.I.O radar emblem</string>
-    <string name="cd_voice_orb">Audio-reactive Z.I.O voice orb</string>
+    <string name="cd_radar_emblem">VYOM radar emblem</string>
+    <string name="cd_voice_orb">Audio-reactive VYOM voice orb</string>
     <string name="cd_waveform">Live audio waveform bars</string>
     <string name="cd_settings_open">Open settings</string>
     <string name="cd_back">Back to home</string>
     <string name="settings_title">Core Settings</string>
     <string name="settings_section_wake">Wake Word</string>
     <string name="settings_wake_toggle">Wake Word Detection</string>
-    <string name="settings_wake_toggle_desc">Listen while phone is unlocked and open Z.I.O when heard</string>
+    <string name="settings_wake_toggle_desc">Listen while phone is unlocked and open VYOM when heard</string>
     <string name="settings_wake_phrase_label">Custom Wake Phrase</string>
-    <string name="settings_wake_phrase_placeholder">Hey ZIO</string>
+    <string name="settings_wake_phrase_placeholder">Hey VYOM</string>
     <string name="settings_wake_save">Apply</string>
     <string name="settings_wake_reset">Reset</string>
     <string name="settings_wake_presets_label">Quick Presets</string>
     <string name="settings_wake_error_blank">Wake phrase cannot be empty</string>
     <string name="settings_wake_overlay_title">Auto-Open App Permission</string>
-    <string name="settings_wake_overlay_desc">Allow opening Z.I.O automatically from background when unlocked</string>
+    <string name="settings_wake_overlay_desc">Allow opening VYOM automatically from background when unlocked</string>
     <string name="settings_wake_overlay_granted">Granted</string>
     <string name="settings_wake_overlay_enable">Enable</string>
     <string name="settings_wake_unlocked_note">Active only when your phone is unlocked · Pauses automatically on lock</string>
     <string name="settings_wake_test_btn">Simulate Wake Trigger</string>
-    <string name="wake_channel_name">Z.I.O Wake Standby</string>
-    <string name="wake_alert_channel_name">Z.I.O Wake Alerts</string>
-    <string name="wake_notif_listening_title">Z.I.O Standby Active</string>
+    <string name="wake_channel_name">VYOM Wake Standby</string>
+    <string name="wake_alert_channel_name">VYOM Wake Alerts</string>
+    <string name="wake_notif_listening_title">VYOM Standby Active</string>
     <string name="wake_notif_listening_body">Listening while unlocked for “%1$s”</string>
     <string name="wake_notif_locked_body">Paused while device is locked</string>
     <string name="wake_notif_paused_body">Active listening in progress</string>
     <string name="wake_notif_detected_title">“%1$s” Detected</string>
-    <string name="wake_notif_detected_body">Tap to open Z.I.O</string>
+    <string name="wake_notif_detected_body">Tap to open VYOM</string>
     <string name="settings_section_conversation">Voice &amp; Conversation (TTS / STT)</string>
     <string name="settings_tts_toggle">Voice Output (Text-to-Speech)</string>
-    <string name="settings_tts_toggle_desc">Speak Z.I.O responses aloud in real time as Gemini streams</string>
+    <string name="settings_tts_toggle_desc">Speak VYOM responses aloud in real time as Gemini streams</string>
     <string name="settings_auto_listen">Hands-Free Follow-Up</string>
-    <string name="settings_auto_listen_desc">Automatically re-open the mic after Z.I.O finishes speaking</string>
+    <string name="settings_auto_listen_desc">Automatically re-open the mic after VYOM finishes speaking</string>
     <string name="settings_speech_rate">Voice Cadence Speed</string>
-    <string name="settings_speech_rate_desc">Tune how quickly Z.I.O speaks responses</string>
+    <string name="settings_speech_rate_desc">Tune how quickly VYOM speaks responses</string>
     <string name="speed_calm">0.9× Calm</string>
     <string name="speed_normal">1.0× Std</string>
     <string name="speed_crisp">1.1× Crisp</string>
@@ -92,10 +92,10 @@
     <string name="settings_section_telemetry">Live Telemetry</string>
     <string name="settings_section_transcript">Live Transcript</string>
 
-    <string name="device_admin_label">Z.I.O Core Security</string>
+    <string name="device_admin_label">VYOM Core Security</string>
     <string name="device_admin_desc">Allows voice-activated screen locking and intrusion attempt monitoring.</string>
-    <string name="device_admin_explanation">Z.I.O uses Device Admin strictly for hands-free screen lock (“Lock my phone”) and watching failed unlock attempts. No data-wipe policy is requested.</string>
-    <string name="device_admin_disable_warning">Deactivating Z.I.O Device Admin will disable voice screen locking and failed-unlock watch.</string>
+    <string name="device_admin_explanation">VYOM uses Device Admin strictly for hands-free screen lock (“Lock my phone”) and watching failed unlock attempts. No data-wipe policy is requested.</string>
+    <string name="device_admin_disable_warning">Deactivating VYOM Device Admin will disable voice screen locking and failed-unlock watch.</string>
 
     <string name="settings_section_device_admin">Device Admin &amp; Security</string>
     <string name="admin_status_active">ADMIN ACTIVE</string>
@@ -128,9 +128,9 @@
     <string name="admin_voice_commands_title">Voice Admin &amp; Hardware Commands</string>
     <string name="admin_voice_commands_list">“Lock my phone” · “Run security scan” · “Any failed unlocks?” · “Battery status” · “Turn on flashlight”</string>
 
-    <string name="quick_tile_label">Z.I.O</string>
+    <string name="quick_tile_label">VYOM</string>
     <string name="quick_tile_subtitle">Tap to speak</string>
-    <string name="cd_pick_vision_photo">Analyze a photo with Z.I.O</string>
+    <string name="cd_pick_vision_photo">Analyze a photo with VYOM</string>
 
     <string name="settings_section_branches">Feature Sub-Branches</string>
     <string name="branch_persona_title">Persona &amp; Memory</string>
@@ -155,7 +155,7 @@
     <string name="persona_tone_witty">Witty</string>
     <string name="persona_save_btn">Save Profile</string>
     <string name="memory_section_title">Saved Memory Bank</string>
-    <string name="memory_input_hint">Add a fact for Z.I.O to remember…</string>
+    <string name="memory_input_hint">Add a fact for VYOM to remember…</string>
     <string name="memory_add_btn">Remember</string>
     <string name="memory_clear_btn">Clear All Notes</string>
     <string name="memory_empty">No saved notes yet. Say “Remember …” or add one here.</string>
@@ -171,9 +171,9 @@
     <string name="skill_briefing_desc">Combines time, battery, security alerts, and saved memories in one report</string>
     <string name="skill_briefing_run_btn">Run Daily Briefing Now</string>
     <string name="skill_tile_title">Android Quick Settings Tile</string>
-    <string name="skill_tile_desc">Edit your Android pull-down shade and drag the “Z.I.O” tile in to summon voice mode from any app.</string>
+    <string name="skill_tile_desc">Edit your Android pull-down shade and drag the “VYOM” tile in to summon voice mode from any app.</string>
     <string name="skills_guide_title">All Voice Skill Commands</string>
-    <string name="skills_guide_list">“Open YouTube” · “Timer 5 minutes” · “Alarm 7:00 AM” · “Next track” · “Volume 70%” · “Open Wi-Fi” · “Good morning ZIO” · “Remember …” · “What did I ask you to remember?”</string>
+    <string name="skills_guide_list">“Open YouTube” · “Timer 5 minutes” · “Alarm 7:00 AM” · “Next track” · “Volume 70%” · “Open Wi-Fi” · “Good morning VYOM” · “Remember …” · “What did I ask you to remember?”</string>
 
     <string name="vision_toggle_title">Multimodal Photo Vision</string>
     <string name="vision_toggle_desc">Enable attaching photos or camera scans for spoken AI analysis</string>
@@ -182,7 +182,7 @@
     <string name="vision_pick_btn">Select Photo</string>
     <string name="vision_camera_btn">Scan Camera</string>
     <string name="vision_privacy_note">Uses Android Photo Picker &amp; system camera — zero broad storage permission required.</string>
-    <string name="cd_camera_scan">Capture camera photo for Z.I.O</string>
+    <string name="cd_camera_scan">Capture camera photo for VYOM</string>
 
     <string name="settings_group_intelligence">Intelligence &amp; Personalization</string>
     <string name="settings_group_device">Display, Audio &amp; Shortcuts</string>
@@ -217,32 +217,32 @@
     <string name="nav_dest_hint">Destination (e.g. Nearest airport, Coffee shop)</string>
     <string name="nav_go_btn">Navigate</string>
 
-    <string name="notif_listener_label">Z.I.O Alert Reader</string>
+    <string name="notif_listener_label">VYOM Alert Reader</string>
     <string name="notif_toggle_title">Notification Catch-Up</string>
     <string name="notif_toggle_desc">Allow saying “Read my notifications” or “Catch me up”</string>
     <string name="notif_access_title">Android Notification Access</string>
-    <string name="notif_access_desc">Required by Android so Z.I.O can read incoming alerts locally</string>
+    <string name="notif_access_desc">Required by Android so VYOM can read incoming alerts locally</string>
     <string name="notif_access_granted">Granted</string>
     <string name="notif_access_enable">Enable</string>
     <string name="notif_read_btn">Read Alerts Aloud</string>
     <string name="notif_clear_btn">Clear Feed</string>
     <string name="notif_empty">No notifications captured yet.</string>
 
-    <string name="widget_description">Quick Speak &amp; Daily Briefing Z.I.O HUD widget</string>
+    <string name="widget_description">Quick Speak &amp; Daily Briefing VYOM HUD widget</string>
     <string name="widget_subtitle_default">Tap Speak or Briefing</string>
     <string name="widget_speak_btn">SPEAK</string>
     <string name="widget_briefing_btn">BRIEFING</string>
     <string name="widget_pin_title">Home Screen Orb Widget</string>
-    <string name="widget_pin_desc">Pin a dark HUD Z.I.O card directly to your Android home screen for 1-tap Speak or Briefing.</string>
+    <string name="widget_pin_desc">Pin a dark HUD VYOM card directly to your Android home screen for 1-tap Speak or Briefing.</string>
     <string name="widget_pin_btn">Pin Widget to Home Screen</string>
     <string name="widget_pin_sent">Widget pin prompt requested on your launcher.</string>
-    <string name="widget_pin_unsupported">Long-press your Home Screen and choose Widgets -> Z.I.O to add it manually.</string>
+    <string name="widget_pin_unsupported">Long-press your Home Screen and choose Widgets -> VYOM to add it manually.</string>
     <string name="export_section_title">Share &amp; Export</string>
     <string name="export_notes_btn">Share Saved Notes</string>
     <string name="export_transcript_btn">Share Transcript</string>
     <string name="export_empty_notice">Nothing saved to share yet.</string>
 
-    <string name="auth_title">Z.I.O Cloud Link</string>
+    <string name="auth_title">VYOM Cloud Link</string>
     <string name="auth_subtitle">Sign in with Email or Google to sync your persona, saved voice memories, and routines across devices.</string>
     <string name="auth_google_btn">Sign in with Google</string>
     <string name="auth_signing_in">Authenticating…</string>
@@ -252,7 +252,7 @@
     <string name="auth_email_label">Email address</string>
     <string name="auth_password_label">Password</string>
     <string name="auth_email_submit_sign_in">Sign in with Email</string>
-    <string name="auth_email_submit_create">Create Z.I.O Account</string>
+    <string name="auth_email_submit_create">Create VYOM Account</string>
     <string name="auth_or_divider">OR</string>
     <string name="auth_continue_offline_btn">Continue Offline</string>
     <string name="auth_firebase_unavailable">Firebase Auth is unavailable or failed to initialize on this device. You can continue offline.</string>
@@ -260,6 +260,10 @@
     <string name="auth_error_short_password">Password must be at least 6 characters.</string>
     <string name="auth_cd_show_password">Show password</string>
     <string name="auth_cd_hide_password">Hide password</string>
+    <string name="auth_forgot_password">Forgot password?</string>
+    <string name="auth_sending_reset">Sending reset link…</string>
+    <string name="auth_reset_sent">If an Email/Password account exists for %1$s, a password reset link has been sent.</string>
+    <string name="auth_switch_to_create_hint">Create Account Instead</string>
     <string name="app_version_footer">Version %1$s (Build %2$d)</string>
 
     <string name="cloud_account_title">Connected Account</string>
@@ -327,7 +331,7 @@
     <string name="pill_desktop">DESKTOP</string>
 
     <string name="handoff_section_title">Multi-Device Desktop Handoff</string>
-    <string name="handoff_server_desc">Start a token-protected local Wi-Fi link to open the live Z.I.O HUD on any desktop browser and send commands back here.</string>
+    <string name="handoff_server_desc">Start a token-protected local Wi-Fi link to open the live VYOM HUD on any desktop browser and send commands back here.</string>
     <string name="handoff_start_btn">Start Desktop Handoff</string>
     <string name="handoff_stop_btn">Stop Handoff Server</string>
     <string name="handoff_clients_label">%1$d desktop client(s) connected</string>
@@ -346,7 +350,7 @@
     <string name="desk_dock_workspace_label">WORKSPACE HUD</string>
 
     <string name="live_mode_btn">LIVE</string>
-    <string name="live_mode_title">Z.I.O Live</string>
+    <string name="live_mode_title">VYOM Live</string>
     <string name="live_status_badge">LIVE</string>
     <string name="live_status_paused">PAUSED</string>
     <string name="live_status_muted">MIC MUTED</string>
@@ -355,12 +359,12 @@
     <string name="live_sharing_camera_badge">LIVE CAMERA</string>
     <string name="live_empty_prompt">Start speaking, type a message, share your camera or screen, or attach media to discuss live.</string>
     <string name="live_caption_you">YOU</string>
-    <string name="live_caption_jarvis">Z.I.O</string>
+    <string name="live_caption_jarvis">VYOM</string>
     <string name="live_mute_cd">Mute microphone</string>
     <string name="live_unmute_cd">Unmute microphone</string>
     <string name="live_pause_cd">Pause live session</string>
     <string name="live_resume_cd">Resume live session</string>
-    <string name="live_interrupt_cd">Interrupt Z.I.O.</string>
+    <string name="live_interrupt_cd">Interrupt VYOM.</string>
     <string name="live_camera_cd">Toggle live camera sharing</string>
     <string name="live_screen_cd">Toggle screen sharing</string>
     <string name="live_voice_settings_cd">Voice style and speed settings</string>
@@ -385,9 +389,9 @@
     <string name="live_card_open_maps">Open Maps</string>
     <string name="live_card_open_calendar">Add to Calendar</string>
     <string name="live_card_open_link">Open Link</string>
-    <string name="live_screen_channel_name">Z.I.O Live Screen Share</string>
+    <string name="live_screen_channel_name">VYOM Live Screen Share</string>
     <string name="live_screen_notif_title">Screen Sharing Active</string>
-    <string name="live_screen_notif_body">Sharing screen context with Z.I.O Live</string>
+    <string name="live_screen_notif_body">Sharing screen context with VYOM Live</string>
     <string name="live_camera_denied">Camera permission is needed for live camera sharing.</string>
     <string name="live_screen_denied">Screen share permission was declined.</string>
     <string name="live_file_too_large">File exceeds 15 MB limit for live discussion.</string>
@@ -408,7 +412,7 @@
     <string name="cd_live_attach">Attach image, file, or YouTube link</string>
     <string name="cd_live_mute_toggle">Toggle microphone mute</string>
     <string name="cd_live_pause_toggle">Pause or resume live session</string>
-    <string name="cd_live_barge_in">Interrupt Z.I.O.</string>
+    <string name="cd_live_barge_in">Interrupt VYOM.</string>
     <string name="cd_live_send">Send message</string>
     <string name="live_camera_permission_denied">Camera permission is required for live camera sharing.</string>
     <string name="live_screen_share_denied">Screen sharing permission was declined.</string>
@@ -416,7 +420,7 @@
     <string name="live_analyze_now">Analyze</string>
     <string name="live_stop_share">Stop</string>
     <string name="live_caption_idle_hint">Listening live — speak or type below…</string>
-    <string name="live_empty_title">Z.I.O Live Ready</string>
+    <string name="live_empty_title">VYOM Live Ready</string>
     <string name="live_empty_desc">Speak naturally, interrupt anytime, type, or share your camera, screen, files, or YouTube links.</string>
     <string name="live_attach_image">Image</string>
     <string name="live_type_hint">Speak or type…</string>
@@ -432,7 +436,7 @@
     <string name="neural_voice_title">Neural AI Voice (Gemini)</string>
     <string name="neural_voice_desc">Natural studio-quality voice via Gemini with automatic offline device TTS fallback</string>
     <string name="test_voice_btn">Test Voice</string>
-    <string name="voice_volume_muted_notice">Media volume is muted — turn up volume to hear Z.I.O.</string>
+    <string name="voice_volume_muted_notice">Media volume is muted — turn up volume to hear VYOM.</string>
 
     <string name="hub_tab_accessibility">Access</string>
     <string name="hub_tab_settings">Settings</string>
@@ -482,7 +486,7 @@
     <string name="console_delete_entry_cd">Delete this entry</string>
     <string name="console_share_branch_cd">Share this branch</string>
     <string name="console_empty_title">No Saved Console Data</string>
-    <string name="console_empty_desc">Every voice input, text chat, vision scan, Z.I.O reply, and unlimited pasted document is stored locally in fast file-backed vault blobs.</string>
+    <string name="console_empty_desc">Every voice input, text chat, vision scan, VYOM reply, and unlimited pasted document is stored locally in fast file-backed vault blobs.</string>
     <string name="console_no_matches">No entries match your filter.</string>
     <string name="console_delete_branch_title">Delete Sub-Branch?</string>
     <string name="console_delete_branch_body">Permanently delete “%1$s” and all %2$d saved entries?</string>
@@ -503,8 +507,8 @@
     <string name="console_vault_editor_desc">Type or paste huge text with live word, char, and KB/MB counters.</string>
     <string name="console_vault_import_title">Import Text / Code File</string>
     <string name="console_vault_import_desc">Stream-import .txt, .md, .kt, .py, .json, .log, or .csv files of any size.</string>
-    <string name="console_vault_share_tip_title">Android Share-to-Z.I.O</string>
-    <string name="console_vault_share_tip_desc">From Chrome, Gemini, WhatsApp, or any app, tap Share → Z.I.O to save straight into the Vault.</string>
+    <string name="console_vault_share_tip_title">Android Share-to-VYOM</string>
+    <string name="console_vault_share_tip_desc">From Chrome, Gemini, WhatsApp, or any app, tap Share → VYOM to save straight into the Vault.</string>
     <string name="console_vault_blank_branch">Start Blank Session Branch</string>
     <string name="console_reader_find_hint">Find in text…</string>
     <string name="console_reader_append">Append</string>
@@ -534,9 +538,9 @@
     <string name="autocorrect_toggle_title">Auto-Correct Spoken Words</string>
     <string name="autocorrect_toggle_desc">Automatically fix misheard words, contractions, and duplicate stutters before running commands</string>
     <string name="autocorrect_custom_title">Custom Word Fixes</string>
-    <string name="autocorrect_custom_desc">Map any word Z.I.O mishears to the exact word you meant</string>
+    <string name="autocorrect_custom_desc">Map any word VYOM mishears to the exact word you meant</string>
     <string name="autocorrect_heard_hint">Misheard word (e.g. geo)</string>
-    <string name="autocorrect_fix_hint">Correct word (e.g. ZIO)</string>
+    <string name="autocorrect_fix_hint">Correct word (e.g. VYOM)</string>
     <string name="autocorrect_add_btn">Add Fix</string>
     <string name="autocorrect_remove_cd">Remove custom word fix</string>
     <string name="autocorrect_empty">No custom word fixes yet. Built-in auto-correct is already active.</string>
@@ -557,7 +561,7 @@
     <string name="episodic_search_hint">Search saved episodic memories…</string>
     <string name="episodic_add_hint">Log a fact or preference manually…</string>
     <string name="episodic_add_btn">Store</string>
-    <string name="episodic_empty">No episodic memories captured yet. Chat or speak with Z.I.O to build long-term context.</string>
+    <string name="episodic_empty">No episodic memories captured yet. Chat or speak with VYOM to build long-term context.</string>
     <string name="episodic_no_matches">No episodic memories match your search.</string>
     <string name="episodic_delete_cd">Delete episodic memory</string>
     <string name="episodic_clear_btn">Clear Episodic Bank</string>
@@ -595,9 +599,9 @@
     <string name="draft_send_wa_btn">WhatsApp</string>
     <string name="draft_dismiss_cd">Dismiss message draft</string>
 
-    <string name="lock_screen_section_title">Z.I.O on Lock Screen</string>
-    <string name="lock_screen_access_title">Allow Z.I.O on Lock Screen</string>
-    <string name="lock_screen_access_desc">Let Z.I.O appear above your lock screen for quick hands-free access</string>
+    <string name="lock_screen_section_title">VYOM on Lock Screen</string>
+    <string name="lock_screen_access_title">Allow VYOM on Lock Screen</string>
+    <string name="lock_screen_access_desc">Let VYOM appear above your lock screen for quick hands-free access</string>
     <string name="lock_screen_comms_title">Calls &amp; Messages When Locked</string>
     <string name="lock_screen_comms_desc">Allow placing calls and drafting or sending messages without unlocking first</string>
 
@@ -616,14 +620,14 @@
     <string name="shopping_section_title">Shopping List</string>
     <string name="shopping_clear_btn">Clear Shopping List</string>
 
-    <string name="accessibility_service_label">Z.I.O Screen Control</string>
-    <string name="accessibility_service_desc">Allows Z.I.O to tap anywhere, scroll feeds, show numbered tap overlays, and voice-type safely into non-password fields when commanded.</string>
+    <string name="accessibility_service_label">VYOM Screen Control</string>
+    <string name="accessibility_service_desc">Allows VYOM to tap anywhere, scroll feeds, show numbered tap overlays, and voice-type safely into non-password fields when commanded.</string>
     <string name="screen_ctrl_section_title">Screen Control, Gestures &amp; Voice Typing</string>
     <string name="screen_ctrl_status_active">ACTIVE</string>
     <string name="screen_ctrl_status_disabled">SETUP REQUIRED</string>
     <string name="screen_ctrl_perm_title">Android Accessibility Service</string>
-    <string name="screen_ctrl_perm_desc_on">Z.I.O can inspect on-screen elements, scroll, tap coordinates, and inject voice typing.</string>
-    <string name="screen_ctrl_perm_desc_off">Enable Z.I.O Screen Control in Android Accessibility Settings to unlock hands-free taps, scrolling, and typing.</string>
+    <string name="screen_ctrl_perm_desc_on">VYOM can inspect on-screen elements, scroll, tap coordinates, and inject voice typing.</string>
+    <string name="screen_ctrl_perm_desc_off">Enable VYOM Screen Control in Android Accessibility Settings to unlock hands-free taps, scrolling, and typing.</string>
     <string name="screen_ctrl_open_settings_btn">Open Accessibility Settings</string>
     <string name="screen_ctrl_master_title">Hands-Free Screen Control</string>
     <string name="screen_ctrl_master_desc">Allow voice tapping, 4-way scrolling, number badges, search &amp; voice typing (password fields always blocked)</string>
@@ -662,7 +666,7 @@
     <string name="branch_api_engine_title">Gemini API &amp; Engine</string>
     <string name="branch_api_engine_desc">Manual Gemini API key, engine routing &amp; encrypted on-device storage</string>
     <string name="api_engine_section_mode">AI Engine Routing</string>
-    <string name="api_engine_mode_desc">Choose whether Z.I.O uses your personal Gemini API key, the built-in AI, or strictly requires your key.</string>
+    <string name="api_engine_mode_desc">Choose whether VYOM uses your personal Gemini API key, the built-in AI, or strictly requires your key.</string>
     <string name="api_engine_section_key">Personal Gemini API Key</string>
     <string name="api_engine_key_desc">Optional. Stored encrypted inside Android Keystore on this device and sent only in HTTPS headers to Google Gemini.</string>
     <string name="api_engine_key_label">Gemini API Key</string>
@@ -705,18 +709,18 @@
 
     <string name="default_assistant_section_title">Default Digital Assistant App</string>
     <string name="default_assistant_card_title">System Default Assistant</string>
-    <string name="default_assistant_card_desc">Make Z.I.O your default digital assistant app to summon via home button hold or voice trigger from any screen.</string>
+    <string name="default_assistant_card_desc">Make VYOM your default digital assistant app to summon via home button hold or voice trigger from any screen.</string>
     <string name="default_assistant_btn">Open Assistant Settings</string>
 
     <string name="wake_default_assistant_btn">Open Default Assistant Settings</string>
-    <string name="wake_default_assistant_desc">Set Z.I.O as your phone\'s Default Digital Assistant to invoke via power button long-press or corner swipe (Pixel, Samsung, Xiaomi, OnePlus, Realme). Zero standby mic usage.</string>
+    <string name="wake_default_assistant_desc">Set VYOM as your phone\'s Default Digital Assistant to invoke via power button long-press or corner swipe (Pixel, Samsung, Xiaomi, OnePlus, Realme). Zero standby mic usage.</string>
 
-    <string name="control_deck_widget_label">Z.I.O Quick-Call &amp; Control Deck</string>
+    <string name="control_deck_widget_label">VYOM Quick-Call &amp; Control Deck</string>
     <string name="control_deck_widget_desc">Quick-Call contacts alongside Live Orb, Whisper, Auto-Reply, and Flashlight toggles.</string>
     <string name="study_guard_title">Study Guard</string>
     <string name="live_interpreter_title">Live Interpreter</string>
     <string name="document_buddy_title">Doc Study Buddy</string>
-    <string name="bubble_activity_label">Z.I.O Floating Bubble</string>
+    <string name="bubble_activity_label">VYOM Floating Bubble</string>
     <string name="settings_a2ui_cards_title">Generative Interactive Cards (A2UI)</string>
     <string name="settings_a2ui_cards_desc">Render structured checklists, comparisons, steppers, and telemetry cards from Gemini replies.</string>
     <string name="settings_dock_bubble_btn">Dock as Floating Bubble</string>
@@ -733,7 +737,7 @@
     <string name="home_doc_buddy_chip">Doc Buddy</string>
     <string name="home_bubble_chip">Bubble</string>
 
-    <string name="gesture_accessibility_service_label">Z.I.O Air Gesture Clicker</string>
+    <string name="gesture_accessibility_service_label">VYOM Air Gesture Clicker</string>
     <string name="gesture_accessibility_service_desc">Enables Air Hand Mouse pinch-to-tap gestures anywhere on screen using Android Accessibility gesture dispatch.</string>
     <string name="air_mouse_section_title">Air Hand Mouse (Gesture Cursor)</string>
     <string name="air_mouse_title">Air Hand Mouse</string>
@@ -756,7 +760,7 @@
     <string name="air_mouse_model_missing">Model (~7.8 MB) downloads automatically once when enabled</string>
     <string name="air_mouse_model_downloading">Downloading Hand Landmarker model… %1$d%%</string>
     <string name="air_mouse_stop_action">Stop Air Mouse</string>
-    <string name="air_mouse_notif_title">Z.I.O Air Hand Mouse Active</string>
+    <string name="air_mouse_notif_title">VYOM Air Hand Mouse Active</string>
     <string name="air_mouse_notif_body">Tracking palm &amp; air gestures. Tap Stop to release camera.</string>
     <string name="air_mouse_extra_gestures_title">Extra Air Gestures (Pinch Drag &amp; Nav)</string>
     <string name="air_mouse_extra_gestures_desc">Pinch &amp; drag scroll/swipe, middle-pinch Back, ring-pinch Recents &amp; fist Home (Tap &amp; Hold always active)</string>
@@ -781,13 +785,13 @@
 
     <string name="auto_wake_section_title">Auto-Wake on Unlock (10s Window)</string>
     <string name="auto_wake_title">Auto-Wake on Unlock</string>
-    <string name="auto_wake_desc">Listen briefly after phone unlock for “Z.I.O” or a held hand gesture, then shut down cleanly if idle.</string>
+    <string name="auto_wake_desc">Listen briefly after phone unlock for “VYOM” or a held hand gesture, then shut down cleanly if idle.</string>
     <string name="auto_wake_toggle_title">Enable Auto-Wake on Unlock</string>
     <string name="auto_wake_toggle_desc">Arm a short countdown pill on unlock (skipped during calls, low battery, or 5s cooldown)</string>
     <string name="auto_wake_duration_label">Wake Window Duration</string>
     <string name="auto_wake_triggers_label">Trigger Sources</string>
-    <string name="auto_wake_trigger_voice">Voice (“Z.I.O”)</string>
-    <string name="auto_wake_trigger_hand">Hand Gesture (Open Palm or Pinch)</string>
+    <string name="auto_wake_trigger_voice">Voice (“VYOM”)</string>
+    <string name="auto_wake_trigger_hand">Hand Gesture (Air Mouse + Extra Gestures)</string>
     <string name="auto_wake_action_label">Action on Wake</string>
     <string name="auto_wake_low_battery_title">Skip When Battery Is Low</string>
     <string name="auto_wake_low_battery_desc">Automatically pause unlock wake below 15% battery</string>
@@ -797,4 +801,9 @@
     <string name="auto_wake_perm_mic">Microphone</string>
     <string name="auto_wake_perm_camera">Front Camera</string>
     <string name="auto_wake_battery_btn">Open App Battery Settings (Unrestricted)</string>
+
+    <string name="pc_status_online">PC Online</string>
+    <string name="pc_status_offline">PC Offline</string>
+    <string name="pc_status_badge_cd">PC connection status. Tap to refresh.</string>
+    <string name="pc_alert_title">Alert from PC</string>
 </resources>

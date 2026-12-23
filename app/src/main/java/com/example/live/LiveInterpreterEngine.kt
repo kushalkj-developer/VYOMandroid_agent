@@ -63,7 +63,7 @@ data class LiveInterpreterState(
 
 /**
  * Coordinates Two-Way Live Interpreter Mode: bilingual speech recognition ->
- * Gemini/offline translation respecting active Z.I.O etiquette -> spoken TTS
+ * Gemini/offline translation respecting active VYOM etiquette -> spoken TTS
  * in the listener's target locale.
  */
 class LiveInterpreterEngine(
@@ -363,9 +363,9 @@ class LiveInterpreterEngine(
 
     fun buildExportTranscriptText(): String {
         val cur = _state.value
-        if (cur.turns.isEmpty()) return "Z.I.O Live Interpreter Transcript (empty)"
+        if (cur.turns.isEmpty()) return "VYOM Live Interpreter Transcript (empty)"
         return buildString {
-            appendLine("Z.I.O Live Interpreter Transcript")
+            appendLine("VYOM Live Interpreter Transcript")
             appendLine("Languages: ${cur.userLanguage.displayName} <-> ${cur.partnerLanguage.displayName}")
             appendLine("---")
             cur.turns.forEach { t ->
