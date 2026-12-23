@@ -108,6 +108,7 @@ enum class SettingsSubBranch {
     PERFORMANCE_DIAGNOSTICS,
     GEMINI_API_ENGINE,
     CLOUD_SYNC,
+    VYOM_HUB,
 }
 
 @OptIn(ExperimentalLayoutApi::class)

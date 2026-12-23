@@ -20,25 +20,16 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import kotlin.coroutines.coroutineContext
 
-data class ParsedFunctionCall(
-    val name: String,
-    val args: Map<String, Any?>,
-    val id: String? = null,
-    val rawPartJson: String = "",
-)
-
 data class ParsedSseChunk(
     val textDelta: String,
     val sources: List<GroundingSource> = emptyList(),
     val finishReason: String? = null,
-    val functionCalls: List<ParsedFunctionCall> = emptyList(),
 )
 
 data class DirectStreamResult(
     val text: String,
     val sources: List<GroundingSource> = emptyList(),
     val finishReason: String? = null,
-    val functionCalls: List<ParsedFunctionCall> = emptyList(),
 )
 
 data class DirectTtsAudio(
@@ -233,7 +224,6 @@ object GeminiDirectRestClient {
         fileBytes: ByteArray? = null,
         fileMimeType: String? = null,
         useSearchGrounding: Boolean = false,
-        functionDeclarationsJson: JSONArray? = null,
         readTimeoutMs: Int = 45_000,
         onChunk: (delta: String, accumulated: String, sources: List<GroundingSource>) -> Unit,
     ): DirectStreamResult = withContext(Dispatchers.IO) {
@@ -259,27 +249,8 @@ object GeminiDirectRestClient {
             fileBytes = fileBytes,
             fileMimeType = fileMimeType,
             useSearchGrounding = useSearchGrounding,
-            functionDeclarationsJson = functionDeclarationsJson,
         )
 
-        streamGenerateContentFromPayload(
-            apiKey = cleanKey,
-            modelName = targetModel,
-            payload = payload,
-            readTimeoutMs = readTimeoutMs,
-            onChunk = onChunk,
-        )
-    }
-
-    suspend fun streamGenerateContentFromPayload(
-        apiKey: String,
-        modelName: String,
-        payload: String,
-        readTimeoutMs: Int = 45_000,
-        onChunk: (delta: String, accumulated: String, sources: List<GroundingSource>) -> Unit,
-    ): DirectStreamResult = withContext(Dispatchers.IO) {
-        val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
-        val targetModel = modelName.removePrefix("models/").trim()
         var conn: HttpURLConnection? = null
         try {
             val endpoint = URL("$BASE_URL/$targetModel:streamGenerateContent?alt=sse")
@@ -311,7 +282,6 @@ object GeminiDirectRestClient {
 
             val accumulated = StringBuilder()
             val sourcesMap = LinkedHashMap<String, GroundingSource>()
-            val collectedFunctionCalls = mutableListOf<ParsedFunctionCall>()
             var lastFinishReason: String? = null
 
             BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
@@ -326,9 +296,6 @@ object GeminiDirectRestClient {
                                 lastFinishReason = parsed.finishReason
                             }
                             parsed.sources.forEach { src -> sourcesMap.putIfAbsent(src.uri, src) }
-                            if (parsed.functionCalls.isNotEmpty()) {
-                                collectedFunctionCalls.addAll(parsed.functionCalls)
-                            }
                             if (parsed.textDelta.isNotEmpty()) {
                                 accumulated.append(parsed.textDelta)
                                 onChunk(
@@ -346,7 +313,6 @@ object GeminiDirectRestClient {
                 text = accumulated.toString(),
                 sources = sourcesMap.values.toList(),
                 finishReason = lastFinishReason,
-                functionCalls = collectedFunctionCalls,
             )
         } finally {
             conn?.disconnect()
@@ -401,7 +367,6 @@ object GeminiDirectRestClient {
         fileBytes: ByteArray? = null,
         fileMimeType: String? = null,
         useSearchGrounding: Boolean = false,
-        functionDeclarationsJson: JSONArray? = null,
     ): String {
         val contentsArr = JSONArray()
         val rawUsable = mutableListOf<Pair<String, JSONArray>>()
@@ -511,11 +476,6 @@ object GeminiDirectRestClient {
             put("contents", contentsArr)
             if (useSearchGrounding) {
                 put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-            } else if (functionDeclarationsJson != null && functionDeclarationsJson.length() > 0) {
-                put(
-                    "tools",
-                    JSONArray().put(JSONObject().put("functionDeclarations", functionDeclarationsJson)),
-                )
             }
             // Match thinkingConfig safely to models that support thinkingLevel.
             val lowerModel = modelName.lowercase(java.util.Locale.US)
@@ -581,28 +541,10 @@ object GeminiDirectRestClient {
             val first = candidates.optJSONObject(0) ?: return ParsedSseChunk("")
             val parts = first.optJSONObject("content")?.optJSONArray("parts")
             val textBuf = StringBuilder()
-            val functionCalls = mutableListOf<ParsedFunctionCall>()
             if (parts != null) {
                 for (i in 0 until parts.length()) {
                     val part = parts.optJSONObject(i) ?: continue
                     if (part.optBoolean("thought", false)) continue
-                    val fc = part.optJSONObject("functionCall")
-                    if (fc != null) {
-                        val name = fc.optString("name", "").trim()
-                        if (name.isNotEmpty()) {
-                            val argsMap = com.example.hub.VyomHubProtocol.jsonObjectToMap(fc.optJSONObject("args"))
-                            val id = fc.optString("id", "").takeIf { it.isNotBlank() }
-                            functionCalls.add(
-                                ParsedFunctionCall(
-                                    name = name,
-                                    args = argsMap,
-                                    id = id,
-                                    rawPartJson = part.toString(),
-                                ),
-                            )
-                        }
-                        continue
-                    }
                     val t = part.optString("text", "")
                     if (t.isNotEmpty()) textBuf.append(t)
                 }
@@ -625,7 +567,6 @@ object GeminiDirectRestClient {
                 textDelta = textBuf.toString(),
                 sources = sources,
                 finishReason = finishReason,
-                functionCalls = functionCalls,
             )
         } catch (_: Exception) {
             ParsedSseChunk("")

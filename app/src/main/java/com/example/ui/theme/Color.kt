@@ -25,6 +25,7 @@ val TextDim = Color(0xFF64748B)
 val TextFaint = Color(0xFF475569)
 
 val DestructiveRed = Color(0xFFFF4444)
+val SuccessGreen = Color(0xFF10B981)
 
 val BorderAmberSoft = Color(0x33FF8C00)   // rgba(255,140,0,0.20)
 val BorderAmberMed = Color(0x66FF8C00)    // rgba(255,140,0,0.40)

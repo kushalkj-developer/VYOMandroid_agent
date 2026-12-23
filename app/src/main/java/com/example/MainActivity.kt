@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.DisposableEffect
@@ -24,6 +25,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.admin.BiometricCommandGuard
@@ -34,6 +38,7 @@ import com.example.system.JarvisWidgetProvider
 import com.example.system.NfcContextTriggerEngine
 import com.example.system.ZioControlDeckWidgetProvider
 import com.example.system.ZioNfcDispatchActivity
+import com.example.hub.VyomHubViewModel
 import com.example.ui.screens.CloudAuthScreen
 import com.example.ui.screens.DeskDockScreen
 import com.example.ui.screens.DocumentStudyBuddyScreen
@@ -43,9 +48,11 @@ import com.example.ui.screens.JarvisHomeScreen
 import com.example.ui.screens.JarvisSettingsScreen
 import com.example.ui.screens.LiveInterpreterScreen
 import com.example.ui.screens.LiveVoiceScreen
+import com.example.ui.screens.VyomHubScreen
 import com.example.ui.theme.VoiceOrbTheme
 import com.example.voice.AssistSettingsHelper
 import com.example.voice.VoiceEngineViewModel
+import com.example.voice.VyomHubBridge
 import com.example.voice.WakeWordContract
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -84,6 +91,17 @@ class MainActivity : ComponentActivity() {
                 com.example.firebase.FirebaseInitializer.ensureInitialized(this@MainActivity)
             }
             var allowOfflineBypass by rememberSaveable { mutableStateOf(false) }
+            val vyomHubViewModel: VyomHubViewModel = viewModel()
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, vyomHubViewModel) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        vyomHubViewModel.ensureSocketConnected()
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
 
             if (firebaseReady) {
                 val auth = remember { Firebase.auth }
@@ -105,11 +123,17 @@ class MainActivity : ComponentActivity() {
                         LaunchedEffect(uid) {
                             voiceViewModel.attachCloudSyncSession()
                         }
-                        AuthenticatedZioApp(voiceViewModel = voiceViewModel)
+                        AuthenticatedZioApp(
+                            voiceViewModel = voiceViewModel,
+                            vyomHubViewModel = vyomHubViewModel,
+                        )
                     }
                 } else if (allowOfflineBypass) {
                     val voiceViewModel: VoiceEngineViewModel = viewModel()
-                    AuthenticatedZioApp(voiceViewModel = voiceViewModel)
+                    AuthenticatedZioApp(
+                        voiceViewModel = voiceViewModel,
+                        vyomHubViewModel = vyomHubViewModel,
+                    )
                 } else {
                     VoiceOrbTheme {
                         CloudAuthScreen(
@@ -126,7 +150,10 @@ class MainActivity : ComponentActivity() {
                 }
             } else if (allowOfflineBypass) {
                 val voiceViewModel: VoiceEngineViewModel = viewModel()
-                AuthenticatedZioApp(voiceViewModel = voiceViewModel)
+                AuthenticatedZioApp(
+                    voiceViewModel = voiceViewModel,
+                    vyomHubViewModel = vyomHubViewModel,
+                )
             } else {
                 VoiceOrbTheme {
                     CloudAuthScreen(
@@ -142,8 +169,44 @@ class MainActivity : ComponentActivity() {
     }
 
     @androidx.compose.runtime.Composable
-    private fun AuthenticatedZioApp(voiceViewModel: VoiceEngineViewModel) {
+    private fun AuthenticatedZioApp(
+        voiceViewModel: VoiceEngineViewModel,
+        vyomHubViewModel: VyomHubViewModel,
+    ) {
         val state by voiceViewModel.uiState.collectAsStateWithLifecycle()
+        val vyomHubState by vyomHubViewModel.uiState.collectAsStateWithLifecycle()
+
+        DisposableEffect(voiceViewModel, vyomHubViewModel) {
+            val bridge = object : VyomHubBridge {
+                override fun isConfigured(): Boolean = vyomHubViewModel.isConfigured()
+                override fun shouldHandleViaHub(query: String): Boolean = vyomHubViewModel.shouldHandleViaHub(query)
+                override fun shouldCheckBackendBeforeOutput(query: String, useSearchGrounding: Boolean): Boolean =
+                    vyomHubViewModel.shouldCheckBackendBeforeOutput(query, useSearchGrounding)
+                override fun buildSharedContextSnippet(): String = vyomHubViewModel.buildSharedContextSnippet()
+                override fun recordUserInput(userText: String) = vyomHubViewModel.recordUserInput(userText)
+                override fun recordAssistantReply(assistantReply: String) =
+                    vyomHubViewModel.recordAssistantReply(assistantReply)
+                override suspend fun refreshContextBeforeOutput(): Boolean =
+                    vyomHubViewModel.refreshContextBeforeOutput()
+                override suspend fun runHubTurn(
+                    prompt: String,
+                    checkBackendFirst: Boolean,
+                    userAlreadyRecorded: Boolean,
+                ): String = vyomHubViewModel.runVoiceOrbHubTurn(
+                    prompt = prompt,
+                    checkBackendFirst = checkBackendFirst,
+                    userAlreadyRecorded = userAlreadyRecorded,
+                )
+                override fun recordStandardTurn(userText: String, assistantReply: String) =
+                    vyomHubViewModel.recordExternalVoiceTurn(userText, assistantReply)
+            }
+            voiceViewModel.vyomHubBridge = bridge
+            onDispose {
+                if (voiceViewModel.vyomHubBridge === bridge) {
+                    voiceViewModel.vyomHubBridge = null
+                }
+            }
+        }
 
         LaunchedEffect(state.settings.allowOnLockScreen) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -202,6 +265,7 @@ class MainActivity : ComponentActivity() {
             var showFocusGuard by rememberSaveable { mutableStateOf(false) }
             var showInterpreter by rememberSaveable { mutableStateOf(false) }
             var showDocBuddy by rememberSaveable { mutableStateOf(false) }
+            var showVyomHub by rememberSaveable { mutableStateOf(false) }
             val autoDockEnabled by rememberUpdatedState(state.settings.autoDockOnCharge)
 
             LaunchedEffect(pendingSharedText, pendingSharedStreamUri, voiceViewModel) {
@@ -220,6 +284,7 @@ class MainActivity : ComponentActivity() {
                     showFocusGuard = false
                     showInterpreter = false
                     showDocBuddy = false
+                    showVyomHub = false
                     activeHubSection = HubSection.CONSOLE
                 } else if (sharedUri != null) {
                     pendingSharedStreamUri = null
@@ -235,6 +300,7 @@ class MainActivity : ComponentActivity() {
                     showFocusGuard = false
                     showInterpreter = false
                     showDocBuddy = false
+                    showVyomHub = false
                     activeHubSection = HubSection.CONSOLE
                 }
             }
@@ -248,6 +314,7 @@ class MainActivity : ComponentActivity() {
                             showFocusGuard = false
                             showInterpreter = false
                             showDocBuddy = false
+                            showVyomHub = false
                             showDeskDock = true
                         }
                     }
@@ -275,6 +342,7 @@ class MainActivity : ComponentActivity() {
                     showFocusGuard = false
                     showInterpreter = false
                     showDocBuddy = false
+                    showVyomHub = false
                 }
             }
             LaunchedEffect(voiceViewModel) {
@@ -284,6 +352,7 @@ class MainActivity : ComponentActivity() {
                     showFocusGuard = false
                     showInterpreter = false
                     showDocBuddy = false
+                    showVyomHub = false
                     showDeskDock = true
                 }
             }
@@ -294,6 +363,7 @@ class MainActivity : ComponentActivity() {
                     showFocusGuard = false
                     showInterpreter = false
                     showDocBuddy = false
+                    showVyomHub = false
                     showLiveMode = true
                 }
             }
@@ -304,6 +374,7 @@ class MainActivity : ComponentActivity() {
                     showLiveMode = false
                     showInterpreter = false
                     showDocBuddy = false
+                    showVyomHub = false
                     showFocusGuard = true
                 }
             }
@@ -314,6 +385,7 @@ class MainActivity : ComponentActivity() {
                     showLiveMode = false
                     showFocusGuard = false
                     showDocBuddy = false
+                    showVyomHub = false
                     showInterpreter = true
                 }
             }
@@ -324,6 +396,7 @@ class MainActivity : ComponentActivity() {
                     showLiveMode = false
                     showFocusGuard = false
                     showInterpreter = false
+                    showVyomHub = false
                     showDocBuddy = true
                 }
             }
@@ -335,6 +408,7 @@ class MainActivity : ComponentActivity() {
                     showFocusGuard = false
                     showInterpreter = false
                     showDocBuddy = false
+                    showVyomHub = false
                     showLiveMode = true
                 }
             }
@@ -348,6 +422,7 @@ class MainActivity : ComponentActivity() {
                         showFocusGuard = false
                         showInterpreter = false
                         showDocBuddy = false
+                        showVyomHub = false
                         moveTaskToBack(true)
                     }
                 }
@@ -391,6 +466,14 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                showVyomHub -> {
+                    BackHandler { showVyomHub = false }
+                    VyomHubScreen(
+                        viewModel = vyomHubViewModel,
+                        onOpenClassicOrb = { showVyomHub = false },
+                    )
+                }
+
                 activeHubSection != null -> {
                     JarvisSettingsScreen(
                         viewModel = voiceViewModel,
@@ -400,6 +483,12 @@ class MainActivity : ComponentActivity() {
                             showDeskDock = true
                         },
                         onBack = { activeHubSection = null },
+                        vyomHubViewModel = vyomHubViewModel,
+                        onOpenVyomHub = { tab ->
+                            vyomHubViewModel.selectTab(tab)
+                            activeHubSection = null
+                            showVyomHub = true
+                        },
                     )
                 }
 
@@ -411,6 +500,12 @@ class MainActivity : ComponentActivity() {
                         onOpenDeskDock = { showDeskDock = true },
                         onOpenLiveMode = { voiceViewModel.enterLiveMode() },
                         onOpenConsole = { activeHubSection = HubSection.CONSOLE },
+                        vyomHubState = vyomHubState,
+                        onOpenVyomHub = { tab ->
+                            vyomHubViewModel.selectTab(tab)
+                            showVyomHub = true
+                        },
+                        onDismissVyomToast = { vyomHubViewModel.dismissToast() },
                     )
                 }
             }

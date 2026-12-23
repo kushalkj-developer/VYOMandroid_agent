@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
 import androidx.compose.material.icons.rounded.Settings
@@ -96,7 +97,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.withStyle
@@ -104,6 +104,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.hub.VyomHubTab
+import com.example.hub.VyomHubUiState
 import com.example.ui.a2ui.ZioDynamicHudCard
 import com.example.ui.components.ActivityManagerBar
 import com.example.ui.components.AiErrorRecoveryCard
@@ -122,6 +124,7 @@ import com.example.ui.theme.DestructiveRed
 import com.example.ui.theme.LocalOrbPalette
 import com.example.ui.theme.MutedDark
 import com.example.ui.theme.SecondaryDark
+import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.TextBody
 import com.example.ui.theme.TextDim
 import com.example.ui.theme.TextMuted
@@ -145,6 +148,9 @@ fun JarvisHomeScreen(
     onOpenLiveMode: () -> Unit,
     onOpenConsole: () -> Unit,
     modifier: Modifier = Modifier,
+    vyomHubState: VyomHubUiState? = null,
+    onOpenVyomHub: (VyomHubTab) -> Unit = {},
+    onDismissVyomToast: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -422,10 +428,11 @@ fun JarvisHomeScreen(
                     else -> activePreset.name.uppercase(Locale.US).take(10)
                 }
 
-                Row(
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
                     modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp).padding(top = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 ) {
                     Box(
                         modifier = Modifier
@@ -451,10 +458,64 @@ fun JarvisHomeScreen(
                             color = palette.accent,
                         )
                     }
-                    PcHubStatusPill(
-                        online = state.vyomHubState.pcOnline,
-                        onClick = { viewModel.refreshVyomHubContext() },
-                    )
+                    if (vyomHubState != null) {
+                        val pcOnline = vyomHubState.deviceStatus.pcOnline
+                        val hubPillColor = when {
+                            !vyomHubState.hasSecret -> palette.accent
+                            pcOnline -> SuccessGreen
+                            else -> DestructiveRed
+                        }
+                        val hubPillText = when {
+                            !vyomHubState.hasSecret -> "VYOM HUB"
+                            pcOnline -> stringResource(R.string.vyom_hub_pc_online)
+                            else -> stringResource(R.string.vyom_hub_pc_offline)
+                        }.let { baseLabel ->
+                            if (vyomHubState.pendingSyncCount > 0) {
+                                "$baseLabel · ${vyomHubState.pendingSyncCount}Q"
+                            } else {
+                                baseLabel
+                            }
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    onOpenVyomHub(
+                                        if (vyomHubState.hasSecret) VyomHubTab.CHAT else VyomHubTab.SETTINGS,
+                                    )
+                                }
+                                .testTag("home_pc_hub_pill"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 32.dp)
+                                    .clip(CircleShape)
+                                    .background(hubPillColor.copy(alpha = 0.13f))
+                                    .border(1.dp, hubPillColor.copy(alpha = 0.5f), CircleShape)
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(hubPillColor),
+                                )
+                                Text(
+                                    text = hubPillText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        letterSpacing = 1.1.sp,
+                                    ),
+                                    color = hubPillColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                     if (state.isEffectivelyOffline) {
                         HomeModePill(
                             text = stringResource(R.string.pill_offline),
@@ -521,60 +582,43 @@ fun JarvisHomeScreen(
                     }
                 }
 
-                if (state.pcAlertBanner.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = CardDark.copy(alpha = 0.95f),
-                        border = BorderStroke(1.dp, palette.primary),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 600.dp)
-                            .padding(top = 6.dp)
-                            .testTag("home_pc_alert_banner"),
-                    ) {
-                        Row(
+                AnimatedVisibility(visible = vyomHubState?.toastBanner != null) {
+                    vyomHubState?.toastBanner?.let { toast ->
+                        Surface(
+                            color = CardDark.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (toast.isError) DestructiveRed else SuccessGreen.copy(alpha = 0.65f),
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .widthIn(max = 600.dp)
+                                .padding(top = 6.dp)
+                                .testTag("home_vyom_toast_banner"),
                         ) {
                             Row(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Computer,
-                                    contentDescription = stringResource(R.string.pc_alert_title),
-                                    tint = palette.primary,
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = if (toast.isError) DestructiveRed else SuccessGreen,
                                     modifier = Modifier.size(18.dp),
                                 )
-                                Column {
-                                    Text(
-                                        text = stringResource(R.string.pc_alert_title),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = palette.primary,
-                                    )
-                                    Text(
-                                        text = state.pcAlertBanner,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(toast.title, style = MaterialTheme.typography.labelMedium, color = TextBody)
+                                    Text(toast.message, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                                }
+                                IconButton(onClick = onDismissVyomToast) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.error_dismiss_cd),
+                                        tint = TextMuted,
                                     )
                                 }
-                            }
-                            IconButton(
-                                onClick = { viewModel.dismissPcAlertBanner() },
-                                modifier = Modifier.testTag("pc_alert_dismiss_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.error_dismiss_cd),
-                                    tint = TextMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
                             }
                         }
                     }
@@ -1815,52 +1859,3 @@ private fun PendingMessageDraftCard(
         }
     }
 }
-
-@Composable
-private fun PcHubStatusPill(
-    online: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalOrbPalette.current
-    val dotColor = if (online) palette.accent else TextMuted
-    val borderColor = if (online) palette.accentBorderMed else BorderSubtle
-    val label = stringResource(if (online) R.string.pc_status_online else R.string.pc_status_offline)
-    val cd = stringResource(R.string.pc_status_badge_cd)
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = "$label. $cd" }
-            .testTag("home_pc_status_pill"),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(MutedDark)
-                .border(1.dp, borderColor, CircleShape)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    letterSpacing = 0.8.sp,
-                ),
-                color = if (online) Color.White else TextMuted,
-                maxLines = 1,
-            )
-        }
-    }
-}
-

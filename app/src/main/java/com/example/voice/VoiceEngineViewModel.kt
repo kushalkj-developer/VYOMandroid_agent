@@ -224,7 +224,26 @@ import kotlin.math.sqrt
 
 private const val TAG = "VoiceEngineViewModel"
 
+interface VyomHubBridge {
+    fun isConfigured(): Boolean
+    fun shouldHandleViaHub(query: String): Boolean
+    fun shouldCheckBackendBeforeOutput(query: String, useSearchGrounding: Boolean): Boolean
+    fun buildSharedContextSnippet(): String
+    fun recordUserInput(userText: String)
+    fun recordAssistantReply(assistantReply: String)
+    suspend fun refreshContextBeforeOutput(): Boolean
+    suspend fun runHubTurn(
+        prompt: String,
+        checkBackendFirst: Boolean,
+        userAlreadyRecorded: Boolean,
+    ): String
+    fun recordStandardTurn(userText: String, assistantReply: String)
+}
+
 class VoiceEngineViewModel(application: Application) : AndroidViewModel(application) {
+
+    @Volatile
+    var vyomHubBridge: VyomHubBridge? = null
 
     private val prefs = application.getSharedPreferences(WakeWordContract.PREFS_NAME, Context.MODE_PRIVATE)
     private val initialSettings = loadSettings()
@@ -249,9 +268,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         prefs.getString(KEY_AVAILABLE_GEMINI_MODELS_JSON, null),
     )
     private val initialModelsLastRefreshed = prefs.getLong(KEY_MODELS_LAST_REFRESHED, 0L)
-    private val vyomHubClient = com.example.hub.VyomHubClient(
-        tokenProvider = { com.example.BuildConfig.VYOM_HUB_SECRET },
-    )
     private val assistantRepo = JarvisAssistantRepository(
         customApiKeyProvider = { apiKeyStore.loadKey() },
         engineModeProvider = { _uiState.value.settings.apiEngineMode },
@@ -261,11 +277,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         onModelsFetched = { fetched ->
             viewModelScope.launch(Dispatchers.Main.immediate) {
                 applyFetchedModels(fetched)
-            }
-        },
-        pcCommandExecutor = { action, params ->
-            vyomHubClient.sendPcCommand(action, params).getOrElse { err ->
-                err.message ?: "Failed to execute PC command."
             }
         },
     )
@@ -760,7 +771,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 publishCompanionSnapshot(st)
             }
         }
-        startVyomHubBridge()
         registerAmbientContextReceiver(application)
         viewModelScope.launch {
             BackgroundTaskOrchestrator.tasks.collect { list ->
@@ -5159,14 +5169,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             ""
         }
         val docBlock = DocumentStudyEngine.buildActiveContextBlock(queryForRecall)
-        val hubSnapshot = vyomHubClient.currentContext()
-        val hubBlock = if (vyomHubClient.isConfigured()) {
-            com.example.hub.VyomHubProtocol.formatContextForPrompt(hubSnapshot)
-        } else {
-            ""
-        }
+        val hubBlock = vyomHubBridge?.takeIf { it.isConfigured() }?.buildSharedContextSnippet().orEmpty()
         val mergedMemoryBlock = buildString {
             if (prepared.assembledMemoryContext.isNotBlank()) append(prepared.assembledMemoryContext)
+            if (hubBlock.isNotBlank()) {
+                if (isNotEmpty()) append("\n")
+                append(hubBlock)
+            }
             if (docBlock.isNotBlank()) {
                 if (isNotEmpty()) append("\n")
                 append(docBlock)
@@ -5186,7 +5195,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             customMasterPrompt = activeCustomPrompt,
             activeRulesBlock = prepared.assembledRulesContext,
             generativeHudCardsEnabled = state.settings.generativeHudCardsEnabled,
-            vyomHubContextBlock = hubBlock,
         )
     }
 
@@ -5267,6 +5275,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 lastCommandWasVoice = isVoice,
             )
         }
+        // Always record/queue every user input to Cloudflare vyom-hub (even local commands or when offline).
+        vyomHubBridge?.recordUserInput(cleaned)
 
         if (awaitingRambleSpeech) {
             awaitingRambleSpeech = false
@@ -5508,6 +5518,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             PipelineIntent.StandardQuery -> Unit
         }
 
+        if (vyomHubBridge?.shouldHandleViaHub(cleaned) == true) {
+            sendQueryToAi(transcriptDisplay = cleaned, aiPrompt = cleaned)
+            return
+        }
+
         val sNow = _uiState.value.settings
         val localCmd = VoiceDeviceCommandHandler.parse(
             rawUtterance = cleaned,
@@ -5568,7 +5583,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         appendTranscriptLine("You: $displayText")
         recordConsoleEntry(liveInputKind, displayText, isLiveSession = true)
-        postVyomHubMessageAsync("user", displayText)
+        vyomHubBridge?.recordUserInput(displayText)
         appendLiveMessage(sender = LiveMessageSender.USER, text = displayText, viaVoice = viaVoice, card = userCard)
         val streamingId = appendLiveMessage(sender = LiveMessageSender.JARVIS, text = "", isStreaming = true)
         activeLiveStreamingMsgId = streamingId
@@ -5617,8 +5632,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             if (useTts) beginVoiceStream()
 
             try {
-                if (vyomHubClient.isConfigured()) {
-                    kotlinx.coroutines.withTimeoutOrNull(2_500L) { vyomHubClient.fetchContext() }
+                if (vyomHubBridge?.shouldCheckBackendBeforeOutput(aiPrompt, decision.useSearchGrounding) == true &&
+                    vyomHubBridge?.isConfigured() == true
+                ) {
+                    vyomHubBridge?.refreshContextBeforeOutput()
                 }
                 val result = assistantRepo.streamLiveTurn(
                     prompt = effectiveAiPrompt,
@@ -5695,8 +5712,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 appendHistoryWithRetention(displayText, reply)
                 val cleanReply = SpeechTextChunker.cleanForSpeech(reply)
+                vyomHubBridge?.recordAssistantReply(cleanReply)
                 appendTranscriptLine("VYOM: $cleanReply")
-                postVyomHubMessageAsync("assistant", cleanReply)
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
@@ -5772,7 +5789,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         cancelIdleAutoOffTimer()
 
         appendTranscriptLine("You: $transcriptDisplay")
-        postVyomHubMessageAsync("user", transcriptDisplay)
         recordConsoleEntry(
             kind = if (lastTurnWasVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT,
             text = transcriptDisplay,
@@ -5837,10 +5853,42 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     null
                 }
 
-                if (vyomHubClient.isConfigured()) {
-                    kotlinx.coroutines.withTimeoutOrNull(2_500L) { vyomHubClient.fetchContext() }
+                val checkBackendFirst = vyomHubBridge?.shouldCheckBackendBeforeOutput(
+                    aiPrompt,
+                    decision.useSearchGrounding,
+                ) == true
+                val shouldRunViaHub = vyomHubBridge?.isConfigured() == true &&
+                    (checkBackendFirst || vyomHubBridge?.shouldHandleViaHub(aiPrompt) == true)
+                val hubResult = if (shouldRunViaHub && relayedResult == null) {
+                    try {
+                        val hubText = vyomHubBridge!!.runHubTurn(
+                            prompt = aiPrompt,
+                            checkBackendFirst = checkBackendFirst,
+                            userAlreadyRecorded = true,
+                        )
+                        _uiState.update { it.copy(assistantReply = hubText) }
+                        if (liveStreamingId != null) updateStreamingLiveMessage(liveStreamingId, hubText)
+                        if (useTts) {
+                            transitionToSpeaking()
+                            enqueueVoiceChunk(SpeechTextChunker.cleanForSpeech(hubText), flushExisting = true)
+                            anyChunkSpoken = true
+                        }
+                        StreamedAiResult(
+                            text = hubText,
+                            route = QueryRoute.FAST,
+                            modelName = "vyom-hub · gemini-4-hydrogen",
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Hub turn failed; falling back to direct reply", e)
+                        null
+                    }
+                } else {
+                    null
                 }
-                val result = relayedResult ?: assistantRepo.streamReply(
+
+                val result = relayedResult ?: hubResult ?: assistantRepo.streamReply(
                     userMessage = aiPrompt,
                     history = conversationHistory.toList(),
                     context = currentRuntimeContext(aiPrompt, matchedRule = matchedRule),
@@ -5922,8 +5970,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
                 val cleanReply = SpeechTextChunker.cleanForSpeech(reply)
                 captureEpisodicFromTurn(transcriptDisplay, cleanReply)
+                if (hubResult == null) {
+                    vyomHubBridge?.recordAssistantReply(cleanReply)
+                }
                 appendTranscriptLine("VYOM: $cleanReply")
-                postVyomHubMessageAsync("assistant", cleanReply)
                 recordConsoleEntry(
                     kind = ConsoleEntryKind.JARVIS_REPLY,
                     text = cleanReply,
@@ -8900,6 +8950,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         simulating = false
         thinkingNow = false
         appendTranscriptLine("VYOM: $replyText")
+        vyomHubBridge?.recordAssistantReply(replyText)
         recordConsoleEntry(
             kind = ConsoleEntryKind.JARVIS_REPLY,
             text = replyText,
@@ -10338,132 +10389,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         motionDriver.release()
         stop()
         handoffServer.stop()
-        vyomHubClient.release()
         networkMonitor.release()
         neuralTts.shutdown()
         ttsEngine.shutdown()
         super.onCleared()
-    }
-
-    private fun startVyomHubBridge() {
-        viewModelScope.launch {
-            vyomHubClient.state.collect { hubState ->
-                _uiState.update { it.copy(vyomHubState = hubState) }
-            }
-        }
-        viewModelScope.launch {
-            vyomHubClient.incomingPcMessages.collect { msg ->
-                handleIncomingPcMessage(msg)
-            }
-        }
-        viewModelScope.launch {
-            vyomHubClient.incomingMobileCommands.collect { cmd ->
-                handleIncomingMobileCommand(cmd)
-            }
-        }
-        vyomHubClient.startWebSocket()
-        refreshVyomHubContext()
-    }
-
-    fun refreshVyomHubContext() {
-        if (!vyomHubClient.isConfigured()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            vyomHubClient.fetchContext(limit = com.example.hub.VyomHubConfig.DEFAULT_CONTEXT_LIMIT)
-        }
-    }
-
-    fun dismissPcAlertBanner() {
-        _uiState.update { it.copy(pcAlertBanner = "") }
-    }
-
-    private fun postVyomHubMessageAsync(role: String, content: String) {
-        if (!vyomHubClient.isConfigured() || content.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            vyomHubClient.postMessage(role = role, content = content)
-        }
-    }
-
-    private fun handleIncomingPcMessage(msg: com.example.hub.VyomHubMessage) {
-        val sender = if (msg.role.equals("user", ignoreCase = true)) {
-            LiveMessageSender.USER
-        } else {
-            LiveMessageSender.JARVIS
-        }
-        val label = if (msg.role.equals("user", ignoreCase = true)) "PC" else "VYOM (PC)"
-        appendTranscriptLine("$label: ${msg.content}")
-        appendLiveMessage(sender = sender, text = "[PC] ${msg.content}")
-        recordConsoleEntry(
-            kind = if (sender == LiveMessageSender.USER) ConsoleEntryKind.TEXT_INPUT else ConsoleEntryKind.JARVIS_REPLY,
-            text = "[PC] ${msg.content}",
-            routeLabel = "PC-SYNC",
-        )
-    }
-
-    private fun handleIncomingMobileCommand(cmd: com.example.hub.VyomHubCommandPacket) {
-        when (cmd.action) {
-            "show_alert" -> {
-                val text = (cmd.params["message"] ?: cmd.params["text"] ?: cmd.params["title"])
-                    ?.toString()
-                    ?.trim()
-                    .orEmpty()
-                    .take(300)
-                if (text.isEmpty()) {
-                    vyomHubClient.sendCommandResult(
-                        commandId = cmd.id,
-                        to = cmd.from,
-                        ok = false,
-                        error = "show_alert requires message or text param.",
-                    )
-                    return
-                }
-                _uiState.update { it.copy(pcAlertBanner = text) }
-                ScreenControlBus.publishStep("PC Alert: ${text.take(80)}")
-                playHudSound(HudSoundCue.CONFIRM_TONE)
-                vyomHubClient.sendCommandResult(
-                    commandId = cmd.id,
-                    to = cmd.from,
-                    ok = true,
-                    result = "Alert displayed on mobile.",
-                )
-            }
-            "speak_text" -> {
-                val text = (cmd.params["text"] ?: cmd.params["message"])
-                    ?.toString()
-                    ?.trim()
-                    .orEmpty()
-                    .take(400)
-                if (text.isEmpty()) {
-                    vyomHubClient.sendCommandResult(
-                        commandId = cmd.id,
-                        to = cmd.from,
-                        ok = false,
-                        error = "speak_text requires text param.",
-                    )
-                    return
-                }
-                mainHandler.post {
-                    speakLocalReply(
-                        replyText = text,
-                        resumeListeningAfter = false,
-                        forceSpeak = true,
-                    )
-                }
-                vyomHubClient.sendCommandResult(
-                    commandId = cmd.id,
-                    to = cmd.from,
-                    ok = true,
-                    result = "Speaking text on mobile.",
-                )
-            }
-            else -> {
-                vyomHubClient.sendCommandResult(
-                    commandId = cmd.id,
-                    to = cmd.from,
-                    ok = false,
-                    error = "Unsupported mobile command '${cmd.action}'.",
-                )
-            }
-        }
     }
 
     companion object {

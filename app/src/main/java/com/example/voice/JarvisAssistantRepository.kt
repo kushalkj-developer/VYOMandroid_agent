@@ -2,19 +2,14 @@ package com.example.voice
 
 import android.graphics.Bitmap
 import android.util.Log
-import com.example.hub.VyomHubConfig
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.FunctionCallPart
-import com.google.firebase.ai.type.FunctionDeclaration
-import com.google.firebase.ai.type.FunctionResponsePart
 import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestOptions
 import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
@@ -26,17 +21,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.longOrNull
-import org.json.JSONArray
-import org.json.JSONObject
 
 private const val TAG = "JarvisAssistantRepo"
 private const val FAST_PRIMARY_TIMEOUT_MS = 12_000L
@@ -81,7 +65,6 @@ data class AssistantRuntimeContext(
     val customMasterPrompt: String = "",
     val activeRulesBlock: String = "",
     val generativeHudCardsEnabled: Boolean = true,
-    val vyomHubContextBlock: String = "",
 )
 
 data class StreamedAiResult(
@@ -298,7 +281,6 @@ class JarvisAssistantRepository(
     private val highModelProvider: () -> String = { "" },
     private val availableModelsProvider: () -> List<GeminiAvailableModel> = { emptyList() },
     private val onModelsFetched: (List<GeminiAvailableModel>) -> Unit = {},
-    private val pcCommandExecutor: (suspend (action: String, params: Map<String, Any?>) -> String)? = null,
 ) {
 
     private var cachedSignature: String? = null
@@ -384,9 +366,6 @@ class JarvisAssistantRepository(
         if (ctx.activeRulesBlock.isNotBlank()) {
             append(" ${ctx.activeRulesBlock}")
         }
-        if (ctx.vyomHubContextBlock.isNotBlank()) {
-            append(" ${ctx.vyomHubContextBlock}")
-        }
     }
 
     private fun buildFastSystemInstructionText(ctx: AssistantRuntimeContext): String {
@@ -462,16 +441,9 @@ class JarvisAssistantRepository(
         val fastSys = buildFastSystemInstruction(ctx)
         val complexSys = buildComplexSystemInstruction(ctx)
 
-        val pcTools = if (pcCommandExecutor != null) {
-            listOf(Tool.functionDeclarations(listOf(buildControlPcFunctionDeclaration())))
-        } else {
-            emptyList()
-        }
-
         cachedFastModel = Firebase.ai.generativeModel(
             modelName = fastName,
             systemInstruction = fastSys,
-            tools = pcTools.ifEmpty { null },
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
@@ -495,7 +467,6 @@ class JarvisAssistantRepository(
         cachedComplexStandardModel = Firebase.ai.generativeModel(
             modelName = highName,
             systemInstruction = complexSys,
-            tools = pcTools.ifEmpty { null },
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.LOW
@@ -591,13 +562,9 @@ class JarvisAssistantRepository(
             onAttemptReset()
             var heldBack = true
             var leakedEscalationTag = false
-            val pcDeclJson = if (pcCommandExecutor != null && !attempt.useSearchGrounding) {
-                JSONArray().put(buildControlPcDeclarationJson())
-            } else {
-                null
-            }
             withTimeout(attempt.timeoutMs) {
-                val basePayload = GeminiDirectRestClient.buildChatPayloadJson(
+                GeminiDirectRestClient.streamGenerateContent(
+                    apiKey = apiKey,
                     modelName = attempt.modelName,
                     thinkingLevel = attempt.thinkingLevel,
                     systemInstruction = attempt.systemInstruction,
@@ -607,12 +574,6 @@ class JarvisAssistantRepository(
                     fileBytes = fileBytes,
                     fileMimeType = fileMimeType,
                     useSearchGrounding = attempt.useSearchGrounding,
-                    functionDeclarationsJson = pcDeclJson,
-                )
-                val firstRes = GeminiDirectRestClient.streamGenerateContentFromPayload(
-                    apiKey = apiKey,
-                    modelName = attempt.modelName,
-                    payload = basePayload,
                     readTimeoutMs = attempt.timeoutMs.toInt(),
                     onChunk = { delta, accumulated, _ ->
                         if (!attempt.guardEscalateTag) {
@@ -637,48 +598,6 @@ class JarvisAssistantRepository(
                         }
                     },
                 )
-                val executor = pcCommandExecutor
-                if (executor != null && firstRes.functionCalls.isNotEmpty()) {
-                    val payloadObj = JSONObject(basePayload)
-                    val contentsArr = payloadObj.optJSONArray("contents") ?: JSONArray()
-                    val modelParts = JSONArray()
-                    val fnResponseParts = JSONArray()
-                    for (call in firstRes.functionCalls) {
-                        if (call.rawPartJson.isNotBlank()) {
-                            modelParts.put(JSONObject(call.rawPartJson))
-                        } else {
-                            modelParts.put(
-                                JSONObject().put(
-                                    "functionCall",
-                                    JSONObject().put("name", call.name).put("args", JSONObject(call.args)),
-                                ),
-                            )
-                        }
-                        val toolResult = executeToolCall(call.name, call.args, executor)
-                        fnResponseParts.put(
-                            JSONObject().put(
-                                "functionResponse",
-                                JSONObject()
-                                    .put("name", call.name)
-                                    .put("response", JSONObject().put("result", toolResult)),
-                            ),
-                        )
-                    }
-                    contentsArr.put(JSONObject().put("role", "model").put("parts", modelParts))
-                    contentsArr.put(JSONObject().put("role", "user").put("parts", fnResponseParts))
-                    payloadObj.put("contents", contentsArr)
-                    GeminiDirectRestClient.streamGenerateContentFromPayload(
-                        apiKey = apiKey,
-                        modelName = attempt.modelName,
-                        payload = payloadObj.toString(),
-                        readTimeoutMs = attempt.timeoutMs.toInt(),
-                        onChunk = { delta, accumulated, _ ->
-                            onChunk(delta, accumulated)
-                        },
-                    )
-                } else {
-                    firstRes
-                }
             }
         }
     }
@@ -1027,24 +946,12 @@ class JarvisAssistantRepository(
         return executeRoutedStream(context, effectiveDecision, onAttemptReset) { model, onMeta ->
             val chat = model.startChat(history = safeHistory)
             val accumulated = StringBuilder()
-            val pendingCalls = mutableListOf<FunctionCallPart>()
             chat.sendMessageStream(effectiveDecision.cleanedPrompt).collect { chunk ->
                 onMeta(chunk)
-                chunk.functionCalls.forEach { pendingCalls.add(it) }
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     accumulated.append(delta)
                     onChunk(delta, accumulated.toString())
-                }
-            }
-            val executor = pcCommandExecutor
-            if (executor != null && pendingCalls.isNotEmpty()) {
-                val followUp = runFirebaseFunctionCalls(chat, pendingCalls, executor, onMeta) { delta, full ->
-                    accumulated.append(delta)
-                    onChunk(delta, accumulated.toString())
-                }
-                if (accumulated.isEmpty() && followUp.isNotEmpty()) {
-                    accumulated.append(followUp)
                 }
             }
             accumulated.toString()
@@ -1190,7 +1097,6 @@ class JarvisAssistantRepository(
         val safeHistory = normalizeContentHistoryForFirebase(history)
         return executeRoutedStream(context, effectiveDecision, onAttemptReset) { model, onMeta ->
             val accumulated = StringBuilder()
-            val pendingCalls = mutableListOf<FunctionCallPart>()
             val chat = model.startChat(history = safeHistory)
             val flow = if (hasMultimodal) {
                 val turnContent = content("user") {
@@ -1208,16 +1114,8 @@ class JarvisAssistantRepository(
             }
             flow.collect { chunk ->
                 onMeta(chunk)
-                chunk.functionCalls.forEach { pendingCalls.add(it) }
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(delta, accumulated.toString())
-                }
-            }
-            val executor = pcCommandExecutor
-            if (executor != null && pendingCalls.isNotEmpty()) {
-                runFirebaseFunctionCalls(chat, pendingCalls, executor, onMeta) { delta, _ ->
                     accumulated.append(delta)
                     onChunk(delta, accumulated.toString())
                 }
@@ -1266,119 +1164,5 @@ class JarvisAssistantRepository(
             }
             accumulated.toString()
         }
-    }
-
-    private fun buildControlPcFunctionDeclaration(): FunctionDeclaration = FunctionDeclaration(
-        name = VyomHubConfig.CONTROL_PC_TOOL_NAME,
-        description = VyomHubConfig.CONTROL_PC_TOOL_DESCRIPTION,
-        parameters = mapOf(
-            "action" to Schema.enumeration(
-                values = VyomHubConfig.SAFE_PC_ACTIONS.toList(),
-                description = "Safe PC action to run via vyom-hub.",
-            ),
-            "params" to Schema.obj(
-                properties = mapOf(
-                    "name" to Schema.string("Application name for open_app action."),
-                    "url" to Schema.string("HTTP or HTTPS URL for open_url action."),
-                ),
-                optionalProperties = listOf("name", "url"),
-                description = "Optional parameters for open_app or open_url.",
-            ),
-        ),
-        optionalParameters = listOf("params"),
-    )
-
-    private fun buildControlPcDeclarationJson(): JSONObject {
-        return JSONObject()
-            .put("name", VyomHubConfig.CONTROL_PC_TOOL_NAME)
-            .put("description", VyomHubConfig.CONTROL_PC_TOOL_DESCRIPTION)
-            .put(
-                "parameters",
-                JSONObject()
-                    .put("type", "OBJECT")
-                    .put(
-                        "properties",
-                        JSONObject()
-                            .put(
-                                "action",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put("enum", JSONArray(VyomHubConfig.SAFE_PC_ACTIONS.toList()))
-                                    .put("description", "Safe PC action to run via vyom-hub."),
-                            )
-                            .put(
-                                "params",
-                                JSONObject()
-                                    .put("type", "OBJECT")
-                                    .put(
-                                        "properties",
-                                        JSONObject()
-                                            .put("name", JSONObject().put("type", "STRING").put("description", "Application name for open_app."))
-                                            .put("url", JSONObject().put("type", "STRING").put("description", "HTTP or HTTPS URL for open_url.")),
-                                    ),
-                            ),
-                    )
-                    .put("required", JSONArray().put("action")),
-            )
-    }
-
-    private suspend fun runFirebaseFunctionCalls(
-        chat: com.google.firebase.ai.Chat,
-        calls: List<FunctionCallPart>,
-        executor: suspend (action: String, params: Map<String, Any?>) -> String,
-        onMeta: (GenerateContentResponse) -> Unit,
-        onDelta: (delta: String, accumulated: String) -> Unit,
-    ): String {
-        val responseParts = calls.map { call ->
-            val argsMap = jsonElementMapToAny(call.args)
-            val resultText = executeToolCall(call.name, argsMap, executor)
-            FunctionResponsePart(
-                name = call.name,
-                response = JsonObject(mapOf("result" to JsonPrimitive(resultText))),
-                id = call.id,
-            )
-        }
-        val responseContent = content(role = "function") {
-            responseParts.forEach { part(it) }
-        }
-        val followUp = StringBuilder()
-        chat.sendMessageStream(responseContent).collect { chunk ->
-            onMeta(chunk)
-            val delta = chunk.text
-            if (!delta.isNullOrEmpty()) {
-                followUp.append(delta)
-                onDelta(delta, followUp.toString())
-            }
-        }
-        return followUp.toString()
-    }
-
-    private suspend fun executeToolCall(
-        name: String,
-        args: Map<String, Any?>,
-        executor: suspend (action: String, params: Map<String, Any?>) -> String,
-    ): String {
-        if (name != VyomHubConfig.CONTROL_PC_TOOL_NAME) {
-            return "Unknown tool: $name"
-        }
-        val action = args["action"]?.toString()?.trim().orEmpty()
-        @Suppress("UNCHECKED_CAST")
-        val params = (args["params"] as? Map<String, Any?>) ?: emptyMap()
-        return runCatching { executor(action, params) }
-            .getOrElse { err -> "PC command failed: ${err.message ?: "unknown error"}" }
-    }
-
-    private fun jsonElementMapToAny(raw: Map<String, JsonElement>): Map<String, Any?> {
-        return raw.mapValues { (_, element) -> jsonElementToAny(element) }
-    }
-
-    private fun jsonElementToAny(element: JsonElement): Any? = when (element) {
-        is JsonNull -> null
-        is JsonPrimitive -> element.booleanOrNull
-            ?: element.longOrNull
-            ?: element.doubleOrNull
-            ?: element.contentOrNull
-        is JsonObject -> element.mapValues { (_, v) -> jsonElementToAny(v) }
-        is JsonArray -> element.map { jsonElementToAny(it) }
     }
 }

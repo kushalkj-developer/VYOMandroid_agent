@@ -89,10 +89,23 @@ import com.example.ui.theme.CardDark
 import com.example.ui.theme.LocalOrbPalette
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.OutlinedButton
+import com.example.hub.VyomHubTab
+import com.example.hub.VyomHubViewModel
 import com.example.voice.GeminiApiKeyHelper
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.WakeWordMatcher
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun JarvisSettingsScreen(
     viewModel: VoiceEngineViewModel,
@@ -100,6 +113,8 @@ fun JarvisSettingsScreen(
     onOpenDeskDock: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    vyomHubViewModel: VyomHubViewModel? = null,
+    onOpenVyomHub: (VyomHubTab) -> Unit = {},
 ) {
     var activeSection by rememberSaveable(initialSection) { mutableStateOf(initialSection) }
     var activeBranch by rememberSaveable { mutableStateOf(SettingsSubBranch.ROOT) }
@@ -206,6 +221,7 @@ fun JarvisSettingsScreen(
         SettingsSubBranch.PERFORMANCE_DIAGNOSTICS -> stringResource(R.string.branch_perf_title)
         SettingsSubBranch.GEMINI_API_ENGINE -> stringResource(R.string.branch_api_engine_title)
         SettingsSubBranch.CLOUD_SYNC -> stringResource(R.string.branch_cloud_title)
+        SettingsSubBranch.VYOM_HUB -> stringResource(R.string.vyom_hub_settings_title)
     }
 
     val backToRoot = { activeBranch = SettingsSubBranch.ROOT }
@@ -595,6 +611,23 @@ fun JarvisSettingsScreen(
                                                 onClick = { activeBranch = SettingsSubBranch.DESKTOP_HANDOFF },
                                                 tag = "branch_handoff_button",
                                             )
+                                            if (vyomHubViewModel != null) {
+                                                val hubState by vyomHubViewModel.uiState.collectAsStateWithLifecycle()
+                                                SubBranchNavRow(
+                                                    icon = Icons.Rounded.CloudSync,
+                                                    title = stringResource(R.string.branch_vyom_hub_title),
+                                                    subtitle = stringResource(R.string.branch_vyom_hub_desc),
+                                                    badge = when {
+                                                        !hubState.hasSecret && hubState.pendingSyncCount > 0 -> "SETUP · ${hubState.pendingSyncCount}Q"
+                                                        !hubState.hasSecret -> "SETUP"
+                                                        hubState.pendingSyncCount > 0 -> "${hubState.pendingSyncCount}Q"
+                                                        hubState.deviceStatus.pcOnline -> stringResource(R.string.vyom_hub_pc_online)
+                                                        else -> stringResource(R.string.vyom_hub_pc_offline)
+                                                    },
+                                                    onClick = { activeBranch = SettingsSubBranch.VYOM_HUB },
+                                                    tag = "branch_vyom_hub_button",
+                                                )
+                                            }
                                         }
                                     }
 
@@ -704,6 +737,63 @@ fun JarvisSettingsScreen(
                             SettingsSubBranch.PERFORMANCE_DIAGNOSTICS.name -> PerformanceDiagnosticsSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.GEMINI_API_ENGINE.name -> GeminiApiSettingsSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.CLOUD_SYNC.name -> CloudSyncSettingsSubBranch(state, viewModel, backToRoot)
+                            SettingsSubBranch.VYOM_HUB.name -> {
+                                BackHandler(onBack = backToRoot)
+                                if (vyomHubViewModel != null) {
+                                    val hubState by vyomHubViewModel.uiState.collectAsStateWithLifecycle()
+                                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                        HudGlassCard {
+                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                HudSectionLabel("Synced Workspace")
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    OutlinedButton(
+                                                        onClick = { onOpenVyomHub(VyomHubTab.CHAT) },
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("settings_open_hub_chat_btn"),
+                                                    ) {
+                                                        Icon(Icons.Rounded.ChatBubble, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(stringResource(R.string.vyom_hub_tab_chat), color = palette.accent)
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { onOpenVyomHub(VyomHubTab.MEMORIES) },
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("settings_open_hub_memories_btn"),
+                                                    ) {
+                                                        Icon(Icons.Rounded.Memory, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(stringResource(R.string.vyom_hub_tab_memories), color = palette.accent)
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { onOpenVyomHub(VyomHubTab.CONTROL) },
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("settings_open_hub_control_btn"),
+                                                    ) {
+                                                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(stringResource(R.string.vyom_hub_tab_control), color = palette.accent)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        VyomHubSettingsCards(
+                                            state = hubState,
+                                            onSaveSettings = { s, u -> vyomHubViewModel.saveSettings(s, u) },
+                                            onClearSecret = { vyomHubViewModel.clearSecret() },
+                                            onTestConnection = { vyomHubViewModel.testConnection() },
+                                            onSpeakRepliesChanged = { vyomHubViewModel.setSpeakRepliesAloud(it) },
+                                            onVibrateChanged = { vyomHubViewModel.setVibrateOnIncomingCommand(it) },
+                                            onSyncQueueNow = { vyomHubViewModel.syncPendingQueueNow() },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
