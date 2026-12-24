@@ -3,7 +3,7 @@ package com.example.hub
 import org.json.JSONObject
 
 object VyomHubDefaults {
-    const val BASE_URL = "https://vyom-hub.rocky-crater.workers.dev"
+    const val BASE_URL = "https://your-hub.example.com"
     const val DEVICE_ID = "mobile"
     const val CONTEXT_LIMIT = 20
     const val COMMAND_TIMEOUT_MS = 15_000L

@@ -2,10 +2,27 @@
 
 VYOM is an Android voice-first AI assistant and autonomous device operator built with **Kotlin**, **Jetpack Compose (Material 3)**, **Firebase AI Logic**, **Google Workspace OAuth**, **Model Context Protocol (MCP)**, and **MediaPipe Tasks Vision**.
 
-> **Package:** `com.example`  
+> **Package:** `com.kushal.vyom` *(Note: Package rename from `com.example` is currently pending in code)*  
 > **Application ID:** `com.aistudio.jarvisvoice.kjrvsx`  
 > **Minimum SDK:** API 24 (Android 7.0 Nougat) — **Fully supports Android 8.0/8.1 Oreo (API 26/27) and all newer versions**  
 > **Target / Compile SDK:** API 37 (Android 16 Developer Preview / Android 15 Vanilla Ice Cream)  
+> **License:** MIT  
+
+---
+
+## 📸 Screenshots & Demo Video
+
+| Audio-Reactive Voice HUD | Connectors & Workspace Hub | Live Full-Duplex Mode |
+| :---: | :---: | :---: |
+| ![Voice HUD](docs/screenshots/hud_voice_orb.png) | ![Connectors Hub](docs/screenshots/connectors_hub.png) | ![Live Mode](docs/screenshots/live_mode.png) |
+
+| Universal Vision Agent | Custom MCP Plugs | PC VYOM Hub & Handoff |
+| :---: | :---: | :---: |
+| ![Vision Agent](docs/screenshots/vision_agent.png) | ![MCP Plugs](docs/screenshots/mcp_plugs.png) | ![PC Hub](docs/screenshots/pc_hub.png) |
+
+### 🎥 Live Video Walkthrough & Demo
+[![VYOM Demo Video](https://img.youtube.com/vi/YOUR_VIDEO_ID/maxresdefault.jpg)](https://www.youtube.com/watch?v=YOUR_VIDEO_ID)
+> *Click above to watch the full feature demo and hands-free voice walkthrough (Replace `YOUR_VIDEO_ID` with your YouTube video ID or link to `docs/demo.mp4`).*
 
 ---
 
@@ -40,10 +57,10 @@ VYOM features dual PC integration architectures:
 ### Option A: Cloud PC VYOM Hub Setup (Recommended)
 1. **Run the PC Companion Daemon:**
    - Launch your VYOM PC daemon on Windows, macOS, or Linux.
-   - Default Hub endpoint: `https://vyom-hub.rocky-crater.workers.dev` (or self-hosted Cloudflare Worker / Node.js instance).
+   - Server endpoint: `https://your-hub.example.com` (replace with your self-hosted Cloudflare Worker or Node.js server URL).
 2. **Configure in Phone:**
    - Open **VYOM → Settings → PC VYOM Hub** (`HubSection.HUB`).
-   - Enter your **Hub Server URL** and your shared **Secret Token (`VYOM_SECRET`)**.
+   - Enter your **Hub Server URL** (`https://your-hub.example.com`) and your shared **Secret Token (`VYOM_SECRET`)**.
    - Tap **"Save & Connect"**. The indicator badge on the Home HUD changes to **`PC ONLINE`** (in vivid Emerald/Accent).
 3. **What You Can Do Once Connected:**
    - **Voice PC Commands:** Say *"Open terminal on PC"*, *"Lock my laptop"*, *"Run build script on desktop"*, *"Check battery on my Mac"*. The Thinking Brain routes these directly to the `PC_CONTROL` lane.
@@ -214,6 +231,45 @@ VYOM is engineered with a **zero-trust defense-in-depth architecture**:
 
 ---
 
+## Project Structure
+```text
+app/src/main/java/com/kushal/vyom/     # (Source tree currently at com/example, rename pending)
+├── MainActivity.kt                    # Single-top entry point, deep links (Spotify PKCE, Assist, Share)
+├── accessibility/                     # Accessibility services, Air Hand Mouse, Auto-Wake controller
+├── admin/                             # Device Admin, Biometric guard, local voice command parser
+├── agent/                             # Thinking Brain router, Vision Agent, Safety Guard, Multitask queue
+├── connectors/                        # 9 Google Workspace connectors, 6 Manual Apps, MCP HTTP/SSE client
+├── firebase/                          # Firebase init, App Check, Google Auth, Firestore cloud sync
+├── hub/                               # PC VYOM Hub client, pending queue, local command executor
+├── live/                              # Live voice, AR camera HUD, interpreter, bubbles, foreground services
+├── macro/                             # Voice macros, node matcher, media auto-play router
+├── system/                            # Widgets, Quick Tile, NFC, webhooks, routines, focus guard, study buddy
+├── ui/
+│   ├── a2ui/                          # Safe A2UI parser & dynamic Compose HUD cards
+│   ├── components/                    # Voice orb, waveform, telemetry, multitask strip, transcript
+│   ├── screens/                       # Home, Connectors, Settings branches, Voice Studio, Console, Hubs
+│   └── theme/                         # Material 3 colors, typography, and orb theme palettes
+└── voice/                             # VoiceEngineViewModel, Gemini repo/REST, TTS, memory, style presets
+```
+
+---
+
+## Setup & Configuration
+
+1. **Firebase & Google Auth**
+   - Ensure `app/google-services.json` is configured for your Firebase project with **Google Sign-In**, **Cloud Firestore**, **App Check**, and **Firebase AI Logic** enabled.
+   - Deploy `firestore.rules` to match the strict user-scoped rules for notes, console branches, and settings.
+2. **Secrets & Environment (`.env.example`)**
+   - Firebase AI Logic works **without** hardcoding a Gemini API key.
+   - Optional user-supplied Gemini API keys, `VYOM_SECRET`, and MCP tokens are entered directly inside the app's Settings / Connectors screens and encrypted on-device.
+   - For **Spotify OAuth PKCE**, create a Spotify Developer app with redirect URI `vyom://spotify-callback` and enter its public **Client ID** in **Connectors → Spotify**.
+   - If integrating additional third-party keys at build time, configure them via the Secrets panel / `.env` (managed by the Secrets Gradle Plugin — do **not** put secrets in `local.properties`).
+3. **Android Permissions Used**
+   - **Normal:** `INTERNET`, `ACCESS_NETWORK_STATE`, `VIBRATE`, `WAKE_LOCK`, `NFC`, `SET_ALARM`, `USE_BIOMETRIC`, `REQUEST_PASSWORD_COMPLEXITY`, `FOREGROUND_SERVICE*`, `POST_PROMOTED_NOTIFICATIONS`
+   - **Runtime / Special (requested only when needed):** `RECORD_AUDIO`, `CAMERA`, `POST_NOTIFICATIONS`, `BLUETOOTH_CONNECT`, `READ_CONTACTS`, `CALL_PHONE`, `SYSTEM_ALERT_WINDOW`, Notification Listener, Accessibility Service, Device Admin
+
+---
+
 ## Build & Test Instructions
 
 ```bash
@@ -225,3 +281,9 @@ VYOM is engineered with a **zero-trust defense-in-depth architecture**:
 ```
 
 *(All Robolectric tests are configured with `@Config(sdk = [36])` for compatibility with Robolectric 4.16.1).*
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

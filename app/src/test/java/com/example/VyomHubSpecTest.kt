@@ -78,7 +78,7 @@ class VyomHubSpecTest {
         )
         val wsUrl = client.buildWebSocketUrl(VyomHubDefaults.BASE_URL, "my-secret+123")
         assertEquals(
-            "wss://vyom-hub.rocky-crater.workers.dev/ws?device=mobile&token=my-secret%2B123",
+            "wss://your-hub.example.com/ws?device=mobile&token=my-secret%2B123",
             wsUrl,
         )
         client.release()
