@@ -392,6 +392,71 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
 
+            // Check for direct, low-latency PC command (open app, url, scroll, media, lock, status, etc.)
+            val directPcAction = VyomCommandRegistry.parseDirectPcAction(prompt)
+            if (directPcAction != null) {
+                val isPcOnline = _uiState.value.deviceStatus.pcOnline
+                if (!isPcOnline) {
+                    val offlineReply = "PC is offline. Connect PC VYOM to control your computer."
+                    val localReplyMsg = VyomMessage(
+                        id = "local_a_${UUID.randomUUID().toString().take(8)}",
+                        role = "assistant",
+                        content = offlineReply,
+                        device = VyomHubDefaults.DEVICE_ID,
+                        timestamp = System.currentTimeMillis(),
+                    )
+                    _uiState.update { cur ->
+                        cur.copy(
+                            isSendingMessage = false,
+                            activeAiToolBanner = "",
+                            messages = cur.messages + localReplyMsg,
+                        )
+                    }
+                    if (_uiState.value.speakRepliesAloud) {
+                        localExecutor.speakLocal(offlineReply)
+                    }
+                    postOrQueueMessage(
+                        role = "assistant",
+                        content = offlineReply,
+                        localId = localReplyMsg.id,
+                        contextLabel = "Post PC offline reply",
+                    )
+                    return@launch
+                }
+
+                _uiState.update { it.copy(activeAiToolBanner = directPcAction.badge) }
+                val resp = executeOutgoingPcCommand(directPcAction.action, directPcAction.params, addChatCard = true)
+                val replyText = if (resp.ok) {
+                    directPcAction.summary
+                } else {
+                    "PC command '${directPcAction.action}' failed: ${resp.summary}"
+                }
+                val localReplyMsg = VyomMessage(
+                    id = "local_a_${UUID.randomUUID().toString().take(8)}",
+                    role = "assistant",
+                    content = replyText,
+                    device = VyomHubDefaults.DEVICE_ID,
+                    timestamp = System.currentTimeMillis(),
+                )
+                _uiState.update { cur ->
+                    cur.copy(
+                        isSendingMessage = false,
+                        activeAiToolBanner = "",
+                        messages = cur.messages + localReplyMsg,
+                    )
+                }
+                if (_uiState.value.speakRepliesAloud) {
+                    localExecutor.speakLocal(replyText)
+                }
+                postOrQueueMessage(
+                    role = "assistant",
+                    content = replyText,
+                    localId = localReplyMsg.id,
+                    contextLabel = "Post direct PC assistant reply",
+                )
+                return@launch
+            }
+
             try {
                 val snapshot = _uiState.value
                 val replyText = aiEngine.generateReplyWithTools(
@@ -405,7 +470,7 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
                             val saved = res.data
                             _uiState.update { cur ->
                                 val next = cur.memories.filterNot {
-                                    it.id == saved.id || (saved.key.isNotBlank() && it.key == saved.key)
+                                     it.id == saved.id || (saved.key.isNotBlank() && it.key == saved.key)
                                 } + saved
                                 cur.copy(memories = next)
                             }
@@ -475,13 +540,52 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Gemini generation failed", e)
-                _uiState.update {
-                    it.copy(
+                val isPcOnline = _uiState.value.deviceStatus.pcOnline
+                var fallbackReply: String? = null
+                if (isPcOnline) {
+                    try {
+                        _uiState.update { it.copy(activeAiToolBanner = "Asking PC VYOM…") }
+                        val pcResp = withTimeoutOrNull(8_000L) {
+                            client.sendPcCommand("ask_vyom", JSONObject().put("prompt", prompt))
+                        }
+                        if (pcResp != null && pcResp.ok) {
+                            fallbackReply = pcResp.summary.ifBlank { "PC VYOM answered your query." }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                val finalReply = fallbackReply ?: run {
+                    val err = e.localizedMessage.orEmpty()
+                    if (err.contains("App Check", ignoreCase = true)) {
+                        "Assistant currently unavailable via mobile AI Logic (App Check). Direct PC commands (e.g. 'open chrome on pc', 'scroll up on pc', 'play on pc') execute directly."
+                    } else {
+                        "Assistant error: ${err.ifBlank { "Failed to generate reply" }}."
+                    }
+                }
+                val localReplyMsg = VyomMessage(
+                    id = "local_a_${UUID.randomUUID().toString().take(8)}",
+                    role = "assistant",
+                    content = finalReply,
+                    device = VyomHubDefaults.DEVICE_ID,
+                    timestamp = System.currentTimeMillis(),
+                )
+                _uiState.update { cur ->
+                    cur.copy(
                         isSendingMessage = false,
                         activeAiToolBanner = "",
-                        chatError = e.localizedMessage ?: "Assistant failed to respond.",
+                        chatError = if (fallbackReply == null) e.localizedMessage else null,
+                        messages = cur.messages + localReplyMsg,
                     )
                 }
+                if (_uiState.value.speakRepliesAloud) {
+                    localExecutor.speakLocal(finalReply)
+                }
+                postOrQueueMessage(
+                    role = "assistant",
+                    content = finalReply,
+                    localId = localReplyMsg.id,
+                    contextLabel = "Post fallback reply",
+                )
             }
         }
     }

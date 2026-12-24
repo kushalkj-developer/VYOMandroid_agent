@@ -30,6 +30,7 @@ interface AgentEnvironmentAdapter {
     fun isAbortRequested(): Boolean
     fun resetAbort()
     fun onCursorStatus(badge: String, isAlert: Boolean = false) {}
+    fun onCursorPinChanged(pinned: Boolean, badge: String = "") {}
     fun onSpeakProgress(message: String) {}
 }
 
@@ -123,8 +124,10 @@ object UniversalVisionAgentEngine {
             isPcInitiated = isPcInitiated,
             startedAtMs = System.currentTimeMillis(),
         )
+        adapter.onCursorPinChanged(true, "AGENT START")
         adapter.onCursorStatus("AGENT START")
 
+        try {
         for (stepNumber in 1..maxSteps) {
             if (shouldAbort(adapter)) {
                 return finishAborted(cleanGoal, missionId, stepNumber - 1, maxSteps, logs, isPcInitiated, adapter)
@@ -391,6 +394,9 @@ object UniversalVisionAgentEngine {
             logs = logs,
             isPcInitiated = isPcInitiated,
         )
+        } finally {
+            adapter.onCursorPinChanged(false, "")
+        }
     }
 
     private fun shouldAbort(adapter: AgentEnvironmentAdapter): Boolean =
@@ -500,6 +506,11 @@ object UniversalVisionAgentEngine {
         appendLine()
         appendLine("Respond with ONLY ONE raw JSON object (no markdown, no explanation):")
         appendLine("""{"action":"tap_node|tap_xy|double_tap_xy|long_press_xy|type_text|scroll|open_app|global_nav|wait|delegate_pc|ask_user|done|fail","node_id":"","target_label":"","x":500,"y":500,"text":"","append":false,"direction":"DOWN|UP|LEFT|RIGHT","nav_target":"HOME|BACK|RECENTS","app":"","wait_ms":700,"pc_action":"","pc_params":{},"risk":"low|high","badge":"SHORT TAG","reasoning":"why","message":"spoken summary"}""")
-        appendLine("Rules: Mark payments, purchases, transfers, deletes, sends, and uninstalls as risk=\"high\". Never enter passwords/OTPs. Use delegate_pc only if PC VYOM Hub is available and the goal needs Windows/PC.")
+        appendLine("THINKING & VERIFICATION RULES:")
+        appendLine("- First analyze what app/screen you are on vs. the USER GOAL, and choose the shortest reliable next step.")
+        appendLine("- For app + search goals (e.g. YouTube/Chrome/Spotify): open_app -> tap the search icon/bar -> type_text with the exact query -> verify results actually appear before returning action=\"done\".")
+        appendLine("- Never return action=\"done\" right after opening an app if the goal also asks to search, play, compare, read, or check something inside it.")
+        appendLine("- Provide a helpful, grounded 'message' summarizing what you actually found or completed on screen when returning done.")
+        appendLine("- Mark payments, purchases, transfers, deletes, sends, and uninstalls as risk=\"high\". Never enter passwords/OTPs. Use delegate_pc only if PC VYOM Hub is available and the goal needs Windows/PC.")
     }
 }

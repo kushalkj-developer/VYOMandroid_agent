@@ -239,8 +239,12 @@ object VisualAppLauncher {
     }
 
     fun buildCandidateQueries(rawQuery: String, resolvedLabel: String?): List<String> {
+        val cleaned = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawQuery).ifBlank { rawQuery }
         return buildList {
             resolvedLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            cleaned.trim().takeIf { it.isNotEmpty() }?.let { q ->
+                if (none { it.equals(q, ignoreCase = true) }) add(q)
+            }
             rawQuery.trim().takeIf { it.isNotEmpty() }?.let { q ->
                 if (none { it.equals(q, ignoreCase = true) }) add(q)
             }

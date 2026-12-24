@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Keyboard
@@ -152,6 +153,7 @@ fun JarvisHomeScreen(
     vyomHubState: VyomHubUiState? = null,
     onOpenVyomHub: (VyomHubTab) -> Unit = {},
     onDismissVyomToast: () -> Unit = {},
+    onOpenConnectors: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -167,6 +169,12 @@ fun JarvisHomeScreen(
 
     LaunchedEffect(state.micNoticeEventId) {
         if (state.micNoticeEventId > 0) snackbarHostState.showSnackbar(micNoticeText)
+    }
+
+    LaunchedEffect(state.pcControlNoticeEventId) {
+        if (state.pcControlNoticeEventId > 0 && state.pcControlNoticeMessage.isNotBlank()) {
+            snackbarHostState.showSnackbar(state.pcControlNoticeMessage)
+        }
     }
 
     val adminActivationLauncher = rememberLauncherForActivityResult(
@@ -394,6 +402,17 @@ fun JarvisHomeScreen(
                         }
 
                         IconButton(
+                            onClick = onOpenConnectors,
+                            modifier = Modifier.testTag("home_connectors_icon_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = stringResource(R.string.cd_connectors_open),
+                                tint = palette.accent,
+                            )
+                        }
+
+                        IconButton(
                             onClick = onOpenAccessibility,
                             modifier = Modifier.testTag("accessibility_hub_button"),
                         ) {
@@ -459,6 +478,54 @@ fun JarvisHomeScreen(
                             color = palette.accent,
                         )
                     }
+                    val activeConnCount = state.connectorsSnapshot.activeCount
+                    val totalConnCount = state.connectorsSnapshot.totalCount
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenConnectors)
+                            .testTag("home_connectors_pill"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (activeConnCount > 0) palette.primary.copy(alpha = 0.16f)
+                                    else MutedDark,
+                                )
+                                .border(
+                                    1.dp,
+                                    if (activeConnCount > 0) palette.primary.copy(alpha = 0.7f) else BorderSubtle,
+                                    CircleShape,
+                                )
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Extension,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = if (activeConnCount > 0) {
+                                    "CONNECTORS · $activeConnCount/$totalConnCount"
+                                } else {
+                                    "CONNECTORS"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    letterSpacing = 1.1.sp,
+                                ),
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     if (vyomHubState != null) {
                         val pcOnline = vyomHubState.deviceStatus.pcOnline
                         val hubPillColor = when {
@@ -512,6 +579,70 @@ fun JarvisHomeScreen(
                                         letterSpacing = 1.1.sp,
                                     ),
                                     color = hubPillColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        val pcCtrlEnabled = state.pcControlModeEnabled
+                        val pcCtrlCanToggleOn = vyomHubState.hasSecret && pcOnline
+                        val pcCtrlColor = when {
+                            pcCtrlEnabled -> palette.primary
+                            pcCtrlCanToggleOn -> TextMuted
+                            else -> TextDim
+                        }
+                        val pcCtrlText = if (pcCtrlEnabled) {
+                            stringResource(R.string.pc_control_pill_on)
+                        } else {
+                            stringResource(R.string.pc_control_pill_off)
+                        }
+                        val pcCtrlCd = if (pcCtrlEnabled) {
+                            stringResource(R.string.pc_control_cd_toggle_on)
+                        } else {
+                            stringResource(R.string.pc_control_cd_toggle_off)
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .semantics { contentDescription = pcCtrlCd }
+                                .clickable { viewModel.togglePcControlMode() }
+                                .testTag("home_pc_control_toggle"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 32.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (pcCtrlEnabled) palette.primary.copy(alpha = 0.22f)
+                                        else pcCtrlColor.copy(alpha = 0.08f),
+                                    )
+                                    .border(
+                                        width = if (pcCtrlEnabled) 1.2.dp else 1.dp,
+                                        color = if (pcCtrlEnabled) palette.primary.copy(alpha = 0.85f)
+                                        else pcCtrlColor.copy(alpha = if (pcCtrlCanToggleOn) 0.45f else 0.25f),
+                                        shape = CircleShape,
+                                    )
+                                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (pcCtrlEnabled) palette.primary
+                                            else pcCtrlColor.copy(alpha = if (pcCtrlCanToggleOn) 0.8f else 0.4f),
+                                        ),
+                                )
+                                Text(
+                                    text = pcCtrlText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        letterSpacing = 1.1.sp,
+                                    ),
+                                    color = if (pcCtrlEnabled) palette.primary else pcCtrlColor,
                                     maxLines = 1,
                                 )
                             }
@@ -583,6 +714,44 @@ fun JarvisHomeScreen(
                     }
                 }
 
+                AnimatedVisibility(visible = state.pcControlNoticeMessage.isNotBlank() && state.pcControlNoticeMessage.contains("offline", ignoreCase = true)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(DestructiveRed.copy(alpha = 0.14f))
+                            .border(1.dp, DestructiveRed.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                            .testTag("home_pc_control_notice_banner"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(DestructiveRed),
+                        )
+                        Text(
+                            text = state.pcControlNoticeMessage,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = TextBody,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { viewModel.clearPcControlNotice() },
+                            modifier = Modifier.testTag("home_pc_control_notice_dismiss"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.pc_control_notice_dismiss),
+                                tint = TextMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
                 AnimatedVisibility(visible = vyomHubState?.toastBanner != null) {
                     vyomHubState?.toastBanner?.let { toast ->
                         Surface(
@@ -833,6 +1002,15 @@ fun JarvisHomeScreen(
                             GroundingSourcesRow(sources = state.lastGroundingSources)
                         }
                     }
+
+                    com.example.ui.components.MultitaskQueueStrip(
+                        queue = state.multitaskQueue,
+                        onCancelTask = { viewModel.cancelMultitaskItem(it) },
+                        onPromoteTask = { viewModel.promoteMultitaskItem(it) },
+                        onStopAll = { viewModel.cancelAllMultitasks(speakNotice = true) },
+                        onClearCompleted = { viewModel.clearCompletedMultitasks() },
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
 
                     val agentMission = state.agentMissionState
                     if (agentMission.status != com.example.agent.AgentMissionStatus.IDLE) {

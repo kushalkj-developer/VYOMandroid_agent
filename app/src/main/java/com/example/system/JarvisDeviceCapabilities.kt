@@ -58,7 +58,8 @@ class JarvisDeviceCapabilities(private val context: Context) {
     }
 
     fun findAndLaunchApp(query: String): Result<String> {
-        val target = normalizeAppName(query)
+        val cleanQuery = com.example.hub.VyomCommandRegistry.cleanAppQuery(query).ifBlank { query }
+        val target = normalizeAppName(cleanQuery)
         if (target.isEmpty()) return Result.failure(IllegalArgumentException("Empty app name"))
 
         var match = matchApp(loadLauncherApps(), target)
@@ -68,7 +69,7 @@ class JarvisDeviceCapabilities(private val context: Context) {
         }
 
         if (match == null) {
-            return Result.failure(NoSuchElementException("App '$query' not found"))
+            return Result.failure(NoSuchElementException("App '$cleanQuery' not found"))
         }
 
         val launchIntent = pm.getLaunchIntentForPackage(match.packageName)?.apply {
@@ -311,7 +312,8 @@ class JarvisDeviceCapabilities(private val context: Context) {
 
     companion object {
         fun normalizeAppName(raw: String): String {
-            return raw.lowercase()
+            val cleaned = com.example.hub.VyomCommandRegistry.cleanAppQuery(raw).ifBlank { raw }
+            return cleaned.lowercase()
                 .replace(Regex("[^a-z0-9\\s]"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()

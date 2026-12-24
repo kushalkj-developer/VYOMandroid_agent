@@ -375,7 +375,8 @@ class VyomLocalCommandExecutor(
 
     private suspend fun handleOpenApp(params: JSONObject): ExecutionOutcome {
         val pkg = params.optString("packageName").trim()
-        val appName = params.optString("name").ifBlank { params.optString("app") }.trim()
+        val rawAppName = params.optString("name").ifBlank { params.optString("app") }.trim()
+        val appName = VyomCommandRegistry.cleanAppQuery(rawAppName).ifBlank { rawAppName }
         if (pkg.isBlank() && appName.isBlank()) {
             return ExecutionOutcome(false, error = "Missing 'name' or 'packageName' parameter", summary = "Missing app name")
         }

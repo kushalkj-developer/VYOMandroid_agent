@@ -88,11 +88,13 @@ import java.util.Locale
 enum class HubSection {
     CONSOLE,
     ACCESSIBILITY,
+    CONNECTORS,
     SETTINGS,
 }
 
 enum class SettingsSubBranch {
     ROOT,
+    CONNECTORS,
     VOICE_OUTPUT,
     WAKE_WORD,
     MOTION_GESTURES,

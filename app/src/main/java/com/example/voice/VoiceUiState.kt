@@ -10,6 +10,7 @@ import com.example.accessibility.AutoWakeSnapshot
 import com.example.accessibility.PowerOffSign
 import com.example.accessibility.ScrollDistance
 import com.example.agent.AgentMissionState
+import com.example.agent.MultitaskQueueSnapshot
 import com.example.admin.BiometricGuardConfig
 import com.example.admin.DeviceSecuritySnapshot
 import com.example.live.ArVisionTargetBox
@@ -332,7 +333,12 @@ data class VoiceUiState(
     val airHandMouseState: AirHandMouseStatusSnapshot = AirHandMouseStatusSnapshot(),
     val agentCursorState: AgentCursorState = AgentCursorState(),
     val agentMissionState: AgentMissionState = AgentMissionState(),
+    val multitaskQueue: MultitaskQueueSnapshot = MultitaskQueueSnapshot(),
     val autoWakeState: AutoWakeSnapshot = AutoWakeSnapshot(),
+    val pcControlModeEnabled: Boolean = false,
+    val pcControlNoticeEventId: Int = 0,
+    val pcControlNoticeMessage: String = "",
+    val connectorsSnapshot: com.example.connectors.ConnectorsHubSnapshot = com.example.connectors.ConnectorsHubSnapshot(),
     val settings: JarvisSettings = JarvisSettings(),
 ) {
     val isSimulating: Boolean

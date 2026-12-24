@@ -243,27 +243,13 @@
     <string name="export_empty_notice">Nothing saved to share yet.</string>
 
     <string name="auth_title">VYOM Cloud Link</string>
-    <string name="auth_subtitle">Sign in with Email or Google to sync your persona, saved voice memories, and routines across devices.</string>
+    <string name="auth_subtitle">Sign in with your Google account to sync your persona, saved voice memories, and routines across devices.</string>
     <string name="auth_google_btn">Sign in with Google</string>
     <string name="auth_signing_in">Authenticating…</string>
     <string name="auth_checking">Verifying session…</string>
-    <string name="auth_tab_sign_in">Sign In</string>
-    <string name="auth_tab_create_account">Create Account</string>
-    <string name="auth_email_label">Email address</string>
-    <string name="auth_password_label">Password</string>
-    <string name="auth_email_submit_sign_in">Sign in with Email</string>
-    <string name="auth_email_submit_create">Create VYOM Account</string>
-    <string name="auth_or_divider">OR</string>
     <string name="auth_continue_offline_btn">Continue Offline</string>
     <string name="auth_firebase_unavailable">Firebase Auth is unavailable or failed to initialize on this device. You can continue offline.</string>
-    <string name="auth_error_invalid_email">Enter a valid email address.</string>
-    <string name="auth_error_short_password">Password must be at least 6 characters.</string>
-    <string name="auth_cd_show_password">Show password</string>
-    <string name="auth_cd_hide_password">Hide password</string>
-    <string name="auth_forgot_password">Forgot password?</string>
-    <string name="auth_sending_reset">Sending reset link…</string>
-    <string name="auth_reset_sent">If an Email/Password account exists for %1$s, a password reset link has been sent.</string>
-    <string name="auth_switch_to_create_hint">Create Account Instead</string>
+    <string name="auth_method_badge">Google Sign-In</string>
     <string name="app_version_footer">Version %1$s (Build %2$d)</string>
 
     <string name="cloud_account_title">Connected Account</string>
@@ -816,6 +802,16 @@
     <string name="vyom_hub_ws_offline">WS OFFLINE</string>
     <string name="vyom_hub_pc_online">PC ONLINE</string>
     <string name="vyom_hub_pc_offline">PC OFFLINE</string>
+    <string name="pc_control_pill_on">PC CTRL ON</string>
+    <string name="pc_control_pill_off">PC CTRL OFF</string>
+    <string name="pc_control_cd_toggle_on">PC Control mode is on. Tap to turn off.</string>
+    <string name="pc_control_cd_toggle_off">PC Control mode is off. Tap to turn on.</string>
+    <string name="pc_control_settings_title">PC Control Mode</string>
+    <string name="pc_control_settings_on">ON — commands go to PC unless you say \'on mobile\'</string>
+    <string name="pc_control_settings_off">OFF — normal smart routing across Mobile and PC</string>
+    <string name="pc_control_settings_offline">PC is offline — connect PC VYOM to turn on</string>
+    <string name="pc_control_settings_setup">Add VYOM_SECRET in VYOM Cloud Hub to enable</string>
+    <string name="pc_control_notice_dismiss">Dismiss notice</string>
     <string name="vyom_hub_cd_refresh">Refresh hub status and context</string>
     <string name="vyom_hub_cd_open_orb">Open Classic Voice Orb HUD</string>
     <string name="vyom_hub_cd_voice">Speak message</string>
@@ -861,4 +857,30 @@
     <string name="agent_mission_dismiss_cd">Dismiss agent mission card</string>
     <string name="agent_settings_status_idle">Status: Ready — say “Run agent to …” or trigger from PC VYOM</string>
     <string name="agent_settings_status_fmt">Status: %1$s (%2$d/%3$d steps)</string>
+    <string name="multitask_queue_title">LIVE TASK QUEUE</string>
+    <string name="multitask_queue_active_fmt">%1$d active</string>
+    <string name="multitask_queue_queued_fmt">%1$d queued</string>
+    <string name="multitask_queue_stop_all">STOP ALL</string>
+    <string name="multitask_queue_clear">Clear</string>
+    <string name="multitask_queue_run_next">NEXT</string>
+    <string name="multitask_queue_cursor_live">CURSOR LIVE</string>
+    <string name="multitask_queue_cancel_cd">Cancel task</string>
+    <string name="multitask_queue_expand_cd">Toggle task queue details</string>
+
+    <string name="connectors_title">Connectors</string>
+    <string name="hub_tab_connectors">Connectors</string>
+    <string name="cd_connectors_open">Open Connectors</string>
+    <string name="branch_connectors_title">Google Connectors</string>
+    <string name="branch_connectors_desc">Connect Gmail, Calendar, Drive, Docs, Sheets &amp; more via Google login</string>
+    <string name="connectors_header_subtitle">Connect Google Workspace apps directly to VYOM, just like Gemini &amp; ChatGPT Apps.</string>
+    <string name="connectors_connect_all_btn">Connect All Google Apps</string>
+    <string name="connectors_revoke_all_btn">Revoke All</string>
+    <string name="connectors_connect_btn">Connect</string>
+    <string name="connectors_connected_badge">CONNECTED</string>
+    <string name="connectors_needs_consent_badge">CONSENT NEEDED</string>
+    <string name="connectors_disabled_badge">OFF</string>
+    <string name="connectors_try_prompt_btn">Try</string>
+    <string name="connectors_workflow_title">How Connectors Work</string>
+    <string name="connectors_mcp_title">MCP Plug Connectors (Next Phase)</string>
+    <string name="connectors_mcp_desc">Plug external MCP servers like GitHub, Notion, Slack, or custom local tools into VYOM next.</string>
 </resources>

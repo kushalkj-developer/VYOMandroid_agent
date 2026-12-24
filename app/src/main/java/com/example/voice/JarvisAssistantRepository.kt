@@ -288,6 +288,7 @@ class JarvisAssistantRepository(
     private var cachedHighModelName: String = SmartPromptRouter.COMPLEX_MODEL
     private var cachedFastModel: GenerativeModel? = null
     private var cachedComplexGroundedModel: GenerativeModel? = null
+    private var cachedComplexDeepStandardModel: GenerativeModel? = null
     private var cachedComplexStandardModel: GenerativeModel? = null
 
     private fun resolvedBuiltInFastModelName(): String =
@@ -434,6 +435,7 @@ class JarvisAssistantRepository(
         if (cachedSignature == signature &&
             cachedFastModel != null &&
             cachedComplexGroundedModel != null &&
+            cachedComplexDeepStandardModel != null &&
             cachedComplexStandardModel != null
         ) {
             return
@@ -456,6 +458,17 @@ class JarvisAssistantRepository(
             modelName = highName,
             systemInstruction = complexSys,
             tools = listOf(Tool.googleSearch()),
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.HIGH
+                }
+            },
+            requestOptions = RequestOptions(timeoutInMillis = 90_000L),
+        )
+
+        cachedComplexDeepStandardModel = Firebase.ai.generativeModel(
+            modelName = highName,
+            systemInstruction = complexSys,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.HIGH
@@ -622,7 +635,9 @@ class JarvisAssistantRepository(
         val highAttempt = DirectAttempt(
             modelName = plan.highModel,
             route = QueryRoute.COMPLEX,
-            thinkingLevel = if (decision.route == QueryRoute.COMPLEX) "HIGH" else "LOW",
+            thinkingLevel = decision.thinkingLevelOverride?.uppercase(java.util.Locale.US)
+                ?.takeIf { it in setOf("MINIMAL", "LOW", "MEDIUM", "HIGH") }
+                ?: if (decision.route == QueryRoute.COMPLEX) "HIGH" else "LOW",
             systemInstruction = complexSystemInstruction,
             useSearchGrounding = decision.useSearchGrounding,
             timeoutMs = COMPLEX_PRIMARY_TIMEOUT_MS,
@@ -844,6 +859,7 @@ class JarvisAssistantRepository(
         ensureModels(ctx)
         val fastModel = cachedFastModel!!
         val complexGrounded = cachedComplexGroundedModel!!
+        val complexDeepStandard = cachedComplexDeepStandardModel!!
         val complexStandard = cachedComplexStandardModel!!
 
         val collectedSources = LinkedHashMap<String, GroundingSource>()
@@ -853,13 +869,18 @@ class JarvisAssistantRepository(
             }
         }
 
+        val wantsDeepThinking = decision.thinkingLevelOverride.equals("HIGH", ignoreCase = true)
+        val ungroundedComplexModel = if (wantsDeepThinking) complexDeepStandard else complexStandard
+        val ungroundedComplexTimeout = if (wantsDeepThinking) COMPLEX_PRIMARY_TIMEOUT_MS else COMPLEX_UNGROUNDED_TIMEOUT_MS
+
         val attempts: List<Pair<Triple<GenerativeModel, Long, String>, QueryRoute>> = when {
             decision.route == QueryRoute.COMPLEX && decision.useSearchGrounding -> listOf(
                 Triple(complexGrounded, COMPLEX_PRIMARY_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
-                Triple(complexStandard, COMPLEX_UNGROUNDED_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
+                Triple(ungroundedComplexModel, ungroundedComplexTimeout, cachedHighModelName) to QueryRoute.COMPLEX,
                 Triple(fastModel, COMPLEX_FALLBACK_TIMEOUT_MS, cachedFastModelName) to QueryRoute.COMPLEX,
             )
             decision.route == QueryRoute.COMPLEX -> listOf(
+                Triple(ungroundedComplexModel, ungroundedComplexTimeout, cachedHighModelName) to QueryRoute.COMPLEX,
                 Triple(complexStandard, COMPLEX_UNGROUNDED_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
                 Triple(fastModel, COMPLEX_FALLBACK_TIMEOUT_MS, cachedFastModelName) to QueryRoute.COMPLEX,
             )

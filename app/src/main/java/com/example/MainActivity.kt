@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
     private var pendingSharedText by mutableStateOf<String?>(null)
     private var pendingSharedStreamUri by mutableStateOf<Uri?>(null)
     private var pendingSharedSubject by mutableStateOf<String?>(null)
+    private var pendingSpotifyCallbackUri by mutableStateOf<Uri?>(null)
     private var launchedFromAssist by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -203,6 +204,8 @@ class MainActivity : ComponentActivity() {
                 override fun recordStandardTurn(userText: String, assistantReply: String) =
                     vyomHubViewModel.recordExternalVoiceTurn(userText, assistantReply)
                 override fun isPcOnline(): Boolean = vyomHubViewModel.isPcOnline()
+                override fun getSharedMemories(): List<String> =
+                    vyomHubViewModel.uiState.value.memories.map { it.content }
                 override suspend fun sendAgentPcCommand(action: String, paramsJson: String): Pair<Boolean, String> {
                     val resp = vyomHubViewModel.sendAgentPcCommand(action, paramsJson)
                     return resp.ok to resp.summary
@@ -243,6 +246,10 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        LaunchedEffect(vyomHubState.deviceStatus.pcOnline) {
+            voiceViewModel.onPcOnlineStatusChanged(vyomHubState.deviceStatus.pcOnline)
+        }
+
         LaunchedEffect(state.settings.allowOnLockScreen) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 setShowWhenLocked(state.settings.allowOnLockScreen)
@@ -274,6 +281,14 @@ class MainActivity : ComponentActivity() {
             } else if (nfcUri != null) {
                 pendingNfcUri = null
                 voiceViewModel.handleNfcPayloadUri(nfcUri)
+            }
+        }
+
+        LaunchedEffect(pendingSpotifyCallbackUri, voiceViewModel) {
+            val cb = pendingSpotifyCallbackUri
+            if (cb != null) {
+                pendingSpotifyCallbackUri = null
+                voiceViewModel.completeSpotifyOAuthCallback(cb)
             }
         }
 
@@ -541,6 +556,7 @@ class MainActivity : ComponentActivity() {
                             showVyomHub = true
                         },
                         onDismissVyomToast = { vyomHubViewModel.dismissToast() },
+                        onOpenConnectors = { activeHubSection = HubSection.CONNECTORS },
                     )
                 }
             }
@@ -567,6 +583,12 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun captureLaunchIntent(launchIntent: Intent?) {
         if (launchIntent == null) return
+        val dataUri = launchIntent.data
+        if (dataUri != null && dataUri.scheme == "vyom" && dataUri.host == "spotify-callback") {
+            pendingSpotifyCallbackUri = dataUri
+            launchIntent.data = null
+            return
+        }
         val nfcTag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             launchIntent.getParcelableExtra(NfcAdapter.EXTRA_TAG, Tag::class.java)
         } else {

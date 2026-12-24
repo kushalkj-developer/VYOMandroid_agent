@@ -56,6 +56,14 @@ object AgentSafetyGuard {
         RegexOption.IGNORE_CASE,
     )
 
+    private val OUTBOUND_MESSAGE_OR_EMAIL_REGEX = Regex(
+        """(?i)\b(?:send\s+(?:an?\s+)?(?:email|e-mail|mail|message|msg|sms|text|whatsapp|dm|reply)|email\s+(?:to\s+)?[a-z0-9@._\-]+|mail\s+to\s+[a-z0-9@._\-]+|text\s+[a-z0-9]+\s+(?:saying|that|:)|whatsapp\s+(?:message\s+)?to\s+[a-z0-9]+|message\s+[a-z0-9]+\s+(?:saying|that|on\s+whatsapp|on\s+sms|:))\b""",
+    )
+
+    private val SEND_BUTTON_HINT_REGEX = Regex(
+        """(?i)\b(?:send|email|mail|sms|whatsapp|reply|submit\s+message)\b""",
+    )
+
     private val MARKDOWN_FENCE_REGEX = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
 
     /**
@@ -107,6 +115,17 @@ object AgentSafetyGuard {
         }
     }
 
+    fun isOutboundMessageOrEmailCommand(rawText: String): Boolean {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return false
+        return OUTBOUND_MESSAGE_OR_EMAIL_REGEX.containsMatchIn(clean)
+    }
+
+    fun buildSendVerificationPrompt(rawCommand: String): String {
+        val clean = rawCommand.trim().take(140)
+        return "Please verify before sending: \"$clean\". Can I send?"
+    }
+
     fun buildConfirmationPrompt(step: AgentPlannedStep, activePackage: String): String {
         val appPart = activePackage.substringAfterLast('.').replaceFirstChar {
             if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
@@ -120,7 +139,12 @@ object AgentSafetyGuard {
             }
             else -> {
                 val target = step.targetLabel.ifBlank { step.badge.ifBlank { "this action" } }
-                "Safety pause: confirm \"$target\" on $appPart?"
+                val combined = "$target ${step.reasoning}"
+                if (SEND_BUTTON_HINT_REGEX.containsMatchIn(combined)) {
+                    "Please verify before sending \"$target\" in $appPart. Can I send?"
+                } else {
+                    "Safety pause: confirm \"$target\" on $appPart?"
+                }
             }
         }.trim()
     }

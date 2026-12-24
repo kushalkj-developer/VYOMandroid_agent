@@ -517,7 +517,11 @@ object VoiceDeviceCommandHandler {
 
     private fun parseOpenApp(norm: String): LocalDeviceCommand.OpenApp? {
         val m = OPEN_APP_REGEX.find(norm) ?: return null
-        val target = m.groupValues[1].trim()
+        val rawTarget = m.groupValues[1].trim()
+        if (Regex("""\b(?:and|then|ask|search|find|look\s+up|play|tell|prompt|type|write|message|send|email|mail|scroll|click|tap)\b""").containsMatchIn(rawTarget)) {
+            return null
+        }
+        val target = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawTarget).ifBlank { rawTarget }
         if (target.isEmpty() || target == "app" || target == "the app") return null
         return LocalDeviceCommand.OpenApp(target)
     }

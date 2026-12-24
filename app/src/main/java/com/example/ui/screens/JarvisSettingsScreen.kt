@@ -29,8 +29,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AccessibilityNew
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -99,6 +101,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.OutlinedButton
+import com.example.firebase.findActivity
 import com.example.hub.VyomHubTab
 import com.example.hub.VyomHubViewModel
 import com.example.voice.GeminiApiKeyHelper
@@ -203,8 +206,10 @@ fun JarvisSettingsScreen(
         SettingsSubBranch.ROOT -> when (activeSection) {
             HubSection.CONSOLE -> stringResource(R.string.console_title)
             HubSection.ACCESSIBILITY -> stringResource(R.string.accessibility_hub_title)
+            HubSection.CONNECTORS -> stringResource(R.string.connectors_title)
             HubSection.SETTINGS -> stringResource(R.string.settings_title)
         }
+        SettingsSubBranch.CONNECTORS -> stringResource(R.string.connectors_title)
         SettingsSubBranch.VOICE_OUTPUT -> stringResource(R.string.branch_voice_output_title)
         SettingsSubBranch.WAKE_WORD -> stringResource(R.string.branch_wake_word_title)
         SettingsSubBranch.MOTION_GESTURES -> stringResource(R.string.branch_motion_title)
@@ -305,6 +310,34 @@ fun JarvisSettingsScreen(
                                 modifier = Modifier.testTag("hub_tab_accessibility"),
                             )
                             NavigationBarItem(
+                                selected = activeSection == HubSection.CONNECTORS,
+                                onClick = {
+                                    activeSection = HubSection.CONNECTORS
+                                    activeBranch = SettingsSubBranch.ROOT
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (activeSection == HubSection.CONNECTORS) {
+                                            Icons.Rounded.Extension
+                                        } else {
+                                            Icons.Outlined.Extension
+                                        },
+                                        contentDescription = stringResource(R.string.hub_tab_connectors),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(R.string.hub_tab_connectors),
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (activeSection == HubSection.CONNECTORS) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                    )
+                                },
+                                colors = itemColors,
+                                modifier = Modifier.testTag("hub_tab_connectors"),
+                            )
+                            NavigationBarItem(
                                 selected = activeSection == HubSection.SETTINGS,
                                 onClick = {
                                     activeSection = HubSection.SETTINGS
@@ -395,6 +428,26 @@ fun JarvisSettingsScreen(
                                     state = state,
                                     viewModel = viewModel,
                                     onContinueBranch = onBack,
+                                )
+                            }
+
+                            "root_${HubSection.CONNECTORS}" -> {
+                                ConnectorsScreenContent(
+                                    snapshot = state.connectorsSnapshot,
+                                    onRefresh = { viewModel.refreshConnectorsState() },
+                                    onToggleEnabled = { id, enabled -> viewModel.setConnectorEnabled(id, enabled) },
+                                    onConsentSuccess = { ids -> viewModel.markConnectorsAuthorized(ids) },
+                                    onAuthorizationMessage = { msg, err -> viewModel.setConnectorStatusMessage(msg, err) },
+                                    onRevokeAll = { viewModel.revokeAllConnectors(context.findActivity()) },
+                                    onToggleAppEnabled = { id, enabled -> viewModel.setAppConnectorEnabled(id, enabled) },
+                                    onVerifyAndConnectAppToken = { id, token -> viewModel.verifyAndConnectAppToken(id, token) },
+                                    onStartSpotifyPkce = { cid -> viewModel.startSpotifyOAuthPkce(cid, context) },
+                                    onConnectWhatsAppBridge = { viewModel.connectWhatsAppBridge() },
+                                    onDisconnectApp = { id -> viewModel.disconnectAppConnector(id) },
+                                    onTryPrompt = { prompt ->
+                                        onBack()
+                                        viewModel.submitTextQuery(prompt)
+                                    },
                                 )
                             }
 
@@ -564,6 +617,14 @@ fun JarvisSettingsScreen(
                                     HudGlassCard {
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                             SubBranchNavRow(
+                                                icon = Icons.Rounded.Extension,
+                                                title = stringResource(R.string.branch_connectors_title),
+                                                subtitle = stringResource(R.string.branch_connectors_desc),
+                                                badge = "${state.connectorsSnapshot.activeCount}/${state.connectorsSnapshot.totalCount} LIVE",
+                                                onClick = { activeBranch = SettingsSubBranch.CONNECTORS },
+                                                tag = "branch_connectors_button",
+                                            )
+                                            SubBranchNavRow(
                                                 icon = Icons.Rounded.AutoAwesome,
                                                 title = stringResource(R.string.branch_vision_title),
                                                 subtitle = stringResource(R.string.branch_vision_desc),
@@ -626,6 +687,23 @@ fun JarvisSettingsScreen(
                                                     },
                                                     onClick = { activeBranch = SettingsSubBranch.VYOM_HUB },
                                                     tag = "branch_vyom_hub_button",
+                                                )
+                                                val pcOnline = hubState.deviceStatus.pcOnline
+                                                val pcCtrlSubtitle = when {
+                                                    !hubState.hasSecret -> stringResource(R.string.pc_control_settings_setup)
+                                                    !pcOnline -> stringResource(R.string.pc_control_settings_offline)
+                                                    state.pcControlModeEnabled -> stringResource(R.string.pc_control_settings_on)
+                                                    else -> stringResource(R.string.pc_control_settings_off)
+                                                }
+                                                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.45f))
+                                                HudSettingToggleRow(
+                                                    title = stringResource(R.string.pc_control_settings_title),
+                                                    subtitle = pcCtrlSubtitle,
+                                                    checked = state.pcControlModeEnabled,
+                                                    onCheckedChange = { enable ->
+                                                        viewModel.setPcControlMode(enable, speakNotice = true)
+                                                    },
+                                                    tag = "settings_pc_control_toggle",
                                                 )
                                             }
                                         }
@@ -696,6 +774,26 @@ fun JarvisSettingsScreen(
                                 }
                             }
 
+                            SettingsSubBranch.CONNECTORS.name -> {
+                                BackHandler(onBack = backToRoot)
+                                ConnectorsScreenContent(
+                                    snapshot = state.connectorsSnapshot,
+                                    onRefresh = { viewModel.refreshConnectorsState() },
+                                    onToggleEnabled = { id, enabled -> viewModel.setConnectorEnabled(id, enabled) },
+                                    onConsentSuccess = { ids -> viewModel.markConnectorsAuthorized(ids) },
+                                    onAuthorizationMessage = { msg, err -> viewModel.setConnectorStatusMessage(msg, err) },
+                                    onRevokeAll = { viewModel.revokeAllConnectors(context.findActivity()) },
+                                    onToggleAppEnabled = { id, enabled -> viewModel.setAppConnectorEnabled(id, enabled) },
+                                    onVerifyAndConnectAppToken = { id, token -> viewModel.verifyAndConnectAppToken(id, token) },
+                                    onStartSpotifyPkce = { cid -> viewModel.startSpotifyOAuthPkce(cid, context) },
+                                    onConnectWhatsAppBridge = { viewModel.connectWhatsAppBridge() },
+                                    onDisconnectApp = { id -> viewModel.disconnectAppConnector(id) },
+                                    onTryPrompt = { prompt ->
+                                        onBack()
+                                        viewModel.submitTextQuery(prompt)
+                                    },
+                                )
+                            }
                             SettingsSubBranch.VOICE_OUTPUT.name -> VoiceOutputSubBranch(
                                 state = state,
                                 viewModel = viewModel,

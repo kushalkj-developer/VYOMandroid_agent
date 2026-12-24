@@ -26,6 +26,7 @@ data class AgentCursorState(
     val manualCursorEnabled: Boolean = false,
     val visualAppLaunchEnabled: Boolean = true,
     val isReticleVisible: Boolean = false,
+    val isPinnedByAgent: Boolean = false,
     val airMouseOwnsReticle: Boolean = false,
     val actionBadge: String = "",
     val badgeExpiresAtMs: Long = 0L,
@@ -144,6 +145,42 @@ object AgentCursorController {
         _state.update { it.copy(trackpadSensitivity = clamped) }
     }
 
+    fun setAgentCursorPinned(pinned: Boolean, badge: String = "") {
+        val cleanBadge = badge.trim().uppercase(Locale.US).take(26)
+        if (pinned) {
+            cancelAutoHide()
+            _state.update { st ->
+                val w = st.screenWidth.coerceAtLeast(100)
+                val h = st.screenHeight.coerceAtLeast(100)
+                val cx = if (st.x <= 1f || st.x >= w - 1f) w * 0.5f else st.x
+                val cy = if (st.y <= 1f || st.y >= h - 1f) h * 0.48f else st.y
+                st.copy(
+                    x = cx,
+                    y = cy,
+                    isPinnedByAgent = true,
+                    isReticleVisible = true,
+                    actionBadge = cleanBadge.ifBlank { st.actionBadge.ifBlank { "AGENT ACTIVE" } },
+                    badgeExpiresAtMs = System.currentTimeMillis() + 60_000L,
+                    isAlertTone = false,
+                )
+            }
+            ScreenControlBus.currentService()?.refreshAgentCursor()
+        } else {
+            _state.update { st ->
+                val keepVisible = st.manualCursorEnabled
+                st.copy(
+                    isPinnedByAgent = false,
+                    isReticleVisible = keepVisible,
+                    isDraggingOrScrolling = false,
+                    isTyping = false,
+                    isClicking = false,
+                    actionBadge = if (keepVisible) st.actionBadge else "",
+                )
+            }
+            ScreenControlBus.currentService()?.refreshAgentCursor()
+        }
+    }
+
     fun updateAirMouseOwnership(airMouseRunning: Boolean) {
         if (_state.value.airMouseOwnsReticle == airMouseRunning) return
         _state.update { it.copy(airMouseOwnsReticle = airMouseRunning) }
@@ -229,7 +266,7 @@ object AgentCursorController {
         autoHideMs: Long = AUTO_HIDE_DELAY_MS,
     ) {
         val st = _state.value
-        if (!st.autoShowEnabled && !st.manualCursorEnabled) return
+        if (!st.autoShowEnabled && !st.manualCursorEnabled && !st.isPinnedByAgent) return
 
         val actualDuration = durationMs.coerceIn(0L, 900L)
         showTransientAction(
@@ -261,7 +298,7 @@ object AgentCursorController {
         autoHideMs: Long = AUTO_HIDE_DELAY_MS,
     ) {
         val st = _state.value
-        if (!st.autoShowEnabled && !st.manualCursorEnabled) return
+        if (!st.autoShowEnabled && !st.manualCursorEnabled && !st.isPinnedByAgent) return
 
         glideTo(
             targetX = startX,
@@ -316,7 +353,7 @@ object AgentCursorController {
         autoHideMs: Long = AUTO_HIDE_DELAY_MS,
     ) {
         val cur = _state.value
-        if (!cur.autoShowEnabled && !cur.manualCursorEnabled) return
+        if (!cur.autoShowEnabled && !cur.manualCursorEnabled && !cur.isPinnedByAgent) return
 
         val cleanBadge = badge.trim().uppercase(Locale.US).take(26)
         val now = System.currentTimeMillis()
@@ -354,7 +391,7 @@ object AgentCursorController {
             mainHandler.postDelayed(resetTask, 210L)
         }
 
-        if (!_state.value.manualCursorEnabled && autoHideMs > 0L) {
+        if (!_state.value.manualCursorEnabled && !_state.value.isPinnedByAgent && autoHideMs > 0L) {
             scheduleAutoHide(autoHideMs)
         }
     }
@@ -362,12 +399,13 @@ object AgentCursorController {
     fun hideReticleOnly() {
         cancelAutoHide()
         _state.update { st ->
+            val keep = st.manualCursorEnabled || st.isPinnedByAgent
             st.copy(
-                isReticleVisible = st.manualCursorEnabled,
+                isReticleVisible = keep,
                 isDraggingOrScrolling = false,
                 isTyping = false,
                 isClicking = false,
-                actionBadge = if (st.manualCursorEnabled) st.actionBadge else "",
+                actionBadge = if (keep) st.actionBadge else "",
             )
         }
         ScreenControlBus.currentService()?.refreshAgentCursor()
@@ -377,7 +415,7 @@ object AgentCursorController {
         cancelAutoHide()
         val task = Runnable {
             _state.update { st ->
-                if (st.manualCursorEnabled) {
+                if (st.manualCursorEnabled || st.isPinnedByAgent) {
                     st.copy(
                         isDraggingOrScrolling = false,
                         isTyping = false,

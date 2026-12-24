@@ -114,7 +114,7 @@ object ScreenAutomationParser {
         RegexOption.IGNORE_CASE,
     )
     private val TYPE_REGEX = Regex(
-        """^(?:please\s+)?(?:type|write|enter|input|dictate)\s+(.+?)[.!?]*$""",
+        """^(?:please\s+)?(?:type|enter|input|dictate)\s+(.+?)[.!?]*$""",
         RegexOption.IGNORE_CASE,
     )
     private val ADD_TEXT_REGEX = Regex(

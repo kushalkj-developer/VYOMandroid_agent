@@ -36,6 +36,26 @@ object VyomCommandRegistry {
         RegexOption.IGNORE_CASE,
     )
 
+    private val MOBILE_OVERRIDE_REGEX = Regex(
+        "(?i)(?:^|[\\s,.;:!?])(?:(?:in|on)\\s+(?:my\\s+|the\\s+)?mobile|(?:in|on)\\s+(?:my\\s+|the\\s+)?phone|on\\s+(?:my\\s+|the\\s+)?android|locally|here)(?:[\\s,.;:!?]|$)",
+    )
+
+    private val MOBILE_OVERRIDE_STRIP_REGEX = Regex(
+        "(?i)\\s*(?:,\\s*)?(?:(?:in|on)\\s+(?:my\\s+|the\\s+)?mobile|(?:in|on)\\s+(?:my\\s+|the\\s+)?phone|on\\s+(?:my\\s+|the\\s+)?android|locally|here)\\s*[.!?]*\\s*$",
+    )
+
+    private val MOBILE_OVERRIDE_INLINE_STRIP_REGEX = Regex(
+        "(?i)\\b(?:(?:in|on)\\s+(?:my\\s+|the\\s+)?mobile|(?:in|on)\\s+(?:my\\s+|the\\s+)?phone|on\\s+(?:my\\s+|the\\s+)?android|locally)\\b",
+    )
+
+    private val PC_CONTROL_ON_REGEX = Regex(
+        "(?i)^(?:please\\s+)?(?:turn\\s+on\\s+pc\\s+control(?:\\s+mode)?|enable\\s+pc\\s+control(?:\\s+mode)?|pc\\s+control(?:\\s+mode)?\\s+on|switch\\s+(?:on\\s+pc\\s+control|to\\s+pc\\s+control(?:\\s+mode)?)|activate\\s+pc\\s+control(?:\\s+mode)?)$",
+    )
+
+    private val PC_CONTROL_OFF_REGEX = Regex(
+        "(?i)^(?:please\\s+)?(?:turn\\s+off\\s+pc\\s+control(?:\\s+mode)?|disable\\s+pc\\s+control(?:\\s+mode)?|pc\\s+control(?:\\s+mode)?\\s+off|switch\\s+off\\s+pc\\s+control|deactivate\\s+pc\\s+control(?:\\s+mode)?|exit\\s+pc\\s+control(?:\\s+mode)?)$",
+    )
+
     private val MEMORY_OR_IMPORTANT_SYNC_REGEX = Regex(
         "\\b(?:" +
             "remember(?:ing)?|" +
@@ -116,14 +136,38 @@ object VyomCommandRegistry {
         "close_app",
     )
 
+    private val TARGET_DEVICE_AFFIX_REGEX = Regex(
+        "(?i)(?:\\s+(?:on|in|to|for)\\s+(?:the\\s+|my\\s+)?(?:mobile|phone|android|device|pc|p\\.c\\.|computer|laptop|desktop|windows))+$"
+    )
+
+    private val LEADING_DEVICE_AFFIX_REGEX = Regex(
+        "(?i)^(?:(?:on|in)\\s+(?:the\\s+|my\\s+)?(?:mobile|phone|android|device|pc|p\\.c\\.|computer|laptop|desktop|windows)[:\\s]+)"
+    )
+
+    private val LEADING_ACTION_VERB_REGEX = Regex(
+        "(?i)^(?:open|launch|start|run|switch\\s+to)\\s+(?:the\\s+app\\s+|app\\s+|the\\s+)?"
+    )
+
+    private val TRAILING_APP_WORD_REGEX = Regex(
+        "(?i)\\s+(?:application|app)$"
+    )
+
+    fun cleanAppQuery(raw: String): String {
+        var clean = raw.trim()
+        clean = LEADING_DEVICE_AFFIX_REGEX.replace(clean, "").trim()
+        clean = TARGET_DEVICE_AFFIX_REGEX.replace(clean, "").trim()
+        clean = LEADING_ACTION_VERB_REGEX.replace(clean, "").trim()
+        clean = TARGET_DEVICE_AFFIX_REGEX.replace(clean, "").trim()
+        clean = TRAILING_APP_WORD_REGEX.replace(clean, "").trim()
+        return clean.trim()
+    }
+
     private val PC_SUFFIX_REGEX = Regex(
-        "\\s+(?:on|in|to|for)\\s+(?:the\\s+|my\\s+)?(?:pc|p\\.c\\.|computer|laptop|desktop|windows)\\s*$",
-        RegexOption.IGNORE_CASE,
+        "(?i)\\s+(?:on|in|to|for)\\s+(?:the\\s+|my\\s+)?(?:pc|p\\.c\\.|computer|laptop|desktop|windows)\\s*$"
     )
 
     private val PC_PREFIX_REGEX = Regex(
-        "^(?:on|in)\\s+(?:the\\s+|my\\s+)?(?:pc|p\\.c\\.|computer|laptop|desktop|windows)[:\\s]+",
-        RegexOption.IGNORE_CASE,
+        "(?i)^(?:on|in)\\s+(?:the\\s+|my\\s+)?(?:pc|p\\.c\\.|computer|laptop|desktop|windows)[:\\s]+"
     )
 
     fun stripPcTargetAffixes(query: String): String {
@@ -131,6 +175,59 @@ object VyomCommandRegistry {
         clean = PC_SUFFIX_REGEX.replace(clean, "").trim()
         clean = PC_PREFIX_REGEX.replace(clean, "").trim()
         return clean
+    }
+
+    private val KNOWN_WEB_URLS = mapOf(
+        "youtube" to "https://www.youtube.com",
+        "google" to "https://www.google.com",
+        "github" to "https://github.com",
+        "reddit" to "https://www.reddit.com",
+        "twitter" to "https://x.com",
+        "x" to "https://x.com",
+        "netflix" to "https://www.netflix.com",
+        "gmail" to "https://mail.google.com",
+        "chatgpt" to "https://chatgpt.com",
+        "gemini" to "https://gemini.google.com",
+        "wikipedia" to "https://www.wikipedia.org",
+        "amazon" to "https://www.amazon.com",
+        "linkedin" to "https://www.linkedin.com",
+        "instagram" to "https://www.instagram.com",
+        "facebook" to "https://www.facebook.com",
+        "spotify web" to "https://open.spotify.com",
+    )
+
+    fun resolveWebUrl(target: String): String? {
+        val lower = target.lowercase(Locale.US).trim()
+        if (lower.startsWith("http://") || lower.startsWith("https://")) return lower
+        if (lower.startsWith("www.")) return "https://$lower"
+        KNOWN_WEB_URLS[lower]?.let { return it }
+        val domainCandidate = lower.removePrefix("www.").substringBefore("/")
+        if (domainCandidate.endsWith(".com") || domainCandidate.endsWith(".org") ||
+            domainCandidate.endsWith(".net") || domainCandidate.endsWith(".io") ||
+            domainCandidate.endsWith(".in") || domainCandidate.endsWith(".dev") ||
+            domainCandidate.endsWith(".app") || domainCandidate.endsWith(".ai")
+        ) {
+            return "https://$lower"
+        }
+        return null
+    }
+
+    private fun formatNameForDisplay(name: String): String {
+        return when (name.lowercase(Locale.US)) {
+            "youtube" -> "YouTube"
+            "google" -> "Google"
+            "github" -> "GitHub"
+            "reddit" -> "Reddit"
+            "gmail" -> "Gmail"
+            "chatgpt" -> "ChatGPT"
+            "gemini" -> "Gemini"
+            "vs code", "vscode" -> "VS Code"
+            "chrome" -> "Chrome"
+            "spotify" -> "Spotify"
+            else -> name.split(" ").joinToString(" ") { word ->
+                word.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+            }
+        }
     }
 
     data class DirectPcAction(
@@ -146,14 +243,22 @@ object VyomCommandRegistry {
      * - "click on pc", "left click on pc", "right click on pc", "double click on pc"
      * - "move mouse up on pc", "move cursor down on pc"
      * - "press enter on pc", "press alt tab on pc"
+     * - "open chrome on pc", "open youtube on my pc", "close chrome on pc"
+     * - "play on pc", "pause on pc", "mute on pc", "volume up on pc"
+     * - "pc status", "lock pc", "screenshot on pc"
      */
-    fun parseDirectPcAction(rawQuery: String): DirectPcAction? {
+    fun parseDirectPcAction(
+        rawQuery: String,
+        assumePcTarget: Boolean = false,
+    ): DirectPcAction? {
         val trimmed = rawQuery.trim()
-        val target = parseCommandTarget(trimmed)
-        if (target != VyomCommandTarget.PC && target != VyomCommandTarget.BOTH) {
-            return null
+        if (!assumePcTarget) {
+            val target = parseCommandTarget(trimmed)
+            if (target != VyomCommandTarget.PC && target != VyomCommandTarget.BOTH) {
+                return null
+            }
         }
-        val command = stripPcTargetAffixes(trimmed).lowercase(Locale.US)
+        val command = stripPcTargetAffixes(trimmed).lowercase(Locale.US).trim()
         if (command.isEmpty()) return null
 
         // 1. Scroll commands
@@ -236,6 +341,156 @@ object VyomCommandRegistry {
             )
         }
 
+        // 5. Open App or Web URL
+        val openMatch = Regex("""^(?:open|launch|start|visit|browse|go\s+to)\s+(.+)""").find(command)
+        if (openMatch != null) {
+            val rawTarget = openMatch.groupValues[1].trim()
+            val cleanTarget = cleanAppQuery(rawTarget).ifBlank { rawTarget }
+            val url = resolveWebUrl(cleanTarget)
+            return if (url != null) {
+                DirectPcAction(
+                    action = "open_url",
+                    params = JSONObject().put("url", url),
+                    summary = "Opened ${formatNameForDisplay(cleanTarget)} on PC.",
+                    badge = "PC · OPEN URL",
+                )
+            } else {
+                DirectPcAction(
+                    action = "open_app",
+                    params = JSONObject().put("name", cleanTarget),
+                    summary = "Opened ${formatNameForDisplay(cleanTarget)} on PC.",
+                    badge = "PC · OPEN APP",
+                )
+            }
+        }
+
+        // 6. Close App
+        val closeMatch = Regex("""^(?:close|quit|exit|kill|terminate)\s+(.+)""").find(command)
+        if (closeMatch != null) {
+            val rawTarget = closeMatch.groupValues[1].trim()
+            val cleanTarget = cleanAppQuery(rawTarget).ifBlank { rawTarget }
+            return DirectPcAction(
+                action = "close_app",
+                params = JSONObject().put("name", cleanTarget).put("confirmed", true),
+                summary = "Closed ${formatNameForDisplay(cleanTarget)} on PC.",
+                badge = "PC · CLOSE APP",
+            )
+        }
+
+        // 7. Media Controls
+        if (command in setOf("play", "resume", "play music", "start music", "play media", "unpause")) {
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "play"),
+                summary = "Resumed media playback on PC.",
+                badge = "PC · PLAY",
+            )
+        }
+        if (command in setOf("pause", "pause music", "stop music", "pause media", "stop playback")) {
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "pause"),
+                summary = "Paused media playback on PC.",
+                badge = "PC · PAUSE",
+            )
+        }
+        if (command in setOf("play pause", "play/pause", "toggle playback", "toggle music", "toggle media")) {
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "play_pause"),
+                summary = "Toggled media playback on PC.",
+                badge = "PC · PLAY/PAUSE",
+            )
+        }
+        if (command in setOf("next", "next track", "next song", "skip", "skip song", "skip track")) {
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "next"),
+                summary = "Skipped to next track on PC.",
+                badge = "PC · NEXT",
+            )
+        }
+        if (command in setOf("prev", "previous", "previous track", "previous song", "back song")) {
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "prev"),
+                summary = "Returned to previous track on PC.",
+                badge = "PC · PREVIOUS",
+            )
+        }
+        if (command in setOf("mute", "mute pc", "mute audio", "mute sound", "mute volume")) {
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "mute"),
+                summary = "Muted audio on PC.",
+                badge = "PC · MUTE",
+            )
+        }
+        if (command in setOf("unmute", "unmute pc", "unmute audio", "unmute sound")) {
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "unmute"),
+                summary = "Unmuted audio on PC.",
+                badge = "PC · UNMUTE",
+            )
+        }
+        if (command in setOf("volume up", "increase volume", "raise volume", "louder", "vol up")) {
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "volume_up"),
+                summary = "Increased PC volume.",
+                badge = "PC · VOL UP",
+            )
+        }
+        if (command in setOf("volume down", "decrease volume", "lower volume", "quieter", "vol down")) {
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "volume_down"),
+                summary = "Decreased PC volume.",
+                badge = "PC · VOL DOWN",
+            )
+        }
+        val volPercentMatch = Regex("""^(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})(?:%| percent)?""").find(command)
+        if (volPercentMatch != null) {
+            val level = volPercentMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 100) ?: 50
+            return DirectPcAction(
+                action = "media_control",
+                params = JSONObject().put("command", "volume").put("level", level),
+                summary = "Set PC volume to $level%.",
+                badge = "PC · VOL $level%",
+            )
+        }
+
+        // 8. System Status
+        if (command in setOf("status", "system status", "pc status", "battery", "pc battery", "cpu", "pc cpu", "device status", "specs")) {
+            return DirectPcAction(
+                action = "system_status",
+                params = JSONObject(),
+                summary = "Checked PC system status.",
+                badge = "PC · STATUS",
+            )
+        }
+
+        // 9. Lock PC
+        if (command in setOf("lock", "lock pc", "lock my pc", "lock screen", "lock session", "lock desktop")) {
+            return DirectPcAction(
+                action = "lock_pc",
+                params = JSONObject().put("confirmed", true),
+                summary = "Locked PC desktop.",
+                badge = "PC · LOCK",
+            )
+        }
+
+        // 10. Screenshot
+        if (command in setOf("screenshot", "take screenshot", "capture screen", "screen capture", "desktop screenshot")) {
+            return DirectPcAction(
+                action = "screenshot",
+                params = JSONObject(),
+                summary = "Captured PC screenshot.",
+                badge = "PC · SCREENSHOT",
+            )
+        }
+
         return null
     }
 
@@ -245,6 +500,45 @@ object VyomCommandRegistry {
         if (BOTH_TARGET_REGEX.containsMatchIn(trimmed)) return VyomCommandTarget.BOTH
         if (PC_TARGET_REGEX.containsMatchIn(trimmed)) return VyomCommandTarget.PC
         return VyomCommandTarget.MOBILE
+    }
+
+    /**
+     * Returns true when a command carries a mobile-override suffix/phrase
+     * ("on mobile", "in mobile", "on phone", "in phone", "on my phone",
+     * "on android", "locally", or "here").
+     */
+    fun hasMobileOverrideSuffix(query: String): Boolean {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return false
+        return MOBILE_OVERRIDE_REGEX.containsMatchIn(trimmed)
+    }
+
+    /**
+     * Strips trailing (or inline) mobile-override phrases so local Android handlers
+     * receive clean app/action queries (e.g., "open Chrome on mobile" -> "open Chrome").
+     */
+    fun stripMobileOverrideSuffix(query: String): String {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return ""
+        var cleaned = MOBILE_OVERRIDE_STRIP_REGEX.replace(trimmed, "").trim()
+        cleaned = MOBILE_OVERRIDE_INLINE_STRIP_REGEX.replace(cleaned, " ")
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+            .trimEnd(',', '.', ';')
+            .trim()
+        return cleaned.ifBlank { trimmed }
+    }
+
+    /**
+     * Parses explicit voice triggers for toggling PC Control mode ON or OFF.
+     * Returns true for ON, false for OFF, or null if not a toggle phrase.
+     */
+    fun parsePcControlModeToggle(query: String): Boolean? {
+        val norm = query.trim().trimEnd('.', '!', '?').trim()
+        if (norm.isEmpty()) return null
+        if (PC_CONTROL_ON_REGEX.matches(norm)) return true
+        if (PC_CONTROL_OFF_REGEX.matches(norm)) return false
+        return null
     }
 
     fun isMemoryOrImportantTrigger(query: String): Boolean {

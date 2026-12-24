@@ -353,6 +353,48 @@ class VyomHubSpecTest {
         assertEquals("hotkey", hotkey?.action)
         assertEquals("ctrl+c", hotkey?.params?.getString("keys"))
 
+        // Direct PC open app and open url tests
+        val openChrome = VyomCommandRegistry.parseDirectPcAction("open chrome on pc")
+        assertNotNull(openChrome)
+        assertEquals("open_app", openChrome?.action)
+        assertEquals("chrome", openChrome?.params?.getString("name"))
+
+        val openChromeIn = VyomCommandRegistry.parseDirectPcAction("open chrome in pc")
+        assertNotNull(openChromeIn)
+        assertEquals("open_app", openChromeIn?.action)
+        assertEquals("chrome", openChromeIn?.params?.getString("name"))
+
+        val openYouTube = VyomCommandRegistry.parseDirectPcAction("open YouTube on my pc")
+        assertNotNull(openYouTube)
+        assertEquals("open_url", openYouTube?.action)
+        assertEquals("https://www.youtube.com", openYouTube?.params?.getString("url"))
+
+        val closeChrome = VyomCommandRegistry.parseDirectPcAction("close chrome on pc")
+        assertNotNull(closeChrome)
+        assertEquals("close_app", closeChrome?.action)
+        assertEquals("chrome", closeChrome?.params?.getString("name"))
+
+        val playPc = VyomCommandRegistry.parseDirectPcAction("play on pc")
+        assertNotNull(playPc)
+        assertEquals("media_control", playPc?.action)
+        assertEquals("play", playPc?.params?.getString("command"))
+
+        val pcStatus = VyomCommandRegistry.parseDirectPcAction("pc status")
+        assertNotNull(pcStatus)
+        assertEquals("system_status", pcStatus?.action)
+
+        val lockPc = VyomCommandRegistry.parseDirectPcAction("lock pc")
+        assertNotNull(lockPc)
+        assertEquals("lock_pc", lockPc?.action)
+
+        // App cleaning / target affix sanitization tests
+        assertEquals("chrome", VyomCommandRegistry.cleanAppQuery("open chrome on mobile"))
+        assertEquals("chrome", VyomCommandRegistry.cleanAppQuery("chrome on mobile"))
+        assertEquals("chrome", VyomCommandRegistry.cleanAppQuery("open chrome in pc"))
+        assertEquals("YouTube", VyomCommandRegistry.cleanAppQuery("open YouTube on my pc"))
+        assertEquals("settings", VyomCommandRegistry.cleanAppQuery("open the settings app on my phone"))
+        assertEquals("whatsapp", VyomCommandRegistry.cleanAppQuery("on mobile open whatsapp"))
+
         assertEquals("scroll down", VyomCommandRegistry.stripPcTargetAffixes("scroll down on pc"))
         assertEquals("click button", VyomCommandRegistry.stripPcTargetAffixes("on pc: click button"))
         assertNull(VyomCommandRegistry.parseDirectPcAction("scroll down"))

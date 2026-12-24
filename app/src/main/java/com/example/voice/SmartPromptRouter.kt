@@ -18,6 +18,7 @@ data class RoutingDecision(
     val useSearchGrounding: Boolean,
     val forcedByUser: Boolean,
     val reason: String,
+    val thinkingLevelOverride: String? = null,
 )
 
 /**

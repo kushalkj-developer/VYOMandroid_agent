@@ -3,6 +3,7 @@ package com.example.firebase
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Resources
 import android.util.Log
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +38,10 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.ui.theme.LocalOrbPalette
 import com.example.ui.theme.VoidBlack
@@ -44,15 +49,11 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuthException
-import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
-import com.google.firebase.auth.FirebaseAuthInvalidUserException
-import com.google.firebase.auth.FirebaseAuthUserCollisionException
-import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -65,162 +66,53 @@ import java.util.Locale
 
 private const val AUTH_TAG = "Auth"
 
+private const val GOOGLE_CONFIG_HINT_MESSAGE =
+    "Google Sign-In configuration mismatch (SHA-1 / OAuth client). Verify Google is enabled with a Support Email in Firebase Console -> Authentication -> Sign-in method, and that this build's SHA-1 fingerprint is registered."
+
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
 }
 
-fun authenticateWithEmail(
-    context: Context,
-    email: String,
-    password: String,
-    isCreateAccount: Boolean,
-    onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit,
-    scope: CoroutineScope,
-    onInvalidCredential: () -> Unit = {},
-) {
-    val trimmedEmail = email.trim()
-    if (trimmedEmail.isEmpty() || !android.util.Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()) {
-        onAuthError(context.getString(R.string.auth_error_invalid_email))
-        return
+internal fun mapGoogleSignInError(e: Exception): String {
+    if (e is NoCredentialException) {
+        return "No Google account found on this device. Add a Google account in device Settings and try again."
     }
-    if (password.length < 6) {
-        onAuthError(context.getString(R.string.auth_error_short_password))
-        return
+    if (e is GetCredentialProviderConfigurationException) {
+        return "Google Play Services Credential Manager is unavailable or outdated on this device. Update Google Play Services to sign in with Google."
     }
-    val ready = FirebaseInitializer.ensureInitialized(context)
-    if (!ready) {
-        onAuthError(context.getString(R.string.auth_firebase_unavailable))
-        return
+    if (e is GetCredentialUnsupportedException) {
+        return "Google Sign-In is not supported on this device build."
     }
-    scope.launch {
-        try {
-            if (isCreateAccount) {
-                Firebase.auth.createUserWithEmailAndPassword(trimmedEmail, password).await()
-            } else {
-                Firebase.auth.signInWithEmailAndPassword(trimmedEmail, password).await()
-            }
-            onAuthSuccess()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: FirebaseAuthException) {
-            Log.w(AUTH_TAG, "Email auth failed (${e.errorCode})")
-            if (!isCreateAccount && (
-                    e is FirebaseAuthInvalidCredentialsException ||
-                        e is FirebaseAuthInvalidUserException ||
-                        e.errorCode == "ERROR_INVALID_CREDENTIAL" ||
-                        e.errorCode == "ERROR_WRONG_PASSWORD" ||
-                        e.errorCode == "ERROR_USER_NOT_FOUND"
-                    )
-            ) {
-                onInvalidCredential()
-            }
-            onAuthError(mapEmailAuthError(e, isCreateAccount))
-        } catch (e: FirebaseTooManyRequestsException) {
-            Log.w(AUTH_TAG, "Email auth rate-limited")
-            onAuthError(mapEmailAuthError(e, isCreateAccount))
-        } catch (e: FirebaseNetworkException) {
-            Log.w(AUTH_TAG, "Email auth network error")
-            onAuthError(mapEmailAuthError(e, isCreateAccount))
-        } catch (e: Exception) {
-            Log.e(AUTH_TAG, "Email auth failed unexpectedly", e)
-            onAuthError(mapEmailAuthError(e, isCreateAccount))
-        }
+    if (e is GoogleIdTokenParsingException) {
+        return "Received an invalid Google ID token. Please try signing in again."
     }
-}
-
-fun sendPasswordReset(
-    context: Context,
-    email: String,
-    onSuccess: (String) -> Unit,
-    onError: (String) -> Unit,
-    scope: CoroutineScope,
-) {
-    val trimmedEmail = email.trim()
-    if (trimmedEmail.isEmpty() || !android.util.Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()) {
-        onError(context.getString(R.string.auth_error_invalid_email))
-        return
-    }
-    val ready = FirebaseInitializer.ensureInitialized(context)
-    if (!ready) {
-        onError(context.getString(R.string.auth_firebase_unavailable))
-        return
-    }
-    scope.launch {
-        try {
-            Firebase.auth.sendPasswordResetEmail(trimmedEmail).await()
-            onSuccess(trimmedEmail)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: FirebaseAuthException) {
-            Log.w(AUTH_TAG, "Password reset failed (${e.errorCode})")
-            onError(mapFirebaseAuthConfigError(e))
-        } catch (e: FirebaseTooManyRequestsException) {
-            Log.w(AUTH_TAG, "Password reset rate-limited")
-            onError(mapFirebaseAuthConfigError(e))
-        } catch (e: FirebaseNetworkException) {
-            Log.w(AUTH_TAG, "Password reset network error")
-            onError(mapFirebaseAuthConfigError(e))
-        } catch (e: Exception) {
-            Log.e(AUTH_TAG, "Password reset failed unexpectedly", e)
-            onError(mapFirebaseAuthConfigError(e))
-        }
-    }
-}
-
-private const val INVALID_CREDENTIAL_SIGN_IN_MESSAGE =
-    "Incorrect email or password, or no Email/Password account exists yet. Double-check your password, tap Forgot password, switch to Create Account, or sign in with Google."
-
-internal fun mapEmailAuthError(e: Exception, isCreateAccount: Boolean): String {
-    return when (e) {
-        is FirebaseAuthWeakPasswordException ->
-            "Password is too weak. Please use at least 6 characters."
-        is FirebaseAuthUserCollisionException ->
-            "An account already exists for this email. Switch to Sign In or use Google Sign-In."
-        is FirebaseAuthInvalidUserException ->
-            "No account found for this email. Switch to Create Account to register or sign in with Google."
-        is FirebaseAuthInvalidCredentialsException -> {
-            if (isCreateAccount || e.errorCode == "ERROR_INVALID_EMAIL") {
-                "Please enter a valid email address."
-            } else {
-                INVALID_CREDENTIAL_SIGN_IN_MESSAGE
-            }
-        }
-        is FirebaseTooManyRequestsException ->
-            "Too many failed attempts. Please wait a moment and try again, or reset your password."
-        is FirebaseNetworkException ->
-            "Network error. Check your internet connection and try again."
-        is FirebaseAuthException -> when (e.errorCode) {
-            "ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD" ->
-                if (isCreateAccount) "Please check your email and password and try again."
-                else INVALID_CREDENTIAL_SIGN_IN_MESSAGE
-            "ERROR_INVALID_EMAIL" ->
-                "Please enter a valid email address."
-            "ERROR_USER_NOT_FOUND" ->
-                "No account found for this email. Switch to Create Account to register or sign in with Google."
-            "ERROR_EMAIL_ALREADY_IN_USE" ->
-                "An account already exists for this email. Switch to Sign In or use Google Sign-In."
-            "ERROR_WEAK_PASSWORD" ->
-                "Password is too weak. Please use at least 6 characters."
-            "ERROR_TOO_MANY_REQUESTS" ->
-                "Too many failed attempts. Please wait a moment and try again, or reset your password."
-            "ERROR_NETWORK_REQUEST_FAILED" ->
-                "Network error. Check your internet connection and try again."
-            "ERROR_USER_DISABLED" ->
-                "This account has been disabled. Please contact support."
+    if (e is FirebaseAuthException) {
+        when (e.errorCode) {
+            "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
+                return "An account already exists with this email under another sign-in provider."
+            "ERROR_INVALID_CREDENTIAL" ->
+                return GOOGLE_CONFIG_HINT_MESSAGE
             "ERROR_OPERATION_NOT_ALLOWED" ->
-                "This sign-in provider is disabled in your Firebase console. Please enable it under Firebase Console -> Authentication -> Sign-in method."
-            else -> mapFirebaseAuthConfigError(e)
+                return "Google Sign-In is disabled in Firebase Console. Enable it under Authentication -> Sign-in method -> Google."
         }
-        else -> mapFirebaseAuthConfigError(e)
     }
+    val msg = e.message.orEmpty()
+    if (msg.contains("28444") ||
+        msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+        msg.contains("Developer console is not set up", ignoreCase = true) ||
+        msg.contains("reauth failed", ignoreCase = true) ||
+        Regex("""\b10:\s""").containsMatchIn(msg)
+    ) {
+        return GOOGLE_CONFIG_HINT_MESSAGE
+    }
+    return mapFirebaseAuthConfigError(e)
 }
 
 internal fun mapFirebaseAuthConfigError(e: Exception): String {
     if (e is FirebaseTooManyRequestsException) {
-        return "Too many failed attempts. Please wait a moment and try again, or reset your password."
+        return "Too many failed attempts. Please wait a moment and try again."
     }
     if (e is FirebaseNetworkException) {
         return "Network error. Check your internet connection and try again."
@@ -230,31 +122,34 @@ internal fun mapFirebaseAuthConfigError(e: Exception): String {
             "ERROR_USER_DISABLED" ->
                 return "This account has been disabled. Please contact support."
             "ERROR_OPERATION_NOT_ALLOWED" ->
-                return "This sign-in provider is disabled in your Firebase console. Please enable it under Firebase Console -> Authentication -> Sign-in method."
-            "ERROR_INVALID_EMAIL" ->
-                return "Please enter a valid email address."
+                return "Google Sign-In is disabled in your Firebase console. Enable it under Firebase Console -> Authentication -> Sign-in method."
             "ERROR_TOO_MANY_REQUESTS" ->
-                return "Too many failed attempts. Please wait a moment and try again, or reset your password."
+                return "Too many failed attempts. Please wait a moment and try again."
             "ERROR_NETWORK_REQUEST_FAILED" ->
                 return "Network error. Check your internet connection and try again."
-            "ERROR_INVALID_CREDENTIAL", "ERROR_WRONG_PASSWORD" ->
-                return INVALID_CREDENTIAL_SIGN_IN_MESSAGE
+            "ERROR_INVALID_CREDENTIAL" ->
+                return GOOGLE_CONFIG_HINT_MESSAGE
         }
     }
     val msg = e.message ?: ""
     return when {
         msg.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
             msg.contains("operation-not-allowed", ignoreCase = true) ->
-            "This sign-in provider is disabled in your Firebase console. Please enable it under Firebase Console -> Authentication -> Sign-in method."
+            "Google Sign-In is disabled in your Firebase console. Enable it under Firebase Console -> Authentication -> Sign-in method."
         msg.contains("user has been disabled", ignoreCase = true) ||
             msg.contains("USER_DISABLED", ignoreCase = true) ->
             "This account has been disabled. Please contact support."
-        msg.contains("incorrect, malformed or has expired", ignoreCase = true) ||
-            msg.contains("INVALID_CREDENTIAL", ignoreCase = true) ->
-            INVALID_CREDENTIAL_SIGN_IN_MESSAGE
         msg.contains("disabled", ignoreCase = true) ->
-            "This sign-in provider is disabled in your Firebase console. Please enable it under Firebase Console -> Authentication -> Sign-in method."
-        else -> msg.take(160).ifEmpty { "Authentication failed. Please check your credentials." }
+            "Google Sign-In is disabled in your Firebase console. Enable it under Firebase Console -> Authentication -> Sign-in method."
+        else -> msg.take(160).ifEmpty { "Google Sign-In failed. Please try again." }
+    }
+}
+
+private fun getWebClientId(context: Context): String? {
+    return try {
+        context.getString(R.string.default_web_client_id).trim().takeIf { it.isNotEmpty() }
+    } catch (_: Resources.NotFoundException) {
+        null
     }
 }
 
@@ -308,19 +203,6 @@ fun attemptAutoSignIn(
     }
 }
 
-private const val FALLBACK_WEB_CLIENT_ID = "74780653388-hra5db61fqgc54hkldekm40ic4upj70c.apps.googleusercontent.com"
-
-private fun getWebClientId(context: Context): String? {
-    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    if (resId != 0) {
-        try {
-            val resStr = context.getString(resId)
-            if (resStr.isNotBlank()) return resStr
-        } catch (_: Exception) {}
-    }
-    return FALLBACK_WEB_CLIENT_ID
-}
-
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
@@ -339,7 +221,7 @@ fun onGoogleSignInClicked(
         return
     }
     val clientId = getWebClientId(context) ?: run {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
+        onAuthError(GOOGLE_CONFIG_HINT_MESSAGE)
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -357,26 +239,38 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type returned by Google Sign-In.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            Log.w(AUTH_TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
-            onAuthError("Google Sign-In was cancelled or dismissed. If no accounts appeared, ensure Google is enabled in Firebase Console -> Authentication -> Sign-in method with a Support Email.")
-        } catch (e: androidx.credentials.exceptions.NoCredentialException) {
+            onAuthError("Google Sign-In was cancelled or dismissed. If no accounts appeared, check that Google Sign-In is enabled with a Support Email in Firebase Console.")
+        } catch (e: NoCredentialException) {
             Log.w(AUTH_TAG, "No Google credentials available: ${e.message}", e)
-            onAuthError("No Google account credentials available on this device, or Google Sign-In is not enabled in Firebase Console (Authentication -> Sign-in method -> Google).")
+            onAuthError(mapGoogleSignInError(e))
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.w(AUTH_TAG, "Credential Manager provider config error: ${e.message}", e)
+            onAuthError(mapGoogleSignInError(e))
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.w(AUTH_TAG, "Credential Manager unsupported: ${e.message}", e)
+            onAuthError(mapGoogleSignInError(e))
+        } catch (e: GoogleIdTokenParsingException) {
+            Log.w(AUTH_TAG, "Invalid Google ID token: ${e.message}", e)
+            onAuthError(mapGoogleSignInError(e))
+        } catch (e: GetCredentialException) {
+            Log.w(AUTH_TAG, "Google Sign-In credential error: ${e.message}", e)
+            onAuthError(mapGoogleSignInError(e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: FirebaseAuthException) {
             Log.w(AUTH_TAG, "Google Sign-In failed (${e.errorCode})")
-            onAuthError(mapFirebaseAuthConfigError(e))
+            onAuthError(mapGoogleSignInError(e))
         } catch (e: FirebaseNetworkException) {
             Log.w(AUTH_TAG, "Google Sign-In network error")
-            onAuthError(mapFirebaseAuthConfigError(e))
+            onAuthError(mapGoogleSignInError(e))
         } catch (e: FirebaseTooManyRequestsException) {
             Log.w(AUTH_TAG, "Google Sign-In rate-limited")
-            onAuthError(mapFirebaseAuthConfigError(e))
+            onAuthError(mapGoogleSignInError(e))
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(mapFirebaseAuthConfigError(e))
+            onAuthError(mapGoogleSignInError(e))
         }
     }
 }

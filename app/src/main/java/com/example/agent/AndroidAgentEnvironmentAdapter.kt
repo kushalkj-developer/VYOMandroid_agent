@@ -173,6 +173,10 @@ class AndroidAgentEnvironmentAdapter(
         ScreenControlBus.publishStep(badge.uppercase(Locale.US))
     }
 
+    override fun onCursorPinChanged(pinned: Boolean, badge: String) {
+        AgentCursorController.setAgentCursorPinned(pinned, badge)
+    }
+
     override fun onSpeakProgress(message: String) {
         if (message.isNotBlank()) onSpeak(message)
     }
