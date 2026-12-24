@@ -2,6 +2,7 @@ package com.example.system
 
 import android.content.Context
 import com.example.voice.OnDeviceAiProvider
+import kotlinx.coroutines.CancellationException
 import java.util.Locale
 
 data class AppSenderDigestGroup(
@@ -154,6 +155,8 @@ object NotificationDigestEngine {
             }
             val aiText = try {
                 onlineSummarizer(prompt)?.trim()
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 null
             }

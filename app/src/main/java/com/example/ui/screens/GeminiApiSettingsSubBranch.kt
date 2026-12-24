@@ -159,6 +159,29 @@ fun GeminiApiSettingsSubBranch(
                     color = TextMuted,
                 )
 
+                if (state.lastTurnLatencyMs > 0L || state.sessionEstimatedTokens > 0) {
+                    val tokText = if (state.sessionEstimatedTokens >= 1000) {
+                        String.format(Locale.US, "%.1fk", state.sessionEstimatedTokens / 1000f)
+                    } else {
+                        state.sessionEstimatedTokens.toString()
+                    }
+                    Surface(
+                        color = MutedDark.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier.testTag("api_engine_telemetry_card"),
+                    ) {
+                        Text(
+                            text = "Last turn: ${state.lastTurnLatencyMs} ms · Session tokens: ~$tokText",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            color = palette.accent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),

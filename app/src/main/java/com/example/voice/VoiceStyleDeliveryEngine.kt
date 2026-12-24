@@ -241,6 +241,7 @@ object VoiceStyleDeliveryEngine {
         CALM_FOCUS,
         WHISPER_MODE,
         GACRUX_MATURE,
+        SARCASTIC_SCIFI,
     )
 
     fun defaultPreset(): VoiceStylePreset = BRITISH_BUTLER

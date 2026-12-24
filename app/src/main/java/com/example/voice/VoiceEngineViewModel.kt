@@ -607,6 +607,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private val appConnectorsPrefs by lazy {
         com.example.connectors.AppConnectorsPreferenceStore(getApplication())
     }
+    private val mcpPrefs by lazy {
+        com.example.connectors.McpPreferenceStore(getApplication())
+    }
     private val multitaskOrchestrator by lazy {
         com.example.agent.MultitaskOrchestrator(
             scope = viewModelScope,
@@ -1267,6 +1270,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             .putString(KEY_ASSISTANT_TONE, p.assistantTone.name)
             .putString(WakeWordContract.KEY_WAKE_PHRASE, p.wakePhrase)
             .putString(KEY_VOICE_STYLE, p.voiceStyle.name)
+            .putString(KEY_ACTIVE_VOICE_NAME, p.voiceStyle.geminiVoiceName)
             .putFloat(KEY_SPEECH_RATE, p.speechRate)
             .putString(KEY_ORB_THEME, p.orbTheme.name)
             .putString(KEY_API_ENGINE_MODE, p.apiEngineMode.name)
@@ -1291,6 +1295,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         ttsEngine.setSpeechRate(p.speechRate)
         ttsEngine.setVoiceStyle(p.voiceStyle)
         neuralTts.setSpeechRate(p.speechRate)
+        neuralTts.setVoiceName(p.voiceStyle.geminiVoiceName)
         neuralTts.setVoiceStyle(p.voiceStyle)
         _uiState.update { current ->
             current.copy(
@@ -1300,6 +1305,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     assistantTone = p.assistantTone,
                     wakePhrase = p.wakePhrase,
                     voiceStyle = p.voiceStyle,
+                    activeVoiceName = p.voiceStyle.geminiVoiceName,
                     speechRate = p.speechRate,
                     orbTheme = p.orbTheme,
                     apiEngineMode = p.apiEngineMode,
@@ -3140,6 +3146,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun clearEpisodicMemories() {
         episodicStore.clear()
         _uiState.update { it.copy(episodicMemories = emptyList(), memoryRecalledBadge = "") }
+        syncCloudAsync { it.clearUserCollection("episodic") }
     }
 
     private fun restorePersistedChatSession() {
@@ -3512,8 +3519,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private var activeAgentJob: Job? = null
-
     fun cancelMultitaskItem(taskId: String) {
         multitaskOrchestrator.cancelTask(taskId)
     }
@@ -3655,14 +3660,19 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         com.example.agent.UniversalVisionAgentEngine.resolveConfirmation(false)
     }
 
+    fun answerAgentQuestion(answer: String) {
+        val clean = answer.trim()
+        if (clean.isEmpty()) return
+        appendTranscriptLine("You (Agent Reply): $clean")
+        com.example.agent.UniversalVisionAgentEngine.resolveUserQuestion(clean)
+    }
+
     fun cancelAgentMission(speakNotice: Boolean = true) {
         val wasRunning = com.example.agent.UniversalVisionAgentEngine.state.value.isRunning ||
             multitaskOrchestrator.hasActiveScreenTask()
         ScreenControlBus.abortAll()
         com.example.agent.UniversalVisionAgentEngine.requestCancel()
         multitaskOrchestrator.cancelScreenTasks()
-        activeAgentJob?.cancel()
-        activeAgentJob = null
         if (wasRunning && speakNotice) {
             speakLocalReply("Vision agent stopped.", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
         }
@@ -4394,14 +4404,17 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun removeMemoryNote(index: Int) {
         val current = _uiState.value.savedNotes
         if (index !in current.indices) return
+        val removed = current[index]
         val updated = current.toMutableList().apply { removeAt(index) }
         saveNotes(updated)
         _uiState.update { it.copy(savedNotes = updated) }
+        syncCloudAsync { it.deleteMemoryByContent(removed) }
     }
 
     fun clearMemoryNotes() {
         saveNotes(emptyList())
         _uiState.update { it.copy(savedNotes = emptyList()) }
+        syncCloudAsync { it.clearUserCollection("memories") }
     }
 
     fun addTask(rawTitle: String): JarvisTask? {
@@ -4450,6 +4463,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun clearTasks() {
         saveTasks(emptyList())
         _uiState.update { it.copy(tasks = emptyList()) }
+        syncCloudAsync { it.clearUserCollection("tasks") }
     }
 
     fun openCalendarEvent(title: String, startMillis: Long? = null): Boolean {
@@ -5535,6 +5549,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             activeBranchId = state.activeConsoleBranchId,
             engineLabel = engineLabel,
             intentOverride = matchedRule?.let { PipelineIntent.MatchedStandingRule(rule = it) },
+            whatsappMacroEnabled = state.settings.whatsappMacroEnabled,
+            youtubeMacroEnabled = state.settings.youtubeMacroEnabled,
+            genericSearchMacroEnabled = state.settings.genericAppSearchMacroEnabled,
         )
         val badge = if (useMemory && (prepared.recalledMemoryFacts.isNotEmpty() || prepared.rollingSummaryActive || prepared.assembledMemoryContext.isNotBlank())) {
             "MEMORY RECALLED"
@@ -5747,6 +5764,19 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     rejectAgentHighRiskAction()
                     return
                 }
+            } else if (liveMission.status == com.example.agent.AgentMissionStatus.AWAITING_USER_INPUT) {
+                if (com.example.agent.AgentSafetyGuard.isAgentCancelCommand(cleaned) ||
+                    agentNorm in setOf("stop", "cancel", "abort", "halt")
+                ) {
+                    appendTranscriptLine("You: $cleaned")
+                    recordConsoleEntry(inputKind, cleaned)
+                    cancelAgentMission(speakNotice = true)
+                } else {
+                    recordConsoleEntry(inputKind, cleaned)
+                    appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = isVoice)
+                    answerAgentQuestion(cleaned)
+                }
+                return
             }
             if (com.example.agent.AgentSafetyGuard.isAgentCancelCommand(cleaned) ||
                 agentNorm in setOf("stop", "cancel", "abort", "halt")
@@ -5964,7 +5994,20 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 return
             }
 
-            is PipelineIntent.ExplicitMemorySave,
+            is PipelineIntent.ExplicitMemorySave -> {
+                appendTranscriptLine("You: $cleaned")
+                recordConsoleEntry(inputKind, cleaned)
+                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
+                val savedOk = addManualEpisodicMemory(pipelineIntent.fact, category = EpisodicCategory.FACT)
+                val confirm = if (savedOk) {
+                    "Got it, $title. I'll remember: ${pipelineIntent.fact}."
+                } else {
+                    "For your security, I won't store sensitive credentials or secrets, $title."
+                }
+                speakLocalReply(confirm, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                return
+            }
+
             is PipelineIntent.FastLocalCommand,
             PipelineIntent.StandardQuery,
             -> Unit
@@ -6254,6 +6297,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.value.connectorsSnapshot.appConnectors
                 .filter { it.isActiveForAi }
                 .forEach { add(it.definition.name) }
+            _uiState.value.connectorsSnapshot.mcpServers
+                .filter { it.isActiveForAi }
+                .forEach { srv ->
+                    val toolNames = srv.tools.take(5).joinToString(",") { t -> t.name }
+                    add("MCP:${srv.name}${if (toolNames.isNotBlank()) " ($toolNames)" else ""}")
+                }
         }
 
         viewModelScope.launch {
@@ -6490,6 +6539,48 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         )
                         return
                     }
+                    val mcpServers = _uiState.value.connectorsSnapshot.mcpServers
+                    val mcpMatch = com.example.connectors.McpPreferenceStore.findMentionedServer(
+                        query = single.connectorQuery.ifBlank { rawUtterance },
+                        servers = mcpServers,
+                    )
+                    if (single.connectorId.equals("MCP", ignoreCase = true) || mcpMatch != null) {
+                        val targetTool = mcpMatch?.second
+                        if (!skipSendConfirm && targetTool?.isLikelyMutating == true) {
+                            val srvName = mcpMatch.first.name
+                            val verifyPrompt = "MCP tool ${targetTool.name} on $srvName can modify external data. Shall I proceed?"
+                            pendingSendConfirmAction = {
+                                executeApiRoutingResult(
+                                    rawUtterance = rawUtterance,
+                                    isVoice = isVoice,
+                                    inputKind = inputKind,
+                                    routing = routing,
+                                    alreadyLoggedUser = true,
+                                    forceMobileLocal = forceMobileLocal,
+                                    skipSendConfirm = true,
+                                )
+                            }
+                            _uiState.update {
+                                it.copy(
+                                    pendingSendConfirmationPrompt = verifyPrompt,
+                                    lastRouteBadge = "VERIFY · MCP",
+                                )
+                            }
+                            speakLocalReply(
+                                verifyPrompt,
+                                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+                            )
+                            return
+                        }
+                        executeMcpConnectorAndReply(
+                            connectorQuery = single.connectorQuery.ifBlank { searchPrompt },
+                            rawUtterance = rawUtterance,
+                            aiPrompt = searchPrompt,
+                            effectiveRouting = effectiveRouting,
+                            alreadyLoggedUser = alreadyLoggedUser,
+                        )
+                        return
+                    }
                     val deepOverride = if (effectiveRouting.thinkingDepth == com.example.agent.ThinkingDepth.DEEP) {
                         QueryRoute.COMPLEX
                     } else {
@@ -6669,6 +6760,34 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                                                 .also { done.complete(it) }
                                         }
                                         "\n\n[${item.definition.name} Connector Data]\n${outcome.groundedContext}"
+                                    } else ""
+                                }
+                                decision.connectorId.equals("MCP", ignoreCase = true) ||
+                                    com.example.connectors.McpPreferenceStore.findMentionedServer(
+                                        decision.connectorQuery.ifBlank { query },
+                                        _uiState.value.connectorsSnapshot.mcpServers,
+                                    ) != null -> {
+                                    val match = com.example.connectors.McpPreferenceStore.findMentionedServer(
+                                        decision.connectorQuery.ifBlank { query },
+                                        _uiState.value.connectorsSnapshot.mcpServers,
+                                    )
+                                    val srv = match?.first
+                                    val tool = match?.second
+                                    if (srv != null && srv.enabled && tool != null) {
+                                        val token = mcpPrefs.getAuthToken(srv.id)
+                                        val mcpRes = com.example.connectors.McpClientEngine.callTool(
+                                            config = srv,
+                                            authToken = token,
+                                            tool = tool,
+                                            userPrompt = decision.connectorQuery.ifBlank { query },
+                                        )
+                                        if (!mcpRes.ok) {
+                                            val errText = mcpRes.errorMessage ?: "MCP tool ${tool.name} failed."
+                                            speakLocalReply(errText, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+                                            return@enqueueTask com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, errText)
+                                                .also { done.complete(it) }
+                                        }
+                                        "\n\n[MCP ${srv.name} · ${tool.name} Data]\n${mcpRes.outputText}"
                                     } else ""
                                 }
                                 else -> ""
@@ -7303,6 +7422,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
         aiTurnJob?.cancel()
         aiTurnJob = viewModelScope.launch {
+            val turnStartMs = android.os.SystemClock.elapsedRealtime()
             val useTts = canUseVoiceOutput()
             val speechBuffer = StringBuilder()
             var anyChunkSpoken = false
@@ -7352,11 +7472,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         activeTurnSyncToBackend = false
                         _uiState.update { it.copy(assistantReply = hubText) }
                         if (liveStreamingId != null) updateStreamingLiveMessage(liveStreamingId, hubText)
-                        if (useTts) {
-                            transitionToSpeaking()
-                            enqueueVoiceChunk(SpeechTextChunker.cleanForSpeech(hubText), flushExisting = true)
-                            anyChunkSpoken = true
-                        }
                         StreamedAiResult(
                             text = hubText,
                             route = QueryRoute.FAST,
@@ -7429,6 +7544,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     return@launch
                 }
 
+                val turnLatencyMs = if (result.latencyMs > 0L) {
+                    result.latencyMs
+                } else {
+                    (android.os.SystemClock.elapsedRealtime() - turnStartMs).coerceAtLeast(1L)
+                }
+                val turnTokens = if (result.totalTokens > 0) {
+                    result.totalTokens
+                } else {
+                    ((effectiveAiPrompt.length + reply.length) / 4).coerceAtLeast(1)
+                }
                 val mentionedNumber = CommunicationsSafety.extractPhoneFromContext(reply)
                 val finalBadge = routeBadgeOverride?.takeIf { it.isNotBlank() }
                     ?: if (relayedResult != null) "LAN-RELAY" else result.routeBadge
@@ -7438,6 +7563,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         lastGroundingSources = result.sources,
                         lastRouteBadge = finalBadge,
                         lastModelUsed = result.modelName,
+                        lastTurnLatencyMs = turnLatencyMs,
+                        sessionEstimatedTokens = it.sessionEstimatedTokens + turnTokens,
                         lastFailedPrompt = null,
                         latestA2uiCard = a2uiDoc ?: it.latestA2uiCard,
                         lastMentionedPlaceOrNumber = mentionedNumber
@@ -7474,6 +7601,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     if (tail != null) {
                         transitionToSpeaking()
                         enqueueVoiceChunk(tail, flushExisting = !anyChunkSpoken)
+                    } else if (!anyChunkSpoken && cleanReply.isNotBlank()) {
+                        transitionToSpeaking()
+                        enqueueVoiceChunk(cleanReply, flushExisting = true)
                     }
                     completeVoiceStream()
                 } else {
@@ -10904,6 +11034,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         consoleStore.deleteBranchBlobs(removedBranch)
         consoleStore.save(savedBranches)
+        syncCloudAsync { it.deleteConsoleBranch(branchId) }
     }
 
     fun deleteConsoleEntry(branchId: String, entryId: String) {
@@ -10919,6 +11050,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         consoleStore.deleteEntryBlob(entryId)
         consoleStore.save(savedBranches)
+        syncCloudAsync { it.deleteConsoleEntry(branchId, entryId) }
     }
 
     fun clearConsoleArchive() {
@@ -10930,6 +11062,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
         consoleStore.clearAllBlobs()
         consoleStore.save(emptyList())
+        syncCloudAsync { it.clearConsoleArchive() }
     }
 
     // --- Unlimited Text Vault APIs (file-backed blobs on Dispatchers.IO) ---
@@ -11639,14 +11772,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun startSpeechRecognizer() {
+    private fun startSpeechRecognizer(resetErrorCounter: Boolean = true) {
         if (!LiveSessionController.isMicAllowed() || !active || simulating ||
             _uiState.value.liveState.micMuted || _uiState.value.liveState.paused
         ) {
             return
         }
         stopSpeechRecognizer()
-        consecutiveSpeechErrors = 0
+        if (resetErrorCounter) {
+            consecutiveSpeechErrors = 0
+        }
         val app = getApplication<Application>()
         val recognizer = try {
             SpeechRecognizer.createSpeechRecognizer(app)
@@ -11715,7 +11850,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                                     active && !simulating && !thinkingNow && !speakingNow &&
                                     !_uiState.value.liveState.micMuted && !_uiState.value.liveState.paused
                                 ) {
-                                    startSpeechRecognizer()
+                                    startSpeechRecognizer(resetErrorCounter = false)
                                 }
                             }
                         } else {
@@ -11743,8 +11878,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     lastTurnWasVoice = true
                     lastTurnStartMs = System.currentTimeMillis()
                     handleUserUtterance(chunk)
-                    // Ensure continuous hands-free mic always re-arms if command didn't take over TTS/thinking.
-                    rearmMicIfContinuous(delayMs = 220L)
+                    // Ensure continuous hands-free mic always re-arms only if command didn't start thinking/TTS.
+                    if (!thinkingNow && !speakingNow) {
+                        rearmMicIfContinuous(delayMs = 220L)
+                    }
                 } else {
                     _uiState.update { it.copy(interim = "") }
                     rearmMicIfContinuous(delayMs = 120L)
@@ -11991,6 +12128,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }.getOrDefault("")
         val googleItems = connectorsPrefs.loadItems()
         val appItems = appConnectorsPrefs.loadItems()
+        val mcpServers = mcpPrefs.loadServers()
         _uiState.update { cur ->
             cur.copy(
                 connectorsSnapshot = cur.connectorsSnapshot.copy(
@@ -11998,6 +12136,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     googleAccountSignedIn = email.isNotBlank(),
                     connectors = googleItems,
                     appConnectors = appItems,
+                    mcpServers = mcpServers,
                 ),
             )
         }
@@ -12131,6 +12270,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
             appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = lastTurnWasVoice)
         }
+        thinkingNow = true
         _uiState.update {
             it.copy(
                 status = VoiceEngineStatus.THINKING,
@@ -12247,6 +12387,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
             appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = lastTurnWasVoice)
         }
+        thinkingNow = true
         _uiState.update {
             it.copy(
                 status = VoiceEngineStatus.THINKING,
@@ -12308,6 +12449,178 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 forceSearchGrounding = false,
                 routeBadgeOverride = badge,
                 extraContextNote = "Google ${item.definition.name} Connector Live Data:\n${outcome.groundedContext}",
+                skipUserLog = true,
+                routeTierOverride = deepOverride,
+                thinkingLevelOverride = effectiveRouting.thinkingDepth.thinkingLevelName,
+            )
+        }
+    }
+
+    suspend fun addAndTestMcpServer(
+        name: String,
+        endpointUrl: String,
+        authHeaderName: String,
+        authToken: String,
+    ): Result<com.example.connectors.McpServerConfig> {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) {
+            val err = IllegalArgumentException("Server name is required.")
+            setConnectorStatusMessage("", err.message)
+            return Result.failure(err)
+        }
+        val draft = com.example.connectors.McpServerConfig(
+            name = cleanName,
+            endpointUrl = endpointUrl.trim(),
+            enabled = true,
+            authHeaderName = authHeaderName.trim().ifBlank { "Authorization" },
+            hasAuthToken = authToken.trim().isNotEmpty(),
+        )
+        val res = com.example.connectors.McpClientEngine.initializeAndDiscoverTools(
+            config = draft,
+            authToken = authToken.trim(),
+        )
+        return res.onSuccess { discovered ->
+            mcpPrefs.upsertServer(discovered, authToken.trim())
+            refreshConnectorsState()
+            setConnectorStatusMessage(
+                "Connected MCP \"${discovered.name}\" (${discovered.tools.size} tool${if (discovered.tools.size == 1) "" else "s"}).",
+                null,
+            )
+        }.onFailure { err ->
+            setConnectorStatusMessage("", "MCP setup failed: ${err.message}")
+        }
+    }
+
+    suspend fun testMcpServer(serverId: String): Result<com.example.connectors.McpServerConfig> {
+        val existing = mcpPrefs.loadServers().firstOrNull { it.id == serverId }
+            ?: return Result.failure(IllegalArgumentException("MCP server not found."))
+        val token = mcpPrefs.getAuthToken(existing.id)
+        val res = com.example.connectors.McpClientEngine.initializeAndDiscoverTools(existing, token)
+        return res.onSuccess { discovered ->
+            mcpPrefs.upsertServer(discovered)
+            refreshConnectorsState()
+            setConnectorStatusMessage(
+                "Refreshed MCP \"${discovered.name}\" (${discovered.tools.size} tool(s)).",
+                null,
+            )
+        }.onFailure { err ->
+            val withError = existing.copy(
+                lastError = err.message ?: "Connection failed",
+                lastCheckedMillis = System.currentTimeMillis(),
+            )
+            mcpPrefs.upsertServer(withError)
+            refreshConnectorsState()
+            setConnectorStatusMessage("", "MCP refresh failed (${existing.name}): ${err.message}")
+        }
+    }
+
+    fun toggleMcpServer(serverId: String, enabled: Boolean) {
+        val existing = mcpPrefs.loadServers().firstOrNull { it.id == serverId }
+        mcpPrefs.setEnabled(serverId, enabled)
+        refreshConnectorsState()
+        val label = existing?.name ?: "MCP server"
+        setConnectorStatusMessage(
+            if (enabled) "MCP \"$label\" enabled." else "MCP \"$label\" paused.",
+            null,
+        )
+    }
+
+    fun removeMcpServer(serverId: String) {
+        val existing = mcpPrefs.loadServers().firstOrNull { it.id == serverId }
+        mcpPrefs.removeServer(serverId)
+        refreshConnectorsState()
+        setConnectorStatusMessage("Removed MCP \"${existing?.name ?: serverId}\".", null)
+    }
+
+    private fun executeMcpConnectorAndReply(
+        connectorQuery: String,
+        rawUtterance: String,
+        aiPrompt: String,
+        effectiveRouting: com.example.agent.ApiRoutingResult,
+        alreadyLoggedUser: Boolean,
+    ) {
+        val servers = _uiState.value.connectorsSnapshot.mcpServers
+        val match = com.example.connectors.McpPreferenceStore.findMentionedServer(connectorQuery, servers)
+            ?: com.example.connectors.McpPreferenceStore.findMentionedServer(rawUtterance, servers)
+            ?: servers.firstOrNull { it.isActiveForAi }?.let { srv ->
+                srv to com.example.connectors.McpPreferenceStore.bestToolInServer(connectorQuery, srv)
+            }
+        val badge = "CONNECTOR · MCP"
+        if (!alreadyLoggedUser) {
+            appendTranscriptLine("You: $rawUtterance")
+            recordConsoleEntry(
+                kind = if (lastTurnWasVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT,
+                text = rawUtterance,
+            )
+            appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = lastTurnWasVoice)
+        }
+        val server = match?.first
+        val tool = match?.second
+        if (server == null) {
+            speakLocalReply(
+                "No Custom MCP Plug server is connected yet. Add one under Connectors > MCP Plugs.",
+                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+            )
+            return
+        }
+        if (!server.enabled) {
+            speakLocalReply(
+                "MCP server ${server.name} is paused. Enable it in Connectors first.",
+                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+            )
+            return
+        }
+        if (tool == null) {
+            speakLocalReply(
+                "MCP server ${server.name} has no discovered tools yet. Tap Retest in Connectors.",
+                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+            )
+            return
+        }
+
+        thinkingNow = true
+        _uiState.update {
+            it.copy(
+                status = VoiceEngineStatus.THINKING,
+                lastRouteBadge = "MCP · ${server.name.take(12).uppercase(java.util.Locale.US)}",
+            )
+        }
+        viewModelScope.launch {
+            val token = mcpPrefs.getAuthToken(server.id)
+            val mcpRes = com.example.connectors.McpClientEngine.callTool(
+                config = server,
+                authToken = token,
+                tool = tool,
+                userPrompt = connectorQuery.ifBlank { rawUtterance },
+            )
+            if (!mcpRes.ok) {
+                val errMsg = mcpRes.errorMessage ?: "MCP tool ${tool.name} failed."
+                _uiState.update { cur ->
+                    cur.copy(
+                        lastRouteBadge = badge,
+                        lastPipelineTrace = cur.lastPipelineTrace?.copy(
+                            engineLabel = "MCP (${server.name} · ${tool.name})",
+                            outputSummary = errMsg,
+                        ),
+                    )
+                }
+                speakLocalReply(
+                    errMsg,
+                    resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
+                )
+                return@launch
+            }
+            val deepOverride = if (effectiveRouting.thinkingDepth == com.example.agent.ThinkingDepth.DEEP) {
+                QueryRoute.COMPLEX
+            } else {
+                null
+            }
+            sendQueryToAi(
+                transcriptDisplay = rawUtterance,
+                aiPrompt = aiPrompt,
+                forceSearchGrounding = false,
+                routeBadgeOverride = "MCP · ${server.name.take(12).uppercase(java.util.Locale.US)}",
+                extraContextNote = "Custom MCP Plug Live Output (${server.name} -> ${tool.name}):\n${mcpRes.outputText}",
                 skipUserLog = true,
                 routeTierOverride = deepOverride,
                 thinkingLevelOverride = effectiveRouting.thinkingDepth.thinkingLevelName,

@@ -25,13 +25,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,6 +80,7 @@ import com.example.connectors.ConnectorsHubSnapshot
 import com.example.connectors.GoogleConnectorId
 import com.example.connectors.GoogleConnectorUiItem
 import com.example.connectors.GoogleWorkspaceOAuthManager
+import com.example.connectors.McpServerConfig
 import com.example.connectors.OAuthLaunchOutcome
 import com.example.firebase.findActivity
 import com.example.ui.theme.BorderSubtle
@@ -94,6 +98,7 @@ import java.util.Locale
 private enum class ConnectorsFilterTab(val label: String) {
     ALL("All"),
     APP_CONNECTORS("Spotify & Apps"),
+    MCP_PLUGS("MCP Plugs"),
     MAIL_AND_CHAT("Mail & Chat"),
     CALENDAR_AND_PEOPLE("Calendar & Contacts"),
     DRIVE_AND_DOCS("Drive & Docs"),
@@ -115,6 +120,14 @@ fun ConnectorsScreenContent(
     onStartSpotifyPkce: (String) -> Unit = {},
     onConnectWhatsAppBridge: () -> Unit = {},
     onDisconnectApp: (AppConnectorId) -> Unit = {},
+    onAddMcpServer: suspend (name: String, endpointUrl: String, authHeaderName: String, authToken: String) -> Result<McpServerConfig> = { _, _, _, _ ->
+        Result.failure(IllegalStateException("Not wired"))
+    },
+    onTestMcpServer: suspend (String) -> Result<McpServerConfig> = {
+        Result.failure(IllegalStateException("Not wired"))
+    },
+    onToggleMcpEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onRemoveMcpServer: (String) -> Unit = {},
     onTryPrompt: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -126,6 +139,8 @@ fun ConnectorsScreenContent(
     var isWorking by remember { mutableStateOf(false) }
     var showWorkflowGuide by remember { mutableStateOf(true) }
     var activeAppSetupDialog by remember { mutableStateOf<AppConnectorUiItem?>(null) }
+    var showAddMcpDialog by remember { mutableStateOf(false) }
+    var busyMcpId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         onRefresh()
@@ -190,7 +205,9 @@ fun ConnectorsScreenContent(
     val filteredGoogleItems = remember(snapshot.connectors, selectedTab) {
         when (selectedTab) {
             ConnectorsFilterTab.ALL -> snapshot.connectors
-            ConnectorsFilterTab.APP_CONNECTORS -> emptyList()
+            ConnectorsFilterTab.APP_CONNECTORS,
+            ConnectorsFilterTab.MCP_PLUGS,
+            -> emptyList()
             ConnectorsFilterTab.MAIL_AND_CHAT ->
                 snapshot.connectors.filter { it.definition.category == ConnectorCategory.MAIL_AND_CHAT }
             ConnectorsFilterTab.CALENDAR_AND_PEOPLE ->
@@ -200,6 +217,7 @@ fun ConnectorsScreenContent(
         }
     }
     val showAppConnectors = selectedTab == ConnectorsFilterTab.ALL || selectedTab == ConnectorsFilterTab.APP_CONNECTORS
+    val showMcpPlugs = selectedTab == ConnectorsFilterTab.ALL || selectedTab == ConnectorsFilterTab.MCP_PLUGS
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -472,51 +490,120 @@ fun ConnectorsScreenContent(
             }
         }
 
-        // 6. Custom MCP Extensible Card
-        HudSectionLabel("Custom MCP Plugs")
-        HudGlassCard {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+        // 6. Custom MCP Plugs (Live HTTP / SSE JSON-RPC 2.0)
+        if (showMcpPlugs) {
+            HudSectionLabel("Custom MCP Plugs (${snapshot.mcpServers.size} · HTTP / SSE)")
+            HudGlassCard(
+                modifier = Modifier.testTag("mcp_hub_card"),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Info,
-                    contentDescription = null,
-                    tint = palette.accent,
-                    modifier = Modifier.size(22.dp),
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.connectors_mcp_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Color.White,
-                        )
-                        Surface(
-                            color = MutedDark,
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, BorderSubtle),
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.weight(1f),
                         ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.connectors_mcp_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Color.White,
+                                )
+                                Surface(
+                                    color = palette.primary.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
+                                ) {
+                                    Text(
+                                        text = "LIVE",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = palette.accent,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
                             Text(
-                                text = "PHASE 2",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = palette.accent,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                text = stringResource(R.string.connectors_mcp_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
                             )
                         }
                     }
-                    Text(
-                        text = stringResource(R.string.connectors_mcp_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
-                    )
+
+                    Button(
+                        onClick = { showAddMcpDialog = true },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.primary,
+                            contentColor = VoidBlack,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("mcp_add_server_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Add MCP Server",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        )
+                    }
+
+                    if (snapshot.mcpServers.isEmpty()) {
+                        Text(
+                            text = "No Custom MCP Plugs configured yet. Add any HTTPS or LAN Streamable-HTTP MCP server URL, optionally supply a Bearer token (KeyStore AES-256 encrypted), and VYOM auto-discovers its tools.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                        )
+                    }
+                }
+            }
+
+            if (snapshot.mcpServers.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    snapshot.mcpServers.forEach { server ->
+                        McpServerCard(
+                            server = server,
+                            busy = busyMcpId == server.id,
+                            onToggleEnabled = { enabled -> onToggleMcpEnabled(server.id, enabled) },
+                            onRetestClick = {
+                                scope.launch {
+                                    busyMcpId = server.id
+                                    onTestMcpServer(server.id)
+                                    busyMcpId = null
+                                }
+                            },
+                            onRemoveClick = { onRemoveMcpServer(server.id) },
+                            onTryPrompt = { prompt -> onTryPrompt(prompt) },
+                        )
+                    }
                 }
             }
         }
         Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    if (showAddMcpDialog) {
+        AddMcpServerDialog(
+            onDismiss = { showAddMcpDialog = false },
+            onTestAndSave = { name, url, header, token ->
+                onAddMcpServer(name, url, header, token)
+            },
+        )
     }
 
     val dialogItem = activeAppSetupDialog
@@ -537,6 +624,361 @@ fun ConnectorsScreenContent(
             },
         )
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun McpServerCard(
+    server: McpServerConfig,
+    busy: Boolean,
+    onToggleEnabled: (Boolean) -> Unit,
+    onRetestClick: () -> Unit,
+    onRemoveClick: () -> Unit,
+    onTryPrompt: (String) -> Unit,
+) {
+    val palette = LocalOrbPalette.current
+    val statusText = when {
+        !server.lastError.isNullOrBlank() -> "ERROR"
+        server.isActiveForAi -> "CONNECTED · ${server.tools.size} TOOLS"
+        !server.enabled -> "PAUSED"
+        else -> "NO TOOLS"
+    }
+    val statusColor = when {
+        !server.lastError.isNullOrBlank() -> DestructiveRed
+        server.isActiveForAi -> SuccessGreen
+        else -> TextMuted
+    }
+
+    HudGlassCard(
+        modifier = Modifier.testTag("mcp_server_card_${server.id}"),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Surface(
+                        color = if (server.isActiveForAi) palette.primary.copy(alpha = 0.2f) else MutedDark,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (server.isActiveForAi) palette.primary else BorderSubtle,
+                        ),
+                    ) {
+                        Text(
+                            text = "MCP",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                            ),
+                            color = if (server.isActiveForAi) palette.accent else TextBody,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = server.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 0.8.sp,
+                            ),
+                            color = statusColor,
+                        )
+                    }
+                }
+
+                Switch(
+                    checked = server.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = VoidBlack,
+                        checkedTrackColor = palette.primary,
+                    ),
+                    modifier = Modifier.testTag("mcp_toggle_${server.id}"),
+                )
+            }
+
+            Text(
+                text = server.endpointUrl,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = TextMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            if (!server.lastError.isNullOrBlank()) {
+                Text(
+                    text = server.lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = DestructiveRed,
+                )
+            } else if (server.statusMessage.isNotBlank()) {
+                Text(
+                    text = server.statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.accent,
+                )
+            }
+
+            if (server.tools.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    server.tools.take(10).forEach { tool ->
+                        Surface(
+                            color = CardDark.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (tool.isLikelyMutating) DestructiveRed.copy(alpha = 0.45f) else BorderSubtle,
+                            ),
+                        ) {
+                            Text(
+                                text = if (tool.isLikelyMutating) "${tool.name} • write" else tool.name,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                color = if (tool.isLikelyMutating) DestructiveRed else TextBody,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    if (server.tools.size > 10) {
+                        Text(
+                            text = "+${server.tools.size - 10} more",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onRetestClick,
+                    enabled = !busy,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("mcp_retest_${server.id}"),
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = palette.accent,
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Retest MCP server",
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Retest", color = palette.accent, style = MaterialTheme.typography.labelMedium)
+                }
+
+                val firstTool = server.tools.firstOrNull()
+                if (firstTool != null) {
+                    OutlinedButton(
+                        onClick = { onTryPrompt("@mcp ${server.name} run ${firstTool.name}") },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("mcp_try_${server.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Try", color = palette.accent, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onRemoveClick,
+                    enabled = !busy,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, DestructiveRed.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("mcp_remove_${server.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = "Remove MCP server",
+                        tint = DestructiveRed,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Remove", color = DestructiveRed, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddMcpServerDialog(
+    onDismiss: () -> Unit,
+    onTestAndSave: suspend (name: String, endpointUrl: String, authHeaderName: String, authToken: String) -> Result<McpServerConfig>,
+) {
+    val palette = LocalOrbPalette.current
+    val scope = rememberCoroutineScope()
+    var nameDraft by remember { mutableStateOf("") }
+    var urlDraft by remember { mutableStateOf("") }
+    var headerDraft by remember { mutableStateOf("Authorization") }
+    var tokenDraft by remember { mutableStateOf("") }
+    var showToken by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var errMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!testing) onDismiss() },
+        containerColor = CardDark,
+        titleContentColor = Color.White,
+        textContentColor = TextBody,
+        title = {
+            Text(
+                text = "Add Custom MCP Plug",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "VYOM calls initialize and tools/list over HTTP/SSE JSON-RPC 2.0. Any auth secret is encrypted via Android KeyStore AES-256.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    label = { Text("Server Label (e.g. HomeTools)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mcp_dialog_name_input"),
+                )
+                OutlinedTextField(
+                    value = urlDraft,
+                    onValueChange = { urlDraft = it },
+                    label = { Text("MCP HTTP/SSE Endpoint URL") },
+                    placeholder = { Text("https://mcp.example.com/mcp") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mcp_dialog_url_input"),
+                )
+                OutlinedTextField(
+                    value = headerDraft,
+                    onValueChange = { headerDraft = it },
+                    label = { Text("Auth Header Name (optional)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mcp_dialog_header_input"),
+                )
+                OutlinedTextField(
+                    value = tokenDraft,
+                    onValueChange = { tokenDraft = it },
+                    label = { Text("Bearer Token / Secret (optional)") },
+                    singleLine = true,
+                    visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        TextButton(
+                            onClick = { showToken = !showToken },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(if (showToken) "Hide" else "Show", fontSize = 11.sp, color = palette.accent)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mcp_dialog_token_input"),
+                )
+                if (!errMsg.isNullOrBlank()) {
+                    Text(
+                        text = errMsg.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DestructiveRed,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    scope.launch {
+                        testing = true
+                        errMsg = null
+                        val res = onTestAndSave(nameDraft, urlDraft, headerDraft, tokenDraft)
+                        testing = false
+                        res.onSuccess {
+                            onDismiss()
+                        }.onFailure { err ->
+                            errMsg = err.message ?: "MCP connection failed."
+                        }
+                    }
+                },
+                enabled = !testing && nameDraft.isNotBlank() && urlDraft.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.primary,
+                    contentColor = VoidBlack,
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("mcp_dialog_save_btn"),
+            ) {
+                if (testing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = VoidBlack,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text("Test & Save", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !testing,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("Cancel", color = TextMuted)
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

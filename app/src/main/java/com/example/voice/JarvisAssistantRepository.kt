@@ -73,6 +73,8 @@ data class StreamedAiResult(
     val modelName: String,
     val sources: List<GroundingSource> = emptyList(),
     val wasAutoUpgraded: Boolean = false,
+    val latencyMs: Long = 0L,
+    val totalTokens: Int = 0,
 ) {
     val routeBadge: String
         get() = when {
@@ -711,12 +713,18 @@ class JarvisAssistantRepository(
                     res.text.trim()
                 }
                 if (cleaned.isNotEmpty()) {
+                    val tokens = if (res.totalTokens > 0) {
+                        res.totalTokens
+                    } else {
+                        ((decision.cleanedPrompt.length + cleaned.length) / 4).coerceAtLeast(1)
+                    }
                     return StreamedAiResult(
                         text = cleaned,
                         route = attempt.route,
                         modelName = attempt.modelName,
                         sources = res.sources,
                         wasAutoUpgraded = attempt.wasAutoUpgraded,
+                        totalTokens = tokens,
                     )
                 }
                 recordedFailures.add(
@@ -769,12 +777,18 @@ class JarvisAssistantRepository(
                             ungrounded.text.trim()
                         }
                         if (cleaned.isNotEmpty()) {
+                            val tokens = if (ungrounded.totalTokens > 0) {
+                                ungrounded.totalTokens
+                            } else {
+                                ((decision.cleanedPrompt.length + cleaned.length) / 4).coerceAtLeast(1)
+                            }
                             return StreamedAiResult(
                                 text = cleaned,
                                 route = attempt.route,
                                 modelName = attempt.modelName,
                                 sources = ungrounded.sources,
                                 wasAutoUpgraded = attempt.wasAutoUpgraded,
+                                totalTokens = tokens,
                             )
                         }
                     } catch (inner: CancellationException) {
@@ -898,9 +912,11 @@ class JarvisAssistantRepository(
             try {
                 collectedSources.clear()
                 onAttemptReset()
+                val attemptStartMs = android.os.SystemClock.elapsedRealtime()
                 val text = withTimeout(timeoutMs) {
                     streamBlock(model, collectSources)
                 }
+                val elapsedMs = (android.os.SystemClock.elapsedRealtime() - attemptStartMs).coerceAtLeast(1L)
                 val cleaned = ModelEscalationPolicy.stripEscalationTags(text)
                 val shouldEscalate = attemptRoute == QueryRoute.FAST &&
                     hasNext &&
@@ -908,12 +924,15 @@ class JarvisAssistantRepository(
                 if (shouldEscalate) {
                     Log.i(TAG, "Built-in fast model signaled escalation; upgrading to High")
                 } else {
+                    val estTokens = ((decision.cleanedPrompt.length + cleaned.length) / 4).coerceAtLeast(1)
                     return StreamedAiResult(
                         text = cleaned,
                         route = attemptRoute,
                         modelName = modelName,
                         sources = collectedSources.values.take(6),
                         wasAutoUpgraded = isFastToHighUpgrade,
+                        latencyMs = elapsedMs,
+                        totalTokens = estTokens,
                     )
                 }
             } catch (e: TimeoutCancellationException) {

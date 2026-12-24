@@ -24,12 +24,14 @@ data class ParsedSseChunk(
     val textDelta: String,
     val sources: List<GroundingSource> = emptyList(),
     val finishReason: String? = null,
+    val totalTokens: Int = 0,
 )
 
 data class DirectStreamResult(
     val text: String,
     val sources: List<GroundingSource> = emptyList(),
     val finishReason: String? = null,
+    val totalTokens: Int = 0,
 )
 
 data class DirectTtsAudio(
@@ -96,16 +98,16 @@ object GeminiDirectRestClient {
                 do {
                     var conn: HttpURLConnection? = null
                     try {
-                        val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
                         val tokenQuery = pageToken?.takeIf { it.isNotBlank() }?.let {
                             "&pageToken=${java.net.URLEncoder.encode(it, "UTF-8")}"
                         }.orEmpty()
-                        val url = URL("$BASE_URL?key=$encodedKey&pageSize=100$tokenQuery")
+                        val url = URL("$BASE_URL?pageSize=100$tokenQuery")
                         conn = (url.openConnection() as HttpURLConnection).apply {
                             requestMethod = "GET"
                             connectTimeout = 10_000
                             readTimeout = 14_000
                             setRequestProperty("Accept", "application/json")
+                            setRequestProperty("x-goog-api-key", apiKey)
                         }
                         val code = conn.responseCode
                         if (code !in 200..299) {
@@ -283,6 +285,7 @@ object GeminiDirectRestClient {
             val accumulated = StringBuilder()
             val sourcesMap = LinkedHashMap<String, GroundingSource>()
             var lastFinishReason: String? = null
+            var maxTotalTokens = 0
 
             BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
                 var line = reader.readLine()
@@ -294,6 +297,9 @@ object GeminiDirectRestClient {
                             val parsed = parseSseChunkJson(jsonPart)
                             if (!parsed.finishReason.isNullOrBlank()) {
                                 lastFinishReason = parsed.finishReason
+                            }
+                            if (parsed.totalTokens > maxTotalTokens) {
+                                maxTotalTokens = parsed.totalTokens
                             }
                             parsed.sources.forEach { src -> sourcesMap.putIfAbsent(src.uri, src) }
                             if (parsed.textDelta.isNotEmpty()) {
@@ -313,6 +319,7 @@ object GeminiDirectRestClient {
                 text = accumulated.toString(),
                 sources = sourcesMap.values.toList(),
                 finishReason = lastFinishReason,
+                totalTokens = maxTotalTokens,
             )
         } finally {
             conn?.disconnect()
@@ -537,8 +544,9 @@ object GeminiDirectRestClient {
     fun parseSseChunkJson(jsonLine: String): ParsedSseChunk {
         return try {
             val root = JSONObject(jsonLine)
-            val candidates = root.optJSONArray("candidates") ?: return ParsedSseChunk("")
-            val first = candidates.optJSONObject(0) ?: return ParsedSseChunk("")
+            val usageTokens = root.optJSONObject("usageMetadata")?.optInt("totalTokenCount", 0) ?: 0
+            val candidates = root.optJSONArray("candidates") ?: return ParsedSseChunk("", totalTokens = usageTokens)
+            val first = candidates.optJSONObject(0) ?: return ParsedSseChunk("", totalTokens = usageTokens)
             val parts = first.optJSONObject("content")?.optJSONArray("parts")
             val textBuf = StringBuilder()
             if (parts != null) {
@@ -567,6 +575,7 @@ object GeminiDirectRestClient {
                 textDelta = textBuf.toString(),
                 sources = sources,
                 finishReason = finishReason,
+                totalTokens = usageTokens,
             )
         } catch (_: Exception) {
             ParsedSseChunk("")

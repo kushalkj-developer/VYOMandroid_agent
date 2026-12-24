@@ -670,7 +670,7 @@
     <string name="api_engine_status_testing">VERIFYING…</string>
     <string name="api_engine_status_valid">VERIFIED</string>
     <string name="api_engine_status_error">CHECK KEY</string>
-    <string name="api_engine_multivoice_note">All 14 Gemini prebuilt voices work with both your personal API key and the built-in AI engine.</string>
+    <string name="api_engine_multivoice_note">All 30 Gemini prebuilt voices work with both your personal API key and the built-in AI engine.</string>
     <string name="api_engine_privacy_note">Never logged, never included in transcripts or desktop sync, and cleared instantly when you tap Clear Key.</string>
     <string name="api_engine_section_models">Live Model Selection &amp; Escalation</string>
     <string name="api_engine_models_title">Active Model Routing</string>
@@ -685,7 +685,7 @@
     <string name="api_engine_model_unselected">Not selected — tap Refresh Models</string>
     <string name="api_engine_voice_link_title">AI Engine &amp; API Key</string>
     <string name="api_engine_voice_link_desc">Manage manual Gemini API key or switch between Auto, Built-in, and Key Only modes</string>
-    <string name="live_voice_style_subtitle">14 Gemini neural voices · automatic offline fallback</string>
+    <string name="live_voice_style_subtitle">30 Gemini neural voices · automatic offline fallback</string>
 
     <string name="cloud_privacy_note">Your personal Gemini API key stays encrypted on this device only and is never uploaded to Cloud Firestore.</string>
     <string name="cloud_last_sync_fmt">Last synced: %1$s</string>
@@ -881,6 +881,6 @@
     <string name="connectors_disabled_badge">OFF</string>
     <string name="connectors_try_prompt_btn">Try</string>
     <string name="connectors_workflow_title">How Connectors Work</string>
-    <string name="connectors_mcp_title">MCP Plug Connectors (Next Phase)</string>
-    <string name="connectors_mcp_desc">Plug external MCP servers like GitHub, Notion, Slack, or custom local tools into VYOM next.</string>
+    <string name="connectors_mcp_title">Custom MCP Plugs (HTTP / SSE)</string>
+    <string name="connectors_mcp_desc">Plug external Model Context Protocol servers, auto-discover tools via JSON-RPC 2.0, and call them directly by voice or text.</string>
 </resources>

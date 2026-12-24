@@ -113,13 +113,18 @@ object ZioA2uiSchema {
     fun isSafeActionCommand(command: String): Boolean {
         val clean = command.trim()
         if (clean.isEmpty() || clean.length > 140) return false
+        if (clean.contains('\n') || clean.contains('\r')) return false
         val lower = clean.lowercase(Locale.US)
-        if (lower.contains("http://") || lower.contains("https://") || lower.contains("javascript:")) return false
+        if (lower.contains("http://") || lower.contains("https://") || lower.contains("javascript:") || lower.contains("file://")) {
+            return false
+        }
+        if (lower.contains(";") || lower.contains("&&") || lower.contains("||") || lower.contains("`") || lower.contains("$(")) {
+            return false
+        }
         if (lower.contains("wipe") || lower.contains("delete all") || lower.contains("reset") || lower.contains("lock phone")) {
             return false
         }
-        return ALLOWED_ACTION_PREFIXES.any { lower.startsWith(it) } ||
-            !lower.contains(";")
+        return ALLOWED_ACTION_PREFIXES.any { lower.startsWith(it) }
     }
 
     fun extractFromResponse(rawResponse: String): A2uiExtractionResult {

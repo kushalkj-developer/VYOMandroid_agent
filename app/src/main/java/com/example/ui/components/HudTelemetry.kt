@@ -70,6 +70,8 @@ fun HudTelemetry(
     isListening: Boolean,
     modifier: Modifier = Modifier,
     isDeepReasoning: Boolean = false,
+    lastTurnLatencyMs: Long = 0L,
+    sessionEstimatedTokens: Int = 0,
 ) {
     val palette = LocalOrbPalette.current
     val audioLevel by liveAudioLevel.collectAsStateWithLifecycle()
@@ -205,6 +207,30 @@ fun HudTelemetry(
                                     colors = listOf(palette.primary, palette.accent),
                                 ),
                             ),
+                    )
+                }
+            }
+
+            if (lastTurnLatencyMs > 0L || sessionEstimatedTokens > 0) {
+                val tokenLabel = if (sessionEstimatedTokens >= 1000) {
+                    String.format(Locale.US, "%.1fk tok", sessionEstimatedTokens / 1000f)
+                } else {
+                    "$sessionEstimatedTokens tok"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MetricCell(
+                        label = "TURN LATENCY",
+                        value = if (lastTurnLatencyMs > 0L) "${lastTurnLatencyMs}ms" else "--",
+                        valueTag = "telemetry_latency_display",
+                    )
+                    MetricCell(
+                        label = "SESSION TOKENS",
+                        value = tokenLabel,
+                        valueTag = "telemetry_tokens_display",
                     )
                 }
             }

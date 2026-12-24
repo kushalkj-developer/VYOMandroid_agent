@@ -183,7 +183,10 @@ class VoiceStudioAndSoundTest {
     @Test
     fun `voice style delivery engine presets, prompt injection, and offline mapping are valid`() {
         val presets = VoiceStyleDeliveryEngine.BUILTIN_PRESETS
-        assertEquals(14, presets.size)
+        assertEquals(15, presets.size)
+
+        val sarcastic = VoiceStyleDeliveryEngine.findPreset("sarcastic_scifi")
+        assertNotNull(sarcastic)
 
         val whisper = VoiceStyleDeliveryEngine.findPreset("whisper_mode")
         assertNotNull(whisper)

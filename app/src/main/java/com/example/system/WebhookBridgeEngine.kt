@@ -156,8 +156,8 @@ object WebhookBridgeEngine {
         commandText: String,
         triggerText: String,
     ): String {
-        val safeCmd = commandText.replace("\\", "\\\\").replace("\"", "\\\"")
-        val safeTrig = triggerText.replace("\\", "\\\\").replace("\"", "\\\"")
+        val safeCmd = JSONObject.quote(commandText).let { it.substring(1, it.length - 1) }
+        val safeTrig = JSONObject.quote(triggerText).let { it.substring(1, it.length - 1) }
         return template
             .replace("{{input}}", safeCmd)
             .replace("{{trigger}}", safeTrig)

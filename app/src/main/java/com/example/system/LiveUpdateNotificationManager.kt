@@ -101,7 +101,7 @@ object LiveUpdateNotificationManager {
             ContextCompat.checkSelfPermission(
                 context,
                 "android.permission.POST_PROMOTED_NOTIFICATIONS",
-            ) == PackageManager.PERMISSION_GRANTED || true
+            ) == PackageManager.PERMISSION_GRANTED
         }
     }
 

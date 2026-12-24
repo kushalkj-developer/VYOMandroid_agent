@@ -399,12 +399,21 @@ object ZioRequestPipeline {
         activeBranchId: String?,
         engineLabel: String,
         intentOverride: PipelineIntent? = null,
+        whatsappMacroEnabled: Boolean = true,
+        youtubeMacroEnabled: Boolean = true,
+        genericSearchMacroEnabled: Boolean = true,
     ): PipelinePreparedRequest {
         val stages = mutableListOf<PipelineStage>()
 
         // Stage 1 — Input
         stages += PipelineStage.INPUT
-        val intent = intentOverride ?: parseInputIntent(userInput, standingRules)
+        val intent = intentOverride ?: parseInputIntent(
+            rawText = userInput,
+            activeRules = standingRules,
+            whatsappMacroEnabled = whatsappMacroEnabled,
+            youtubeMacroEnabled = youtubeMacroEnabled,
+            genericSearchMacroEnabled = genericSearchMacroEnabled,
+        )
         val matchedRule = (intent as? PipelineIntent.MatchedStandingRule)?.rule
 
         // Stage 2 — Memory (Custom Master Prompt + Saved Memories + Active Rules)

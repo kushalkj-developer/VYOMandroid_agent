@@ -241,9 +241,9 @@ object VyomApiIntentRouter {
                             "connectorId" to Schema.enumeration(
                                 values = listOf(
                                     "GMAIL", "CALENDAR", "DRIVE", "DOCS", "SHEETS", "SLIDES", "FORMS", "CHAT", "CONTACTS",
-                                    "SPOTIFY", "WHATSAPP", "TODOIST", "GITHUB", "NOTION", "SLACK", "NONE",
+                                    "SPOTIFY", "WHATSAPP", "TODOIST", "GITHUB", "NOTION", "SLACK", "MCP", "NONE",
                                 ),
-                                description = "Google Workspace or manual App connector to query/act on when user asks about Gmail, Calendar, Drive, Docs, Sheets, Slides, Forms, Chat, Contacts, Spotify, WhatsApp, Todoist, GitHub, Notion, or Slack.",
+                                description = "Google Workspace, manual App, or custom MCP connector to query/act on when user asks about Gmail, Calendar, Drive, Docs, Sheets, Slides, Forms, Chat, Contacts, Spotify, WhatsApp, Todoist, GitHub, Notion, Slack, or @mcp / custom MCP server tools.",
                             ),
                             "connectorOperation" to Schema.enumeration(
                                 values = listOf("READ", "SEARCH", "WRITE", "SEND", "NONE"),
@@ -305,8 +305,8 @@ object VyomApiIntentRouter {
                         "4. CLARIFY: If critical info is missing or truly ambiguous (e.g. 'send it', 'fix that', 'write something'), ask one short 'clarifyingQuestion'.\n" +
                         "5. PLAN: Emit 1-5 ordered 'decisions' across the 4 routes:\n" +
                         "   - BROWSING: web search, live facts, coding, writing, explanations, analysis, general Q&A, OR Google/App Connectors.\n" +
-                        "     When the request needs data/actions in Gmail, Calendar, Drive, Docs, Sheets, Slides, Forms, Chat, Contacts, Spotify, WhatsApp, Todoist, GitHub, Notion, or Slack, " +
-                        "use route BROWSING and set connectorId + connectorOperation + connectorQuery (still set requiresSendConfirmation=true for ANY outbound email/chat/WhatsApp/Slack send!).\n" +
+                        "     When the request needs data/actions in Gmail, Calendar, Drive, Docs, Sheets, Slides, Forms, Chat, Contacts, Spotify, WhatsApp, Todoist, GitHub, Notion, Slack, or a connected MCP plug (MCP:*), " +
+                        "use route BROWSING and set connectorId + connectorOperation + connectorQuery (still set requiresSendConfirmation=true for ANY outbound email/chat/WhatsApp/Slack/mutating action!).\n" +
                         "   - ANDROID_CONTROL: native phone controls OR live-cursor app automation (set 'androidGoal' when opening an app and asking/searching/typing/sending).\n" +
                         "   - PC_CONTROL: commands targeting the user's Windows PC / laptop / desktop (set 'pcAction' and 'pcParamsJson' when clear).\n" +
                         "   - MEMORY_RECALL: saving facts/notes ('SAVE') or recalling synced mobile+PC memories ('RECALL').\n" +
@@ -711,6 +711,16 @@ object VyomApiIntentRouter {
                 connectorId = inferredApp.connectorId.wireKey,
                 connectorOperation = inferredApp.operation.wireKey,
                 connectorQuery = inferredApp.query,
+            )
+        }
+        if (clean.lowercase(Locale.US).contains("@mcp") || Regex("""(?i)\bmcp\b""").containsMatchIn(clean)) {
+            return ApiRouteDecision(
+                route = ApiRouteDecisionType.BROWSING,
+                intent = clean,
+                searchQuery = clean,
+                connectorId = "MCP",
+                connectorOperation = "SEARCH",
+                connectorQuery = clean,
             )
         }
 

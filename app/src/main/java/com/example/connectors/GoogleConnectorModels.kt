@@ -76,6 +76,7 @@ data class ConnectorsHubSnapshot(
     val googleAccountSignedIn: Boolean = false,
     val connectors: List<GoogleConnectorUiItem> = GoogleConnectorRegistry.defaultUiItems(),
     val appConnectors: List<AppConnectorUiItem> = AppConnectorRegistry.defaultUiItems(),
+    val mcpServers: List<McpServerConfig> = emptyList(),
     val isAuthorizing: Boolean = false,
     val pendingConsentConnectorIds: List<GoogleConnectorId> = emptyList(),
     val statusMessage: String = "",
@@ -83,19 +84,28 @@ data class ConnectorsHubSnapshot(
     val lastWorkflowTrace: String = "",
 ) {
     val enabledCount: Int
-        get() = connectors.count { it.enabled } + appConnectors.count { it.enabled }
+        get() = connectors.count { it.enabled } +
+            appConnectors.count { it.enabled } +
+            mcpServers.count { it.enabled }
 
     val activeCount: Int
-        get() = connectors.count { it.isActiveForAi } + appConnectors.count { it.isActiveForAi }
+        get() = connectors.count { it.isActiveForAi } +
+            appConnectors.count { it.isActiveForAi } +
+            mcpServers.count { it.isActiveForAi }
 
     val totalCount: Int
-        get() = connectors.size + appConnectors.size
+        get() = connectors.size + appConnectors.size + mcpServers.size
 
     fun itemFor(id: GoogleConnectorId): GoogleConnectorUiItem? =
         connectors.firstOrNull { it.definition.id == id }
 
     fun appItemFor(id: AppConnectorId): AppConnectorUiItem? =
         appConnectors.firstOrNull { it.definition.id == id }
+
+    fun mcpServerFor(idOrName: String): McpServerConfig? =
+        mcpServers.firstOrNull {
+            it.id == idOrName || it.name.equals(idOrName, ignoreCase = true)
+        }
 }
 
 /**
@@ -297,58 +307,65 @@ object GoogleConnectorRegistry {
         if (isBareOpen) return null
 
         return when {
-            Regex("""\b(?:gmail|emails?|e-mails?|inbox|unread\s+mail|mail\s+from|mails\s+from)\b""").containsMatchIn(lower) -> {
+            Regex("""(?:@gmail\b|\b(?:gmail|emails?|e-mails?|inbox|unread\s+mail|mail\s+from|mails\s+from)\b)""").containsMatchIn(lower) -> {
                 val isSend = Regex("""\b(?:send\s+(?:an?\s+)?(?:gmail|email|e-mail|mail)|email\s+to\s+|mail\s+to\s+|reply\s+to\s+email)\b""").containsMatchIn(lower)
+                val isDraft = Regex("""\b(?:draft|compose\s+draft|save\s+draft)\b""").containsMatchIn(lower)
                 ConnectorPlanRequest(
                     connectorId = GoogleConnectorId.GMAIL,
-                    operation = if (isSend) ConnectorOperation.SEND else ConnectorOperation.SEARCH,
+                    operation = when {
+                        isSend -> ConnectorOperation.SEND
+                        isDraft -> ConnectorOperation.WRITE
+                        else -> ConnectorOperation.SEARCH
+                    },
                     query = trimmed,
                 )
             }
-            Regex("""\b(?:google\s+calendar|my\s+calendar|my\s+schedule|my\s+meetings?|upcoming\s+events?|what'?s\s+on\s+my\s+agenda|schedule\s+(?:a|an)\s+(?:meeting|event|call)|create\s+(?:a\s+)?calendar\s+event|book\s+(?:a\s+)?meeting)\b""").containsMatchIn(lower) -> {
-                val isWrite = Regex("""\b(?:schedule|create|add|book)\s+(?:a|an|my)?\s*(?:meeting|event|call|session|reminder)\b""").containsMatchIn(lower)
+            Regex("""(?:@calendar\b|\b(?:google\s+calendar|my\s+calendar|my\s+schedule|my\s+meetings?|upcoming\s+events?|what'?s\s+on\s+my\s+agenda|schedule\s+(?:a|an)\s+(?:meeting|event|call)|create\s+(?:a\s+)?calendar\s+event|book\s+(?:a\s+)?meeting|cancel\s+(?:my\s+)?(?:meeting|event)|reschedule\s+(?:my\s+)?(?:meeting|event))\b)""").containsMatchIn(lower) -> {
+                val isWrite = Regex("""\b(?:schedule|create|add|book|cancel|delete|remove|reschedule|rename)\s+(?:a|an|my)?\s*(?:meeting|event|call|session|reminder)\b""").containsMatchIn(lower)
                 ConnectorPlanRequest(
                     connectorId = GoogleConnectorId.CALENDAR,
                     operation = if (isWrite) ConnectorOperation.WRITE else ConnectorOperation.READ,
                     query = trimmed,
                 )
             }
-            Regex("""\b(?:google\s+contacts?|my\s+contacts?|saved\s+contacts?|email\s+(?:address\s+)?(?:of|for)|phone\s+number\s+(?:of|for)\s+[a-z]+)\b""").containsMatchIn(lower) -> {
+            Regex("""(?:@contacts\b|\b(?:google\s+contacts?|my\s+contacts?|saved\s+contacts?|email\s+(?:address\s+)?(?:of|for)|phone\s+number\s+(?:of|for)\s+[a-z]+)\b)""").containsMatchIn(lower) -> {
                 ConnectorPlanRequest(
                     connectorId = GoogleConnectorId.CONTACTS,
                     operation = ConnectorOperation.SEARCH,
                     query = trimmed,
                 )
             }
-            Regex("""\b(?:google\s+docs?|my\s+doc(?:ument)?s?)\b""").containsMatchIn(lower) -> {
+            Regex("""(?:@docs\b|\b(?:google\s+docs?|my\s+doc(?:ument)?s?)\b)""").containsMatchIn(lower) -> {
+                val isWrite = Regex("""\b(?:create|new|append|add|write|insert)\b""").containsMatchIn(lower)
                 ConnectorPlanRequest(
                     connectorId = GoogleConnectorId.DOCS,
-                    operation = ConnectorOperation.SEARCH,
+                    operation = if (isWrite) ConnectorOperation.WRITE else ConnectorOperation.SEARCH,
                     query = trimmed,
                 )
             }
-            Regex("""\b(?:google\s+sheets?|spreadsheet|spreadsheets)\b""").containsMatchIn(lower) -> {
+            Regex("""(?:@sheets\b|\b(?:google\s+sheets?|spreadsheet|spreadsheets)\b)""").containsMatchIn(lower) -> {
+                val isWrite = Regex("""\b(?:append|add|log|insert|record)\b""").containsMatchIn(lower)
                 ConnectorPlanRequest(
                     connectorId = GoogleConnectorId.SHEETS,
-                    operation = ConnectorOperation.SEARCH,
+                    operation = if (isWrite) ConnectorOperation.WRITE else ConnectorOperation.SEARCH,
                     query = trimmed,
                 )
             }
-            Regex("""\b(?:google\s+slides?|slide\s+deck|presentations?)\b""").containsMatchIn(lower) -> {
+            Regex("""(?:@slides\b|\b(?:google\s+slides?|slide\s+deck|presentations?)\b)""").containsMatchIn(lower) -> {
                 ConnectorPlanRequest(
                     connectorId = GoogleConnectorId.SLIDES,
                     operation = ConnectorOperation.SEARCH,
                     query = trimmed,
                 )
             }
-            Regex("""\b(?:google\s+forms?|form\s+responses?|survey\s+responses?)\b""").containsMatchIn(lower) -> {
+            Regex("""(?:@forms\b|\b(?:google\s+forms?|form\s+responses?|survey\s+responses?)\b)""").containsMatchIn(lower) -> {
                 ConnectorPlanRequest(
                     connectorId = GoogleConnectorId.FORMS,
                     operation = ConnectorOperation.SEARCH,
                     query = trimmed,
                 )
             }
-            Regex("""\b(?:google\s+chat|chat\s+spaces?)\b""").containsMatchIn(lower) -> {
+            Regex("""(?:@chat\b|\b(?:google\s+chat|chat\s+spaces?)\b)""").containsMatchIn(lower) -> {
                 val isSend = Regex("""\b(?:send|post|reply)\b""").containsMatchIn(lower)
                 ConnectorPlanRequest(
                     connectorId = GoogleConnectorId.CHAT,
@@ -356,7 +373,7 @@ object GoogleConnectorRegistry {
                     query = trimmed,
                 )
             }
-            Regex("""\b(?:google\s+drive|my\s+drive|drive\s+files?)\b""").containsMatchIn(lower) -> {
+            Regex("""(?:@drive\b|\b(?:google\s+drive|my\s+drive|drive\s+files?)\b)""").containsMatchIn(lower) -> {
                 ConnectorPlanRequest(
                     connectorId = GoogleConnectorId.DRIVE,
                     operation = ConnectorOperation.SEARCH,

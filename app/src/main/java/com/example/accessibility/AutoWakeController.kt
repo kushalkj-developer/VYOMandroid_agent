@@ -331,25 +331,26 @@ object AutoWakeController {
         }
         val modelReady = HandLandmarkerModelManager.isModelReady(context)
         val wantVoice = cfg.voiceTriggerEnabled && hasMic && speechAvailable
-        val wantHand = cfg.handTriggerEnabled &&
+        val canTrackHand = cfg.handTriggerEnabled &&
             hasCam &&
-            hasOverlay &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             modelReady &&
             !AirHandMouseController.state.value.running
+        val wantOverlayHand = canTrackHand && hasOverlay
+        val wantHeadlessHand = canTrackHand && !hasOverlay
 
         var blockedNote = ""
         if (cfg.handTriggerEnabled && hasCam && !modelReady) {
             blockedNote = "Hand model not cached yet — enable Air Hand Mouse once to download it."
-        } else if (cfg.handTriggerEnabled && hasCam && !hasOverlay) {
-            blockedNote = "Overlay permission needed for Air Hand Mouse during unlock window."
+        } else if (wantHeadlessHand) {
+            blockedNote = "Headless hand wake active (grant Display Over Other Apps to show wake cursor)."
         }
 
-        // Start full Air Hand Mouse directly with persisted extraGesturesEnabled / smoothing / pinch config
-        // instead of spawning a second conflicting stripped-down HandLandmarker inside AutoWakeForegroundService.
+        // Start full Air Hand Mouse directly when overlay is available, or delegate headless hand wake
+        // to AutoWakeForegroundService when overlay permission isn't granted yet.
         var handStarted = false
         startedAirMouseForWakeWindow = false
-        if (wantHand) {
+        if (wantOverlayHand) {
             val forceExtra = cfg.autoWakeExtraAirGestures
             AirHandMouseController.loadConfigFromPrefs(context)
             try {
@@ -383,7 +384,7 @@ object AutoWakeController {
             remainingSeconds = durationSec,
             totalSeconds = durationSec,
             voiceListeningActive = wantVoice,
-            handWatchingActive = handStarted,
+            handWatchingActive = handStarted || wantHeadlessHand,
             backgroundBlockedNote = blockedNote,
             lastSkipReason = "",
         )
@@ -393,12 +394,12 @@ object AutoWakeController {
             pill.show(_snapshot.value)
         }
 
-        // Keep AutoWakeForegroundService strictly for voice keyword listening (no duplicate camera conflict).
-        if (wantVoice) {
+        val startHeadlessHandInService = wantHeadlessHand && !handStarted
+        if (wantVoice || startHeadlessHandInService) {
             val intent = Intent(context, AutoWakeForegroundService::class.java).apply {
                 action = AutoWakeForegroundService.ACTION_START_WAKE_WINDOW
-                putExtra(AutoWakeForegroundService.EXTRA_WANT_VOICE, true)
-                putExtra(AutoWakeForegroundService.EXTRA_WANT_HAND, false)
+                putExtra(AutoWakeForegroundService.EXTRA_WANT_VOICE, wantVoice)
+                putExtra(AutoWakeForegroundService.EXTRA_WANT_HAND, startHeadlessHandInService)
             }
             try {
                 ContextCompat.startForegroundService(context, intent)

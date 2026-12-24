@@ -495,21 +495,18 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
                 .collection("entries")
                 .document(cleanEntryId)
             path = ref.path
+            if (ref.get().await().exists()) {
+                return Result.success(Unit)
+            }
             val payload = mutableMapOf<String, Any>(
                 "userId" to uid,
                 "kind" to entry.kind.name,
-                "category" to entry.category.name,
                 "text" to syncedText,
-                "previewSnippet" to preview.take(com.example.system.ConsoleTextMetrics.PREVIEW_MAX_CHARS),
-                "charCount" to entry.charCount.coerceAtLeast(0),
-                "wordCount" to entry.wordCount.coerceAtLeast(0),
-                "byteSize" to effectiveBytes.coerceAtLeast(0L),
-                "localOnlyLargeBlob" to isLargeBlob,
                 "sourcesCount" to entry.sourcesCount.coerceIn(0, 50),
                 "createdAt" to FieldValue.serverTimestamp(),
             )
             entry.routeLabel?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                payload["routeLabel"] = it.take(36)
+                payload["routeLabel"] = it.take(24)
             }
             entry.modelName?.trim()?.takeIf { it.isNotEmpty() }?.let {
                 payload["modelName"] = it.take(64)
@@ -520,6 +517,103 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMemoryByContent(content: String): Result<Unit> {
+        val clean = content.trim().lowercase(java.util.Locale.US)
+        if (clean.isEmpty()) return Result.success(Unit)
+        return deleteUserDoc("memories", sanitizeDocId("note_${clean.hashCode().toUInt()}"))
+    }
+
+    suspend fun deleteConsoleEntry(branchId: String, entryId: String): Result<Unit> {
+        val cleanBranchId = sanitizeDocId(branchId)
+        val cleanEntryId = sanitizeDocId(entryId)
+        var path = "users/unauthenticated/console_branches/$cleanBranchId/entries/$cleanEntryId"
+        return try {
+            val uid = requireUserId()
+            val ref = userRoot(uid)
+                .collection("console_branches")
+                .document(cleanBranchId)
+                .collection("entries")
+                .document(cleanEntryId)
+            path = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteConsoleBranch(branchId: String): Result<Unit> {
+        val cleanBranchId = sanitizeDocId(branchId)
+        var path = "users/unauthenticated/console_branches/$cleanBranchId"
+        return try {
+            val uid = requireUserId()
+            val branchRef = userRoot(uid).collection("console_branches").document(cleanBranchId)
+            path = branchRef.path
+            val entryDocs = branchRef.collection("entries").get().await().documents
+            entryDocs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            branchRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearConsoleArchive(): Result<Unit> {
+        var path = "users/unauthenticated/console_branches"
+        return try {
+            val uid = requireUserId()
+            val colRef = userRoot(uid).collection("console_branches")
+            path = colRef.path
+            val branchDocs = colRef.get().await().documents
+            branchDocs.forEach { bDoc ->
+                val entryDocs = bDoc.reference.collection("entries").get().await().documents
+                entryDocs.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+                bDoc.reference.delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearUserCollection(collection: String): Result<Unit> {
+        var path = "users/unauthenticated/$collection"
+        return try {
+            val uid = requireUserId()
+            val colRef = userRoot(uid).collection(collection)
+            path = colRef.path
+            val docs = colRef.get().await().documents
+            docs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -555,9 +649,10 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
             var count = 0
             saveProfileSettings(settings).getOrThrow()
             count++
-            notes.take(40).forEachIndexed { idx, note ->
+            notes.take(40).forEach { note ->
                 if (note.isNotBlank()) {
-                    upsertMemory("note_${idx}_${note.hashCode().toUInt()}", note).getOrThrow()
+                    val key = "note_${note.trim().lowercase(java.util.Locale.US).hashCode().toUInt()}"
+                    upsertMemory(key, note).getOrThrow()
                     count++
                 }
             }

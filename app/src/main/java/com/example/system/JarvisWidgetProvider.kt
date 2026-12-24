@@ -64,7 +64,7 @@ class JarvisWidgetProvider : AppWidgetProvider() {
             )
 
             val views = RemoteViews(context.packageName, R.layout.widget_jarvis).apply {
-                setTextViewText(R.id.widget_subtitle, "Tap or hold Power · Zero standby mic")
+                setTextViewText(R.id.widget_subtitle, "Say \"$phrase\" · Zero standby mic")
                 setOnClickPendingIntent(R.id.widget_speak_btn, speakPi)
                 setOnClickPendingIntent(R.id.widget_briefing_btn, briefingPi)
                 setOnClickPendingIntent(R.id.widget_root, speakPi)

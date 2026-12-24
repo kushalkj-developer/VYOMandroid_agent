@@ -110,8 +110,8 @@ object GoogleConnectorExecutor {
         plan: ConnectorPlanRequest,
     ): String {
         return when (plan.connectorId) {
-            GoogleConnectorId.GMAIL -> {
-                if (plan.operation == ConnectorOperation.SEND) {
+            GoogleConnectorId.GMAIL -> when (plan.operation) {
+                ConnectorOperation.SEND -> {
                     val to = plan.recipient.ifBlank { extractEmailAddress(plan.query) }
                     if (to.isBlank()) {
                         throw IllegalArgumentException("Recipient email address was not specified.")
@@ -124,12 +124,38 @@ object GoogleConnectorExecutor {
                         subject = subj,
                         body = body,
                     )
-                } else {
-                    GoogleWorkspaceApiClient.searchGmailMessages(accessToken, plan.query)
                 }
+                ConnectorOperation.WRITE -> {
+                    val to = plan.recipient.ifBlank { extractEmailAddress(plan.query) }
+                    val subj = plan.subject.ifBlank { "Draft from VYOM" }
+                    val body = plan.body.ifBlank { extractEmailBody(plan.query) }
+                    GoogleWorkspaceApiClient.createGmailDraft(
+                        accessToken = accessToken,
+                        to = to,
+                        subject = subj,
+                        body = body,
+                    )
+                }
+                else -> GoogleWorkspaceApiClient.searchGmailMessages(accessToken, plan.query)
             }
             GoogleConnectorId.CALENDAR -> {
                 if (plan.operation == ConnectorOperation.WRITE) {
+                    val lowerQ = plan.query.lowercase(Locale.US)
+                    if (lowerQ.contains("cancel") || lowerQ.contains("delete") || lowerQ.contains("remove")) {
+                        return GoogleWorkspaceApiClient.cancelOrUpdateCalendarEvent(
+                            accessToken = accessToken,
+                            query = plan.query,
+                            cancel = true,
+                        )
+                    }
+                    if (lowerQ.contains("rename")) {
+                        return GoogleWorkspaceApiClient.cancelOrUpdateCalendarEvent(
+                            accessToken = accessToken,
+                            query = plan.query,
+                            cancel = false,
+                            newSummary = plan.subject,
+                        )
+                    }
                     val cal = Calendar.getInstance(TimeZone.getDefault())
                     if (plan.query.contains("tomorrow", ignoreCase = true)) {
                         cal.add(Calendar.DAY_OF_YEAR, 1)
@@ -159,16 +185,53 @@ object GoogleConnectorExecutor {
             }
             GoogleConnectorId.DRIVE ->
                 GoogleWorkspaceApiClient.searchDriveFiles(accessToken, plan.query)
-            GoogleConnectorId.DOCS ->
-                GoogleWorkspaceApiClient.readTopGoogleDoc(accessToken, plan.query)
-            GoogleConnectorId.SHEETS ->
-                GoogleWorkspaceApiClient.readTopGoogleSheet(accessToken, plan.query)
+            GoogleConnectorId.DOCS -> {
+                if (plan.operation == ConnectorOperation.WRITE) {
+                    val createNew = plan.query.contains("create", ignoreCase = true) ||
+                        plan.query.contains("new google doc", ignoreCase = true)
+                    val content = plan.body.ifBlank { extractEmailBody(plan.query) }
+                    GoogleWorkspaceApiClient.createOrAppendGoogleDoc(
+                        accessToken = accessToken,
+                        titleHint = plan.subject.ifBlank { GoogleWorkspaceApiClient.extractWorkspaceFilenameHint(plan.query) },
+                        contentText = content,
+                        createNew = createNew,
+                    )
+                } else {
+                    GoogleWorkspaceApiClient.readTopGoogleDoc(accessToken, plan.query)
+                }
+            }
+            GoogleConnectorId.SHEETS -> {
+                if (plan.operation == ConnectorOperation.WRITE) {
+                    val payload = plan.body.ifBlank { extractEmailBody(plan.query) }
+                    val cells = payload.split("|", ",", ";")
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .ifEmpty { listOf(payload) }
+                    GoogleWorkspaceApiClient.appendGoogleSheetRow(
+                        accessToken = accessToken,
+                        query = plan.subject.ifBlank { plan.query },
+                        cells = cells,
+                    )
+                } else {
+                    GoogleWorkspaceApiClient.readTopGoogleSheet(accessToken, plan.query)
+                }
+            }
             GoogleConnectorId.SLIDES ->
                 GoogleWorkspaceApiClient.readTopGoogleSlides(accessToken, plan.query)
             GoogleConnectorId.FORMS ->
                 GoogleWorkspaceApiClient.readTopGoogleForm(accessToken, plan.query)
-            GoogleConnectorId.CHAT ->
-                GoogleWorkspaceApiClient.listGoogleChatSpaces(accessToken)
+            GoogleConnectorId.CHAT -> {
+                if (plan.operation == ConnectorOperation.SEND || plan.operation == ConnectorOperation.WRITE) {
+                    val msg = plan.body.ifBlank { extractEmailBody(plan.query) }
+                    GoogleWorkspaceApiClient.postGoogleChatMessage(
+                        accessToken = accessToken,
+                        spaceHint = plan.query,
+                        messageText = msg,
+                    )
+                } else {
+                    GoogleWorkspaceApiClient.listGoogleChatSpaces(accessToken)
+                }
+            }
             GoogleConnectorId.CONTACTS ->
                 GoogleWorkspaceApiClient.searchGoogleContacts(accessToken, plan.query)
         }

@@ -55,6 +55,7 @@ enum class AgentMissionStatus(val label: String) {
     ACTING("ACTING"),
     VERIFYING("VERIFYING"),
     AWAITING_CONFIRMATION("CONFIRM?"),
+    AWAITING_USER_INPUT("INPUT?"),
     WAITING_PC("PC HUB"),
     COMPLETED("COMPLETE"),
     FAILED("FAILED"),
@@ -67,6 +68,7 @@ enum class AgentMissionStatus(val label: String) {
             this == ACTING ||
             this == VERIFYING ||
             this == AWAITING_CONFIRMATION ||
+            this == AWAITING_USER_INPUT ||
             this == WAITING_PC
 }
 
@@ -110,6 +112,7 @@ data class AgentMissionState(
     val activePackage: String = "",
     val stepLog: List<AgentStepLogEntry> = emptyList(),
     val pendingConfirmationPrompt: String? = null,
+    val pendingUserQuestion: String? = null,
     val lastSummary: String = "",
     val lastError: String = "",
     val isPcInitiated: Boolean = false,
@@ -125,6 +128,7 @@ data class AgentMissionState(
             AgentMissionStatus.FAILED -> lastError.ifBlank { lastSummary.ifBlank { "Mission failed." } }
             AgentMissionStatus.ABORTED -> lastSummary.ifBlank { "Mission aborted." }
             AgentMissionStatus.AWAITING_CONFIRMATION -> pendingConfirmationPrompt ?: "Waiting for high-risk confirmation."
+            AgentMissionStatus.AWAITING_USER_INPUT -> pendingUserQuestion ?: "Waiting for your reply."
             AgentMissionStatus.WAITING_PC -> "Waiting for PC VYOM at step $currentStep/$maxSteps."
             else -> "${status.label} · Step $currentStep/$maxSteps · ${currentBadge.ifBlank { goal.take(36) }}"
         }

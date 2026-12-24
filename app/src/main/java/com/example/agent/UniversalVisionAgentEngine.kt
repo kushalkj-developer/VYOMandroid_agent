@@ -1,5 +1,6 @@
 package com.example.agent
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +48,9 @@ object UniversalVisionAgentEngine {
     private var pendingConfirmationDeferred: CompletableDeferred<Boolean>? = null
 
     @Volatile
+    private var pendingUserQuestionDeferred: CompletableDeferred<String?>? = null
+
+    @Volatile
     private var localCancelRequested: Boolean = false
 
     fun resolveConfirmation(approved: Boolean) {
@@ -54,10 +58,17 @@ object UniversalVisionAgentEngine {
         pendingConfirmationDeferred = null
     }
 
+    fun resolveUserQuestion(answer: String?) {
+        pendingUserQuestionDeferred?.complete(answer?.trim()?.takeIf { it.isNotEmpty() })
+        pendingUserQuestionDeferred = null
+    }
+
     fun requestCancel() {
         localCancelRequested = true
         pendingConfirmationDeferred?.complete(false)
         pendingConfirmationDeferred = null
+        pendingUserQuestionDeferred?.complete(null)
+        pendingUserQuestionDeferred = null
     }
 
     fun clearCompletedState() {
@@ -76,6 +87,7 @@ object UniversalVisionAgentEngine {
         adapter: AgentEnvironmentAdapter,
         isPcInitiated: Boolean = false,
         awaitUserConfirmation: (suspend (prompt: String) -> Boolean)? = null,
+        awaitUserAnswer: (suspend (question: String) -> String?)? = null,
     ): AgentMissionState {
         val cleanGoal = goal.trim()
         if (cleanGoal.isEmpty()) {
@@ -172,6 +184,8 @@ object UniversalVisionAgentEngine {
 
             val rawPlan = try {
                 adapter.planNextStep(prompt, obs)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val msg = "Planner error: ${e.localizedMessage ?: "unknown error"}"
                 return finishFailed(cleanGoal, missionId, stepNumber, maxSteps, obs.packageName, msg, logs, isPcInitiated)
@@ -248,31 +262,46 @@ object UniversalVisionAgentEngine {
 
                 AgentActionType.ASK_USER -> {
                     val question = planned.messageToUser.ifBlank { "I need your input to continue." }
-                    adapter.onCursorStatus("ASKING USER", isAlert = true)
+                    adapter.onCursorStatus("INPUT?", isAlert = true)
                     adapter.onSpeakProgress(question)
-                    val paused = AgentMissionState(
-                        status = AgentMissionStatus.COMPLETED,
-                        missionId = missionId,
-                        goal = cleanGoal,
-                        currentStep = stepNumber,
-                        maxSteps = maxSteps,
-                        currentBadge = "INPUT NEEDED",
-                        lastThought = planned.reasoning,
-                        activePackage = obs.packageName,
-                        stepLog = (logs + AgentStepLogEntry(
+                    _state.update {
+                        it.copy(
+                            status = AgentMissionStatus.AWAITING_USER_INPUT,
+                            currentBadge = "INPUT NEEDED",
+                            pendingUserQuestion = question,
+                            lastThought = planned.reasoning.ifBlank { question },
+                        )
+                    }
+                    val answer = if (awaitUserAnswer != null) {
+                        awaitUserAnswer(question)
+                    } else {
+                        val deferred = CompletableDeferred<String?>()
+                        pendingUserQuestionDeferred = deferred
+                        deferred.await()
+                    }?.trim()
+                    pendingUserQuestionDeferred = null
+                    _state.update { it.copy(pendingUserQuestion = null) }
+                    if (answer.isNullOrEmpty() || shouldAbort(adapter)) {
+                        val msg = "Mission stopped while waiting for input."
+                        logs += AgentStepLogEntry(
                             stepNumber = stepNumber,
                             actionLabel = "ASK USER",
                             targetSummary = question.take(48),
-                            outcome = "Paused for user clarification",
+                            outcome = msg,
                             screenChanged = false,
-                        )).toList(),
-                        lastSummary = question,
-                        isPcInitiated = isPcInitiated,
-                        startedAtMs = _state.value.startedAtMs,
-                        finishedAtMs = System.currentTimeMillis(),
+                        )
+                        return finishAborted(cleanGoal, missionId, stepNumber, maxSteps, logs, isPcInitiated, adapter, reason = msg)
+                    }
+                    lastStepFeedback = "User answered \"$question\" with: \"$answer\"."
+                    logs += AgentStepLogEntry(
+                        stepNumber = stepNumber,
+                        actionLabel = "ASK USER",
+                        targetSummary = question.take(48),
+                        outcome = "User replied: ${answer.take(64)}",
+                        screenChanged = false,
                     )
-                    _state.value = paused
-                    return paused
+                    _state.update { it.copy(stepLog = logs.toList()) }
+                    continue
                 }
 
                 else -> Unit
@@ -414,6 +443,8 @@ object UniversalVisionAgentEngine {
     ): AgentMissionState {
         pendingConfirmationDeferred?.complete(false)
         pendingConfirmationDeferred = null
+        pendingUserQuestionDeferred?.complete(null)
+        pendingUserQuestionDeferred = null
         adapter.onCursorStatus("ABORTED", isAlert = true)
         val aborted = AgentMissionState(
             status = AgentMissionStatus.ABORTED,
@@ -444,6 +475,8 @@ object UniversalVisionAgentEngine {
     ): AgentMissionState {
         pendingConfirmationDeferred?.complete(false)
         pendingConfirmationDeferred = null
+        pendingUserQuestionDeferred?.complete(null)
+        pendingUserQuestionDeferred = null
         val failed = AgentMissionState(
             status = AgentMissionStatus.FAILED,
             missionId = missionId,

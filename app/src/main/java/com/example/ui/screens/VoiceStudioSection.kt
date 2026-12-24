@@ -49,6 +49,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,7 @@ import com.example.ui.theme.TextDim
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
 import com.example.voice.GeminiVoiceCatalog
+import com.example.voice.VoiceEngineStatus
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VoiceGender
 import com.example.voice.VoiceStyleDeliveryEngine
@@ -502,6 +504,12 @@ fun VoiceStudioLibraryCard(
     var selectedChip by remember { mutableStateOf(StudioFilterChip.ALL) }
     var selectedAccentFilter by remember { mutableStateOf("All") }
     var previewingVoiceId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(state.status) {
+        if (state.status != VoiceEngineStatus.SPEAKING && state.status != VoiceEngineStatus.THINKING) {
+            previewingVoiceId = null
+        }
+    }
 
     val allVoices = remember(state.availableOfflineVoices, state.extendedGeminiVoices) {
         val prebuilt = GeminiVoiceCatalog.ALL_PREBUILT_VOICES.map {

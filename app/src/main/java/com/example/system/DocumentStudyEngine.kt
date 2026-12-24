@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.example.voice.OnDeviceAiProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -101,6 +102,8 @@ object DocumentStudyEngine {
             )
             _state.value = next
             next
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val failed = _state.value.copy(
                 isBusy = false,
@@ -141,6 +144,8 @@ object DocumentStudyEngine {
             val prompt = "Summarize this study document ('${cur.title}') in 4-6 crisp bullet points covering core concepts, definitions, and takeaways:\n$joined"
             try {
                 onlineSummarizer(prompt)?.trim()?.takeIf { it.isNotEmpty() }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 null
             }
@@ -173,6 +178,8 @@ object DocumentStudyEngine {
             val prompt = "Explain page ${page.pageNumber} of '${cur.title}' in plain, intuitive everyday language with an example:\n${page.text.take(4000)}"
             try {
                 onlineExplainer(prompt)?.trim()?.takeIf { it.isNotEmpty() }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 null
             }
@@ -209,6 +216,8 @@ object DocumentStudyEngine {
             }
             try {
                 parseQuizJson(onlineQuizGenerator(prompt))
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {
                 emptyList()
             }

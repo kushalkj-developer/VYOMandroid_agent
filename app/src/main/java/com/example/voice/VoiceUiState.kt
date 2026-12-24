@@ -293,6 +293,8 @@ data class VoiceUiState(
     val modelsLastRefreshedMillis: Long = 0L,
     val lastRouteBadge: String = "",
     val lastModelUsed: String = "",
+    val lastTurnLatencyMs: Long = 0L,
+    val sessionEstimatedTokens: Int = 0,
     val cloudUserEmail: String = "",
     val cloudUserName: String = "",
     val cloudSyncActive: Boolean = false,

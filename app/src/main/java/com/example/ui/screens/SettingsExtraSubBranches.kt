@@ -1041,7 +1041,7 @@ fun NotificationsSubBranch(
                         .clip(RoundedCornerShape(10.dp))
                         .background(MutedDark)
                         .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
-                        .clickable { context.startActivity(viewModel.buildNotificationAccessIntent()) }
+                        .clickable { runCatching { context.startActivity(viewModel.buildNotificationAccessIntent()) } }
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("notif_access_row"),
                     verticalAlignment = Alignment.CenterVertically,

@@ -200,7 +200,7 @@ object AppConnectorApiClient {
         return try {
             val result = when (def.id) {
                 AppConnectorId.SPOTIFY -> executeSpotify(context, plan, store)
-                AppConnectorId.WHATSAPP -> executeWhatsApp(plan)
+                AppConnectorId.WHATSAPP -> executeWhatsApp(context, plan)
                 AppConnectorId.TODOIST -> executeTodoist(plan, store.getToken(AppConnectorId.TODOIST))
                 AppConnectorId.GITHUB -> executeGitHub(plan, store.getToken(AppConnectorId.GITHUB))
                 AppConnectorId.NOTION -> executeNotion(plan, store.getToken(AppConnectorId.NOTION))
@@ -235,6 +235,55 @@ object AppConnectorApiClient {
         if (token.isBlank()) throw IllegalStateException("Spotify token missing. Reconnect Spotify in Connectors.")
         val headers = mapOf("Authorization" to "Bearer $token")
         val lower = plan.query.lowercase(Locale.US)
+
+        if (plan.operation == ConnectorOperation.WRITE) {
+            when {
+                lower.contains("pause") -> {
+                    val req = Request.Builder()
+                        .url("https://api.spotify.com/v1/me/player/pause")
+                        .addHeader("Authorization", "Bearer $token")
+                        .put("".toRequestBody(null))
+                        .build()
+                    httpClient.newCall(req).execute().use { r ->
+                        if (!r.isSuccessful && r.code != 204) throw IOException("Spotify pause failed (HTTP ${r.code})")
+                    }
+                    return@withContext "Paused Spotify playback."
+                }
+                lower.contains("next") || lower.contains("skip") -> {
+                    val req = Request.Builder()
+                        .url("https://api.spotify.com/v1/me/player/next")
+                        .addHeader("Authorization", "Bearer $token")
+                        .post("".toRequestBody(null))
+                        .build()
+                    httpClient.newCall(req).execute().use { r ->
+                        if (!r.isSuccessful && r.code != 204) throw IOException("Spotify skip failed (HTTP ${r.code})")
+                    }
+                    return@withContext "Skipped to the next Spotify track."
+                }
+                lower.contains("previous") -> {
+                    val req = Request.Builder()
+                        .url("https://api.spotify.com/v1/me/player/previous")
+                        .addHeader("Authorization", "Bearer $token")
+                        .post("".toRequestBody(null))
+                        .build()
+                    httpClient.newCall(req).execute().use { r ->
+                        if (!r.isSuccessful && r.code != 204) throw IOException("Spotify previous failed (HTTP ${r.code})")
+                    }
+                    return@withContext "Returned to the previous Spotify track."
+                }
+                Regex("""^(?:please\s+)?resume(?:\s+spotify)?$""").matches(lower.trim()) -> {
+                    val req = Request.Builder()
+                        .url("https://api.spotify.com/v1/me/player/play")
+                        .addHeader("Authorization", "Bearer $token")
+                        .put("".toRequestBody(null))
+                        .build()
+                    httpClient.newCall(req).execute().use { r ->
+                        if (!r.isSuccessful && r.code != 204) throw IOException("Spotify resume failed (HTTP ${r.code})")
+                    }
+                    return@withContext "Resumed Spotify playback."
+                }
+            }
+        }
 
         if (lower.contains("playing") || lower.contains("current track") || lower.contains("what song")) {
             val req = Request.Builder()
@@ -368,13 +417,32 @@ object AppConnectorApiClient {
         }.getOrDefault(current)
     }
 
-    private fun executeWhatsApp(plan: AppConnectorPlanRequest): String {
+    private fun executeWhatsApp(context: Context, plan: AppConnectorPlanRequest): String {
         val all = NotificationFeedStore.items.value
         val waMessages = all.filter {
             it.appLabel.contains("whatsapp", ignoreCase = true)
         }
         if (plan.operation == ConnectorOperation.SEND) {
-            return "WhatsApp send prepared (${plan.query}). Confirm in chat or live cursor to dispatch via WhatsApp."
+            val cleanedText = plan.query
+                .replace(Regex("""(?i)\b(?:send|message|tell|text|reply|on|to|via|whatsapp)\b"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .ifBlank { plan.query }
+            val sendUri = "https://api.whatsapp.com/send".toHttpUrl().newBuilder()
+                .addQueryParameter("text", cleanedText)
+                .build()
+                .toString()
+            val launched = runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(sendUri)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }.isSuccess
+            return if (launched) {
+                "Opened WhatsApp with your verified message: \"$cleanedText\""
+            } else {
+                "WhatsApp compose URL ready for: \"$cleanedText\" (install WhatsApp to dispatch directly)."
+            }
         }
         if (waMessages.isEmpty()) {
             return "No recent WhatsApp message notifications captured yet."
@@ -433,6 +501,23 @@ object AppConnectorApiClient {
             }
             return@withContext "GitHub notifications:\n" + lines.joinToString("\n")
         }
+        if (plan.operation == ConnectorOperation.WRITE) {
+            val repoMatch = Regex("""\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b""").find(plan.query)?.value
+            val targetRepo = repoMatch ?: run {
+                val arr = JSONArray(getJson("https://api.github.com/user/repos?sort=updated&per_page=1", headers))
+                arr.optJSONObject(0)?.optString("full_name").orEmpty()
+            }
+            if (targetRepo.isBlank()) throw IOException("No GitHub repository found to file the issue in.")
+            val issueTitle = plan.query
+                .replace(Regex("""(?i)\b(?:create|open|file|add|new|an?|issue|on|in|github)\b"""), " ")
+                .replace(targetRepo, " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .ifBlank { "Issue from VYOM" }
+            val issuePayload = JSONObject().put("title", issueTitle).toString()
+            val created = JSONObject(postJson("https://api.github.com/repos/$targetRepo/issues", headers, issuePayload))
+            return@withContext "Created GitHub issue #${created.optInt("number")} in $targetRepo: \"${created.optString("title", issueTitle)}\""
+        }
         val arr = JSONArray(getJson("https://api.github.com/user/repos?sort=updated&per_page=8", headers))
         if (arr.length() == 0) return@withContext "No GitHub repositories found."
         val lines = (0 until arr.length()).mapNotNull { i ->
@@ -454,6 +539,41 @@ object AppConnectorApiClient {
             "Authorization" to "Bearer $token",
             "Notion-Version" to "2022-06-28",
         )
+        if (plan.operation == ConnectorOperation.WRITE) {
+            val title = plan.query
+                .replace(Regex("""(?i)\b(?:create|add|new|write|a|an|page|note|entry|in|on|my|notion)\b"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .ifBlank { "VYOM Note" }
+            val searchResp = JSONObject(
+                postJson(
+                    "https://api.notion.com/v1/search",
+                    headers,
+                    JSONObject().put("page_size", 5).toString(),
+                ),
+            )
+            val results = searchResp.optJSONArray("results")
+            val parentObj = (0 until (results?.length() ?: 0)).firstNotNullOfOrNull { idx ->
+                results?.optJSONObject(idx)?.takeIf { it.optString("object") == "page" }
+            } ?: throw IOException("Share at least one Notion page with your integration first.")
+            val pagePayload = JSONObject()
+                .put("parent", JSONObject().put("page_id", parentObj.optString("id")))
+                .put(
+                    "properties",
+                    JSONObject().put(
+                        "title",
+                        JSONObject().put(
+                            "title",
+                            JSONArray().put(
+                                JSONObject().put("text", JSONObject().put("content", title)),
+                            ),
+                        ),
+                    ),
+                )
+                .toString()
+            val created = JSONObject(postJson("https://api.notion.com/v1/pages", headers, pagePayload))
+            return@withContext "Created Notion page \"$title\" (${created.optString("url", "saved")})."
+        }
         val cleanTerms = plan.query
             .replace(Regex("""(?i)\b(?:search|find|check|in|on|my|notion|notes?|pages?|workspace|for)\b"""), " ")
             .replace(Regex("""\s+"""), " ")

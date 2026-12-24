@@ -95,6 +95,34 @@ object GoogleWorkspaceApiClient {
         val sentId = response.optString("id")
         "Email sent successfully via Gmail (message id: ${sentId.ifBlank { "confirmed" }})."
     }
+
+    suspend fun createGmailDraft(
+        accessToken: String,
+        to: String,
+        subject: String,
+        body: String,
+    ): String = withContext(Dispatchers.IO) {
+        val rawMime = buildString {
+            if (to.isNotBlank()) appendLine("To: ${to.trim()}")
+            appendLine("Subject: ${subject.trim().ifBlank { "Draft from VYOM" }}")
+            appendLine("MIME-Version: 1.0")
+            appendLine("Content-Type: text/plain; charset=utf-8")
+            appendLine()
+            append(body)
+        }
+        val encoded = Base64.encodeToString(
+            rawMime.toByteArray(Charsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_WRAP,
+        )
+        val payload = JSONObject()
+            .put("message", JSONObject().put("raw", encoded))
+            .toString()
+        val response = JSONObject(
+            executePost("https://gmail.googleapis.com/gmail/v1/users/me/drafts", accessToken, payload),
+        )
+        val draftId = response.optString("id")
+        "Saved Gmail draft${if (to.isNotBlank()) " to ${to.trim()}" else ""} (draft id: ${draftId.ifBlank { "created" }})."
+    }
     // endregion
 
     // region 2. GOOGLE CALENDAR
@@ -148,6 +176,47 @@ object GoogleWorkspaceApiClient {
             executePost("https://www.googleapis.com/calendar/v3/calendars/primary/events", accessToken, payload),
         )
         "Created Google Calendar event \"${resp.optString("summary", summary)}\" starting $startIso."
+    }
+
+    suspend fun cancelOrUpdateCalendarEvent(
+        accessToken: String,
+        query: String,
+        cancel: Boolean,
+        newSummary: String = "",
+    ): String = withContext(Dispatchers.IO) {
+        val searchUrl = "https://www.googleapis.com/calendar/v3/calendars/primary/events".toHttpUrl().newBuilder()
+            .addQueryParameter("timeMin", isoNowUtc())
+            .addQueryParameter("singleEvents", "true")
+            .addQueryParameter("orderBy", "startTime")
+            .addQueryParameter("maxResults", "5")
+            .apply {
+                val terms = extractCalendarSearchTerms(query)
+                if (terms.isNotBlank()) addQueryParameter("q", terms)
+            }
+            .build()
+            .toString()
+        val root = JSONObject(executeGet(searchUrl, accessToken))
+        val items = root.optJSONArray("items")
+        val target = items?.optJSONObject(0)
+            ?: return@withContext "No matching upcoming Google Calendar event found to modify."
+        val eventId = target.optString("id")
+        val summary = target.optString("summary", "Event")
+        if (cancel) {
+            executeDelete(
+                "https://www.googleapis.com/calendar/v3/calendars/primary/events/$eventId",
+                accessToken,
+            )
+            "Cancelled Google Calendar event \"$summary\"."
+        } else {
+            val title = newSummary.ifBlank { summary }
+            val payload = JSONObject().put("summary", title).toString()
+            executePatch(
+                "https://www.googleapis.com/calendar/v3/calendars/primary/events/$eventId",
+                accessToken,
+                payload,
+            )
+            "Updated Google Calendar event to \"$title\"."
+        }
     }
     // endregion
 
@@ -245,6 +314,57 @@ object GoogleWorkspaceApiClient {
         }
         return sb.toString().trim()
     }
+
+    suspend fun createOrAppendGoogleDoc(
+        accessToken: String,
+        titleHint: String,
+        contentText: String,
+        createNew: Boolean = false,
+    ): String = withContext(Dispatchers.IO) {
+        val docs = if (!createNew) {
+            fetchDriveFileObjects(
+                accessToken = accessToken,
+                query = titleHint,
+                mimeTypeFilter = "application/vnd.google-apps.document",
+                maxResults = 3,
+            )
+        } else {
+            emptyList()
+        }
+        val docId: String
+        val docTitle: String
+        if (docs.isNotEmpty() && !createNew) {
+            docId = docs.first().optString("id")
+            docTitle = docs.first().optString("name", "Google Doc")
+        } else {
+            val cleanTitle = titleHint.ifBlank { "VYOM Note" }.take(80)
+            val created = JSONObject(
+                executePost(
+                    "https://docs.googleapis.com/v1/documents",
+                    accessToken,
+                    JSONObject().put("title", cleanTitle).toString(),
+                ),
+            )
+            docId = created.optString("documentId")
+            docTitle = created.optString("title", cleanTitle)
+        }
+        val toInsert = contentText.trim()
+        if (toInsert.isNotEmpty()) {
+            val batchPayload = JSONObject().put(
+                "requests",
+                JSONArray().put(
+                    JSONObject().put(
+                        "insertText",
+                        JSONObject()
+                            .put("text", "\n$toInsert\n")
+                            .put("endOfSegmentLocation", JSONObject().put("segmentId", "")),
+                    ),
+                ),
+            ).toString()
+            executePost("https://docs.googleapis.com/v1/documents/$docId:batchUpdate", accessToken, batchPayload)
+        }
+        "Updated Google Doc \"$docTitle\"."
+    }
     // endregion
 
     // region 5. GOOGLE SHEETS
@@ -271,7 +391,10 @@ object GoogleWorkspaceApiClient {
             ?.optString("title")
             .orEmpty()
             .ifBlank { "Sheet1" }
-        val rangeUrl = "https://sheets.googleapis.com/v4/spreadsheets/$sheetId/values/${firstTab}!A1:H25"
+        val rangeUrl = "https://sheets.googleapis.com/v4/spreadsheets/$sheetId/values".toHttpUrl().newBuilder()
+            .addPathSegment("${firstTab}!A1:H25")
+            .build()
+            .toString()
         val valuesObj = JSONObject(executeGet(rangeUrl, accessToken))
         val rows = valuesObj.optJSONArray("values")
         if (rows == null || rows.length() == 0) {
@@ -284,6 +407,43 @@ object GoogleWorkspaceApiClient {
             formattedRows += "Row ${r + 1}: " + cells.joinToString(" | ")
         }
         "Google Sheet \"$title\" (tab: $firstTab):\n" + formattedRows.joinToString("\n")
+    }
+
+    suspend fun appendGoogleSheetRow(
+        accessToken: String,
+        query: String,
+        cells: List<String>,
+    ): String = withContext(Dispatchers.IO) {
+        val sheets = fetchDriveFileObjects(
+            accessToken = accessToken,
+            query = query,
+            mimeTypeFilter = "application/vnd.google-apps.spreadsheet",
+            maxResults = 3,
+        )
+        if (sheets.isEmpty()) return@withContext "No matching Google Sheets found in your Drive to update."
+        val target = sheets.first()
+        val sheetId = target.optString("id")
+        val title = target.optString("name", "Spreadsheet")
+        val meta = JSONObject(
+            executeGet("https://sheets.googleapis.com/v4/spreadsheets/$sheetId?fields=sheets.properties.title", accessToken),
+        )
+        val firstTab = meta.optJSONArray("sheets")
+            ?.optJSONObject(0)
+            ?.optJSONObject("properties")
+            ?.optString("title")
+            .orEmpty()
+            .ifBlank { "Sheet1" }
+        val appendUrl = "https://sheets.googleapis.com/v4/spreadsheets/$sheetId/values".toHttpUrl().newBuilder()
+            .addPathSegment("${firstTab}!A:Z:append")
+            .addQueryParameter("valueInputOption", "USER_ENTERED")
+            .build()
+            .toString()
+        val rowArr = JSONArray(cells.ifEmpty { listOf(query) })
+        val payload = JSONObject()
+            .put("values", JSONArray().put(rowArr))
+            .toString()
+        executePost(appendUrl, accessToken, payload)
+        "Appended row [${cells.joinToString(" | ")}] to Google Sheet \"$title\" ($firstTab)."
     }
     // endregion
 
@@ -389,6 +549,37 @@ object GoogleWorkspaceApiClient {
         }
         lines.joinToString("\n")
     }
+
+    suspend fun postGoogleChatMessage(
+        accessToken: String,
+        spaceHint: String,
+        messageText: String,
+    ): String = withContext(Dispatchers.IO) {
+        val root = JSONObject(executeGet("https://chat.googleapis.com/v1/spaces?pageSize=15", accessToken))
+        val spaces = root.optJSONArray("spaces")
+            ?: throw IOException("No Google Chat spaces found.")
+        var targetName = ""
+        var targetDisplay = ""
+        val hintLower = spaceHint.lowercase(Locale.US)
+        for (i in 0 until spaces.length()) {
+            val sp = spaces.optJSONObject(i) ?: continue
+            val resName = sp.optString("name")
+            val display = sp.optString("displayName").ifBlank { resName }
+            if (hintLower.isNotBlank() && hintLower.contains(display.lowercase(Locale.US))) {
+                targetName = resName
+                targetDisplay = display
+                break
+            }
+            if (targetName.isBlank()) {
+                targetName = resName
+                targetDisplay = display
+            }
+        }
+        if (targetName.isBlank()) throw IOException("No writable Google Chat space found.")
+        val payload = JSONObject().put("text", messageText.trim()).toString()
+        executePost("https://chat.googleapis.com/v1/$targetName/messages", accessToken, payload)
+        "Posted message to Google Chat space \"$targetDisplay\"."
+    }
     // endregion
 
     // region 9. GOOGLE CONTACTS
@@ -463,6 +654,35 @@ object GoogleWorkspaceApiClient {
                 throw WorkspaceHttpException(resp.code, parseGoogleApiError(resp.code, body))
             }
             return body
+        }
+    }
+
+    private fun executePatch(url: String, accessToken: String, jsonBody: String): String {
+        val req = Request.Builder()
+            .url(url)
+            .addHeader("Authorization", "Bearer $accessToken")
+            .patch(jsonBody.toRequestBody(JSON_MEDIA))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw WorkspaceHttpException(resp.code, parseGoogleApiError(resp.code, body))
+            }
+            return body
+        }
+    }
+
+    private fun executeDelete(url: String, accessToken: String) {
+        val req = Request.Builder()
+            .url(url)
+            .addHeader("Authorization", "Bearer $accessToken")
+            .delete()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw WorkspaceHttpException(resp.code, parseGoogleApiError(resp.code, body))
+            }
         }
     }
 

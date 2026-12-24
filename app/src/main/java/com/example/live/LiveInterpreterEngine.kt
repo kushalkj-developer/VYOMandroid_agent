@@ -9,6 +9,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import com.example.voice.JarvisAssistantRepository
 import com.example.voice.OnDeviceAiProvider
 import com.example.system.RespectEtiquetteConfig
@@ -88,6 +89,28 @@ class LiveInterpreterEngine(
         try {
             tts = TextToSpeech(context.applicationContext) { status ->
                 ttsReady = status == TextToSpeech.SUCCESS
+                if (ttsReady) {
+                    tts?.setOnUtteranceProgressListener(
+                        object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                _state.update { it.copy(isSpeakingTts = true) }
+                            }
+
+                            override fun onDone(utteranceId: String?) {
+                                _state.update { it.copy(isSpeakingTts = false) }
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                _state.update { it.copy(isSpeakingTts = false) }
+                            }
+
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                _state.update { it.copy(isSpeakingTts = false) }
+                            }
+                        },
+                    )
+                }
             }
         } catch (_: Exception) {
             ttsReady = false
@@ -343,8 +366,10 @@ class LiveInterpreterEngine(
         try {
             engine.language = locale
             _state.update { it.copy(isSpeakingTts = true) }
-            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "zio_interp_${System.currentTimeMillis()}")
-            _state.update { it.copy(isSpeakingTts = false) }
+            val result = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "zio_interp_${System.currentTimeMillis()}")
+            if (result != TextToSpeech.SUCCESS) {
+                _state.update { it.copy(isSpeakingTts = false) }
+            }
         } catch (_: Exception) {
             _state.update { it.copy(isSpeakingTts = false) }
         }

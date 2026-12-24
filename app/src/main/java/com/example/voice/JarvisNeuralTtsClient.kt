@@ -26,6 +26,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -156,7 +158,23 @@ class JarvisNeuralTtsClient(
             for (item in queue) {
                 if (item.epoch != epochCounter.get()) continue
                 try {
-                    val spoke = synthesizeAndPlay(item)
+                    val spoke = coroutineScope {
+                        val job = launch {
+                            val ok = synthesizeAndPlay(item)
+                            if (!ok && item.epoch == epochCounter.get()) {
+                                onFallbackSpeak(item.text)
+                            }
+                        }
+                        currentSynthesisJob = job
+                        try {
+                            job.join()
+                            true
+                        } finally {
+                            if (currentSynthesisJob === job) {
+                                currentSynthesisJob = null
+                            }
+                        }
+                    }
                     if (!spoke && item.epoch == epochCounter.get()) {
                         onFallbackSpeak(item.text)
                     }
@@ -335,7 +353,7 @@ class JarvisNeuralTtsClient(
         return true
     }
 
-    private fun playPcm(pcmBytes: ByteArray, sampleRate: Int, epoch: Int) {
+    private suspend fun playPcm(pcmBytes: ByteArray, sampleRate: Int, epoch: Int) {
         requestAudioFocus()
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
@@ -387,10 +405,12 @@ class JarvisNeuralTtsClient(
                 offset += written
             }
             if (epoch == epochCounter.get()) {
-                // Allow buffered tail audio to drain cleanly before releasing.
+                // Allow buffered tail audio to drain cleanly without blocking IO thread on barge-in.
                 val tailMs = ((bufferSize / 2.0) / sampleRate * 1000.0).toLong().coerceIn(80L, 450L)
-                Thread.sleep(tailMs)
+                delay(tailMs)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: InterruptedException) {
             // Interrupted by barge-in.
         } catch (e: Exception) {

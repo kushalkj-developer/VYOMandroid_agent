@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Coffee
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -39,12 +40,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,8 +90,19 @@ fun FocusStudyGuardScreen(
     val dndGranted = remember(focus.active, focus.dndEnabled) {
         FocusGuardEngine.isDndPolicyAccessGranted(context)
     }
-    val selectableApps = remember(focus.selectedPackages.size) {
-        viewModel.loadSelectableAppsForFocusGuard()
+    val selectableApps by produceState<List<com.example.system.DistractingAppOption>>(
+        initialValue = emptyList(),
+        key1 = focus.selectedPackages.size,
+    ) {
+        value = withContext(Dispatchers.IO) { viewModel.loadSelectableAppsForFocusGuard() }
+    }
+    var appFilterQuery by remember { mutableStateOf("") }
+    val filteredApps = remember(selectableApps, appFilterQuery) {
+        val q = appFilterQuery.trim().lowercase(Locale.US)
+        if (q.isEmpty()) selectableApps
+        else selectableApps.filter {
+            it.label.lowercase(Locale.US).contains(q) || it.category.lowercase(Locale.US).contains(q)
+        }
     }
     var pickedMinutes by remember(focus.totalMinutes) { mutableIntStateOf(focus.totalMinutes) }
 
@@ -296,10 +313,19 @@ fun FocusStudyGuardScreen(
                     }
                 }
 
-                HudSectionLabel("Distracting Apps Shield")
+                HudSectionLabel("Distracting Apps Shield (${filteredApps.size})")
                 HudGlassCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        selectableApps.take(14).forEach { appOption ->
+                        OutlinedTextField(
+                            value = appFilterQuery,
+                            onValueChange = { appFilterQuery = it },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.accent) },
+                            placeholder = { Text("Search apps to shield…") },
+                            singleLine = true,
+                            colors = hudTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth().testTag("focus_guard_app_search"),
+                        )
+                        filteredApps.forEach { appOption ->
                             val isBlocked = appOption.packageName in focus.selectedPackages
                             Row(
                                 modifier = Modifier

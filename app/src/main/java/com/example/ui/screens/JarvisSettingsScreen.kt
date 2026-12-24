@@ -444,6 +444,12 @@ fun JarvisSettingsScreen(
                                     onStartSpotifyPkce = { cid -> viewModel.startSpotifyOAuthPkce(cid, context) },
                                     onConnectWhatsAppBridge = { viewModel.connectWhatsAppBridge() },
                                     onDisconnectApp = { id -> viewModel.disconnectAppConnector(id) },
+                                    onAddMcpServer = { name, url, header, token ->
+                                        viewModel.addAndTestMcpServer(name, url, header, token)
+                                    },
+                                    onTestMcpServer = { id -> viewModel.testMcpServer(id) },
+                                    onToggleMcpEnabled = { id, enabled -> viewModel.toggleMcpServer(id, enabled) },
+                                    onRemoveMcpServer = { id -> viewModel.removeMcpServer(id) },
                                     onTryPrompt = { prompt ->
                                         onBack()
                                         viewModel.submitTextQuery(prompt)
@@ -500,8 +506,18 @@ fun JarvisSettingsScreen(
                                                 onClick = { activeBranch = SettingsSubBranch.VOICE_OUTPUT },
                                                 tag = "branch_voice_output_button",
                                             )
-                                            val isDefaultAssist = remember(context) {
-                                                com.example.voice.AssistSettingsHelper.isDefaultAssistant(context)
+                                            var isDefaultAssist by remember(context) {
+                                                mutableStateOf(com.example.voice.AssistSettingsHelper.isDefaultAssistant(context))
+                                            }
+                                            val lifecycleOwner = LocalLifecycleOwner.current
+                                            DisposableEffect(lifecycleOwner, context) {
+                                                val observer = LifecycleEventObserver { _, event ->
+                                                    if (event == Lifecycle.Event.ON_RESUME) {
+                                                        isDefaultAssist = com.example.voice.AssistSettingsHelper.isDefaultAssistant(context)
+                                                    }
+                                                }
+                                                lifecycleOwner.lifecycle.addObserver(observer)
+                                                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                                             }
                                             SubBranchNavRow(
                                                 icon = Icons.Rounded.Hearing,
@@ -520,15 +536,16 @@ fun JarvisSettingsScreen(
                                                 icon = Icons.Rounded.Sensors,
                                                 title = stringResource(R.string.branch_motion_title),
                                                 subtitle = stringResource(R.string.branch_motion_desc),
-                                                badge = if (motionActiveCount > 0) "$motionActiveCount ON" else "OFF",
+                                                badge = when {
+                                                    state.airHandMouseState.enabled -> "AIR MOUSE ON"
+                                                    motionActiveCount > 0 -> "$motionActiveCount ON"
+                                                    else -> "OFF"
+                                                },
                                                 onClick = { activeBranch = SettingsSubBranch.MOTION_GESTURES },
                                                 tag = "branch_motion_gestures_button",
                                             )
                                         }
                                     }
-
-                                    HudSectionLabel(stringResource(R.string.air_mouse_section_title))
-                                    AirHandMouseCard(state = state, viewModel = viewModel)
 
                                     HudSectionLabel(stringResource(R.string.auto_wake_section_title))
                                     AutoWakeOnUnlockCard(state = state, viewModel = viewModel)
@@ -788,6 +805,12 @@ fun JarvisSettingsScreen(
                                     onStartSpotifyPkce = { cid -> viewModel.startSpotifyOAuthPkce(cid, context) },
                                     onConnectWhatsAppBridge = { viewModel.connectWhatsAppBridge() },
                                     onDisconnectApp = { id -> viewModel.disconnectAppConnector(id) },
+                                    onAddMcpServer = { name, url, header, token ->
+                                        viewModel.addAndTestMcpServer(name, url, header, token)
+                                    },
+                                    onTestMcpServer = { id -> viewModel.testMcpServer(id) },
+                                    onToggleMcpEnabled = { id, enabled -> viewModel.toggleMcpServer(id, enabled) },
+                                    onRemoveMcpServer = { id -> viewModel.removeMcpServer(id) },
                                     onTryPrompt = { prompt ->
                                         onBack()
                                         viewModel.submitTextQuery(prompt)

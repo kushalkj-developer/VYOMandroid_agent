@@ -223,16 +223,18 @@ object AppConnectorRegistry {
                 )
             }
             Regex("""\bgithub\b""").containsMatchIn(lower) -> {
+                val isWrite = Regex("""\b(?:create|open|file|add|new)\s+(?:an?\s+)?issue\b""").containsMatchIn(lower)
                 AppConnectorPlanRequest(
                     connectorId = AppConnectorId.GITHUB,
-                    operation = ConnectorOperation.SEARCH,
+                    operation = if (isWrite) ConnectorOperation.WRITE else ConnectorOperation.SEARCH,
                     query = trimmed,
                 )
             }
             Regex("""\bnotion\b""").containsMatchIn(lower) -> {
+                val isWrite = Regex("""\b(?:create|add|new|write)\s+(?:a\s+)?(?:page|note|entry)\b""").containsMatchIn(lower)
                 AppConnectorPlanRequest(
                     connectorId = AppConnectorId.NOTION,
-                    operation = ConnectorOperation.SEARCH,
+                    operation = if (isWrite) ConnectorOperation.WRITE else ConnectorOperation.SEARCH,
                     query = trimmed,
                 )
             }
@@ -244,8 +246,9 @@ object AppConnectorRegistry {
                     query = trimmed,
                 )
             }
-            Regex("""\bwhatsapp\b""").containsMatchIn(lower) -> {
-                val isRead = Regex("""\b(?:check|read|show|summarize|unread|recent|latest|messages?|notifications?)\b""").containsMatchIn(lower)
+            Regex("""(?:@whatsapp\b|\bwhatsapp\b)""").containsMatchIn(lower) -> {
+                val isRead = lower.contains("@whatsapp") ||
+                    Regex("""\b(?:check|read|show|summarize|unread|recent|latest|messages?|notifications?)\b""").containsMatchIn(lower)
                 val isSend = Regex("""\b(?:send|reply|message|text|tell)\b""").containsMatchIn(lower)
                 when {
                     isSend -> AppConnectorPlanRequest(AppConnectorId.WHATSAPP, ConnectorOperation.SEND, trimmed)
@@ -289,8 +292,8 @@ class AppConnectorsPreferenceStore(context: Context) {
             putBoolean("connected_$key", true)
             putBoolean("enabled_$key", true)
             putString("account_$key", accountLabel.trim())
-            if (token.isNotBlank()) putString("token_$key", token.trim())
-            if (refreshToken.isNotBlank()) putString("refresh_$key", refreshToken.trim())
+            if (token.isNotBlank()) putEncrypted(this, "token_$key", token.trim())
+            if (refreshToken.isNotBlank()) putEncrypted(this, "refresh_$key", refreshToken.trim())
             if (clientId.isNotBlank()) putString("client_id_$key", clientId.trim())
             apply()
         }
@@ -304,6 +307,8 @@ class AppConnectorsPreferenceStore(context: Context) {
             remove("account_$key")
             remove("token_$key")
             remove("refresh_$key")
+            remove("enc_token_$key")
+            remove("enc_refresh_$key")
             remove("last_summary_$key")
             apply()
         }
@@ -316,27 +321,29 @@ class AppConnectorsPreferenceStore(context: Context) {
     }
 
     fun getToken(id: AppConnectorId): String =
-        prefs.getString("token_${id.wireKey}", "").orEmpty()
+        getEncryptedOrMigrate("token_${id.wireKey}")
 
     fun getRefreshToken(id: AppConnectorId): String =
-        prefs.getString("refresh_${id.wireKey}", "").orEmpty()
+        getEncryptedOrMigrate("refresh_${id.wireKey}")
 
     fun getClientId(id: AppConnectorId): String =
         prefs.getString("client_id_${id.wireKey}", "").orEmpty()
 
     fun savePendingSpotifyPkce(verifier: String, clientId: String) {
-        prefs.edit()
-            .putString("spotify_pkce_verifier", verifier)
-            .putString("spotify_pkce_client_id", clientId)
-            .apply()
+        prefs.edit().apply {
+            putEncrypted(this, "spotify_pkce_verifier", verifier)
+            putString("spotify_pkce_client_id", clientId)
+            apply()
+        }
     }
 
     fun consumePendingSpotifyPkce(): Pair<String, String>? {
-        val verifier = prefs.getString("spotify_pkce_verifier", "").orEmpty()
+        val verifier = getEncryptedOrMigrate("spotify_pkce_verifier")
         val clientId = prefs.getString("spotify_pkce_client_id", "").orEmpty()
         if (verifier.isBlank() || clientId.isBlank()) return null
         prefs.edit()
             .remove("spotify_pkce_verifier")
+            .remove("enc_spotify_pkce_verifier")
             .remove("spotify_pkce_client_id")
             .apply()
         return verifier to clientId
@@ -349,7 +356,89 @@ class AppConnectorsPreferenceStore(context: Context) {
             .apply()
     }
 
-    private companion object {
-        const val PREFS_NAME = "vyom_app_connectors_prefs"
+    private fun putEncrypted(editor: SharedPreferences.Editor, baseKey: String, plaintext: String) {
+        val sealed = encryptString(plaintext)
+        if (sealed != null) {
+            editor.putString("enc_$baseKey", sealed)
+            editor.remove(baseKey)
+        }
+    }
+
+    private fun getEncryptedOrMigrate(baseKey: String): String {
+        val sealed = prefs.getString("enc_$baseKey", null)
+        if (!sealed.isNullOrBlank()) {
+            decryptString(sealed)?.let { return it }
+        }
+        val legacy = prefs.getString(baseKey, null).orEmpty()
+        if (legacy.isNotBlank()) {
+            prefs.edit().apply {
+                putEncrypted(this, baseKey, legacy)
+                apply()
+            }
+        }
+        return legacy
+    }
+
+    companion object {
+        private const val PREFS_NAME = "vyom_app_connectors_prefs"
+        private const val KEY_ALIAS = "vyom_connectors_aes_gcm_v1"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val AES_GCM_TRANSFORM = "AES/GCM/NoPadding"
+        private const val GCM_TAG_BITS = 128
+
+        private fun getOrCreateKey(): javax.crypto.SecretKey {
+            val ks = java.security.KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = ks.getKey(KEY_ALIAS, null) as? javax.crypto.SecretKey
+            if (existing != null) return existing
+            val gen = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+                ANDROID_KEYSTORE,
+            )
+            val spec = android.security.keystore.KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                    android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            gen.init(spec)
+            return gen.generateKey()
+        }
+
+        fun encryptString(plaintext: String): String? {
+            if (plaintext.isEmpty()) return ""
+            return try {
+                val cipher = javax.crypto.Cipher.getInstance(AES_GCM_TRANSFORM)
+                cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, getOrCreateKey())
+                val cipherBytes = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+                val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+                val data = Base64.encodeToString(cipherBytes, Base64.NO_WRAP)
+                "v1:$iv:$data"
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun decryptString(encoded: String): String? {
+            if (encoded.isEmpty()) return ""
+            if (!encoded.startsWith("v1:")) return null
+            return try {
+                val parts = encoded.split(":", limit = 3)
+                if (parts.size != 3) return null
+                val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+                val cipherBytes = Base64.decode(parts[2], Base64.NO_WRAP)
+                val cipher = javax.crypto.Cipher.getInstance(AES_GCM_TRANSFORM)
+                cipher.init(
+                    javax.crypto.Cipher.DECRYPT_MODE,
+                    getOrCreateKey(),
+                    javax.crypto.spec.GCMParameterSpec(GCM_TAG_BITS, iv),
+                )
+                String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }

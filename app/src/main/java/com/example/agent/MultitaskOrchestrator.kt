@@ -47,11 +47,7 @@ class MultitaskOrchestrator(
             title = title.trim().ifBlank { lane.badgeLabel },
             originalUtterance = originalUtterance,
             lane = lane,
-            status = if (lane == TaskLane.SCREEN_AGENT && hasActiveScreenTask()) {
-                TaskItemStatus.QUEUED
-            } else {
-                TaskItemStatus.QUEUED
-            },
+            status = TaskItemStatus.QUEUED,
             stepLabel = if (lane == TaskLane.SCREEN_AGENT) "Queued for cursor" else "Starting…",
             maxSteps = maxSteps.coerceAtLeast(1),
         )

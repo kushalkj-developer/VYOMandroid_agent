@@ -13,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -96,6 +98,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -455,28 +458,35 @@ fun JarvisHomeScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                 ) {
                     Box(
-                        modifier = Modifier
-                            .heightIn(min = 32.dp)
-                            .clip(CircleShape)
-                            .background(if (state.isWhisperModeActive) palette.container.copy(alpha = 0.85f) else MutedDark)
-                            .border(
-                                1.dp,
-                                if (state.isWhisperModeActive) palette.accent else palette.primary.copy(alpha = 0.55f),
-                                CircleShape,
-                            )
-                            .clickable { showStylePickerDialog = true }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                            .testTag("home_style_pill"),
                         contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .clickable { showStylePickerDialog = true }
+                            .testTag("home_style_pill"),
                     ) {
-                        Text(
-                            text = stylePillLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                letterSpacing = 1.4.sp,
-                            ),
-                            color = palette.accent,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .clip(CircleShape)
+                                .background(if (state.isWhisperModeActive) palette.container.copy(alpha = 0.85f) else MutedDark)
+                                .border(
+                                    1.dp,
+                                    if (state.isWhisperModeActive) palette.accent else palette.primary.copy(alpha = 0.55f),
+                                    CircleShape,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = stylePillLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    letterSpacing = 1.4.sp,
+                                ),
+                                color = palette.accent,
+                            )
+                        }
                     }
                     val activeConnCount = state.connectorsSnapshot.activeCount
                     val totalConnCount = state.connectorsSnapshot.totalCount
@@ -871,6 +881,8 @@ fun JarvisHomeScreen(
                         liveAudioLevel = viewModel.liveAudioLevel,
                         isListening = orbActive,
                         isDeepReasoning = state.activeQueryRoute == QueryRoute.COMPLEX,
+                        lastTurnLatencyMs = state.lastTurnLatencyMs,
+                        sessionEstimatedTokens = state.sessionEstimatedTokens,
                         modifier = Modifier.widthIn(max = 600.dp).padding(top = 8.dp),
                     )
                 }
@@ -973,6 +985,7 @@ fun JarvisHomeScreen(
                             if (!isDeepThinking && state.lastRouteBadge.isNotBlank()) {
                                 val isUpgraded = state.lastRouteBadge.contains("upgraded", ignoreCase = true)
                                 val modelSuffix = state.lastModelUsed.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                val latencySuffix = state.lastTurnLatencyMs.takeIf { it > 0L }?.let { " · ${it}ms" }.orEmpty()
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Surface(
                                     shape = CircleShape,
@@ -984,7 +997,7 @@ fun JarvisHomeScreen(
                                     modifier = Modifier.testTag("home_route_badge"),
                                 ) {
                                     Text(
-                                        text = "${state.lastRouteBadge}$modelSuffix",
+                                        text = "${state.lastRouteBadge}$modelSuffix$latencySuffix",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 10.sp,
                                             letterSpacing = 0.5.sp,
@@ -1016,11 +1029,12 @@ fun JarvisHomeScreen(
                     if (agentMission.status != com.example.agent.AgentMissionStatus.IDLE) {
                         Spacer(modifier = Modifier.height(8.dp))
                         val awaitingConfirm = agentMission.status == com.example.agent.AgentMissionStatus.AWAITING_CONFIRMATION
+                        val awaitingUserInput = agentMission.status == com.example.agent.AgentMissionStatus.AWAITING_USER_INPUT
                         val isErrorState = agentMission.status == com.example.agent.AgentMissionStatus.FAILED ||
                             agentMission.status == com.example.agent.AgentMissionStatus.ABORTED
                         val cardBorder = when {
                             awaitingConfirm || isErrorState -> DestructiveRed
-                            agentMission.isRunning -> palette.primary
+                            awaitingUserInput || agentMission.isRunning -> palette.primary
                             else -> palette.accentBorderSoft
                         }
                         Surface(
@@ -1113,6 +1127,8 @@ fun JarvisHomeScreen(
                                 val detailLine = when {
                                     awaitingConfirm && !agentMission.pendingConfirmationPrompt.isNullOrBlank() ->
                                         agentMission.pendingConfirmationPrompt
+                                    awaitingUserInput && !agentMission.pendingUserQuestion.isNullOrBlank() ->
+                                        agentMission.pendingUserQuestion
                                     agentMission.isRunning ->
                                         agentMission.lastThought.ifBlank { agentMission.currentBadge }
                                     else -> agentMission.toStatusSummary()
@@ -1170,6 +1186,54 @@ fun JarvisHomeScreen(
                                         ) {
                                             Text(
                                                 text = stringResource(R.string.agent_mission_reject_btn).uppercase(Locale.US),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                                            )
+                                        }
+                                    }
+                                } else if (awaitingUserInput) {
+                                    var agentReplyDraft by remember(agentMission.missionId, agentMission.currentStep) {
+                                        mutableStateOf("")
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = agentReplyDraft,
+                                            onValueChange = { agentReplyDraft = it },
+                                            placeholder = { Text("Reply to VYOM Agent…") },
+                                            singleLine = true,
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = palette.accent,
+                                                unfocusedBorderColor = BorderSubtle,
+                                                focusedTextColor = TextBody,
+                                                unfocusedTextColor = TextBody,
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("home_agent_reply_input"),
+                                        )
+                                        Button(
+                                            onClick = {
+                                                val trimmed = agentReplyDraft.trim()
+                                                if (trimmed.isNotEmpty()) {
+                                                    viewModel.answerAgentQuestion(trimmed)
+                                                    agentReplyDraft = ""
+                                                }
+                                            },
+                                            enabled = agentReplyDraft.isNotBlank(),
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = palette.primary,
+                                                contentColor = VoidBlack,
+                                            ),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("home_agent_reply_send_button"),
+                                        ) {
+                                            Text(
+                                                text = "SEND",
                                                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
                                             )
                                         }
@@ -1709,37 +1773,99 @@ fun JarvisHomeScreen(
                             viewModel.submitTextQuery(q)
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    val mentionChips = remember(state.connectorsSnapshot) {
+                        buildList {
+                            val snap = state.connectorsSnapshot
+                            snap.appConnectors.forEach { item ->
+                                val key = item.definition.id.wireKey.lowercase(Locale.US)
+                                add(Triple(key, "@$key", item.isActiveForAi))
+                            }
+                            snap.connectors.forEach { item ->
+                                val key = item.definition.id.wireKey.lowercase(Locale.US)
+                                add(Triple(key, "@$key", item.isActiveForAi))
+                            }
+                            add(Triple("mcp", "@mcp", snap.mcpServers.any { it.isActiveForAi }))
+                        }.sortedByDescending { it.third }
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        OutlinedTextField(
-                            value = commandDraft,
-                            onValueChange = { commandDraft = it },
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.ask_jarvis_hint),
-                                    color = TextMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { sendQuery() }),
-                            shape = RoundedCornerShape(24.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = palette.accent,
-                                unfocusedBorderColor = palette.borderSoft,
-                                focusedContainerColor = CardDark.copy(alpha = 0.9f),
-                                unfocusedContainerColor = CardDark.copy(alpha = 0.8f),
-                                focusedTextColor = TextBody,
-                                unfocusedTextColor = TextBody,
-                                cursorColor = palette.accent,
-                            ),
-                            modifier = Modifier.weight(1f).testTag("quick_command_input"),
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .testTag("home_connector_mentions_strip"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            mentionChips.forEach { (key, tagLabel, isActive) ->
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            val stripped = commandDraft
+                                                .replaceFirst(Regex("""^@\S+\s*"""), "")
+                                                .trimStart()
+                                            commandDraft = if (stripped.isEmpty()) "$tagLabel " else "$tagLabel $stripped"
+                                        }
+                                        .testTag("home_mention_chip_$key"),
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isActive) palette.primary.copy(alpha = 0.2f) else CardDark.copy(alpha = 0.78f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isActive) palette.primary.copy(alpha = 0.7f) else BorderSubtle,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = tagLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                            ),
+                                            color = if (isActive) palette.accent else TextMuted,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = commandDraft,
+                                onValueChange = { commandDraft = it },
+                                placeholder = {
+                                    Text(
+                                        text = stringResource(R.string.ask_jarvis_hint),
+                                        color = TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { sendQuery() }),
+                                shape = RoundedCornerShape(24.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = palette.accent,
+                                    unfocusedBorderColor = palette.borderSoft,
+                                    focusedContainerColor = CardDark.copy(alpha = 0.9f),
+                                    unfocusedContainerColor = CardDark.copy(alpha = 0.8f),
+                                    focusedTextColor = TextBody,
+                                    unfocusedTextColor = TextBody,
+                                    cursorColor = palette.accent,
+                                ),
+                                modifier = Modifier.weight(1f).testTag("quick_command_input"),
+                            )
 
                         if (settings.visionEnabled) {
                             IconButton(
@@ -1802,6 +1928,7 @@ fun JarvisHomeScreen(
                                 tint = if (commandDraft.isNotBlank()) VoidBlack else TextDim,
                             )
                         }
+                    }
                     }
                 }
 
