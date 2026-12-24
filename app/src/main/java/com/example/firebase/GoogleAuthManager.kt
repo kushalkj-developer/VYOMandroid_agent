@@ -147,8 +147,15 @@ internal fun mapFirebaseAuthConfigError(e: Exception): String {
 
 private fun getWebClientId(context: Context): String? {
     return try {
-        context.getString(R.string.default_web_client_id).trim().takeIf { it.isNotEmpty() }
-    } catch (_: Resources.NotFoundException) {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId != 0) {
+            context.getString(resId).trim().takeIf { it.isNotEmpty() }
+        } else {
+            Log.w(AUTH_TAG, "default_web_client_id resource not found (google-services.json missing). Google Sign-In is disabled.")
+            null
+        }
+    } catch (e: Exception) {
+        Log.w(AUTH_TAG, "Failed to retrieve default_web_client_id resource", e)
         null
     }
 }
@@ -221,7 +228,7 @@ fun onGoogleSignInClicked(
         return
     }
     val clientId = getWebClientId(context) ?: run {
-        onAuthError(GOOGLE_CONFIG_HINT_MESSAGE)
+        onAuthError("Google Sign-In is unavailable on this build (google-services.json is missing or web client ID not found).")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
