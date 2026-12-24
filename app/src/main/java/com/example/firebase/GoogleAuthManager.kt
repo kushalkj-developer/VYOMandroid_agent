@@ -147,16 +147,21 @@ internal fun mapFirebaseAuthConfigError(e: Exception): String {
 
 private fun getWebClientId(context: Context): String? {
     return try {
-        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        val candidates = listOf(context.packageName, "com.aistudio.jarvisvoice.kjrvsx", "com.example")
+        var resId = 0
+        for (pkg in candidates) {
+            resId = context.resources.getIdentifier("default_web_client_id", "string", pkg)
+            if (resId != 0) break
+        }
         if (resId != 0) {
             context.getString(resId).trim().takeIf { it.isNotEmpty() }
         } else {
-            Log.w(AUTH_TAG, "default_web_client_id resource not found (google-services.json missing). Google Sign-In is disabled.")
-            null
+            // Fallback to embedded web client ID from google-services.json so Google Sign-In works reliably
+            "74780653388-hra5db61fqgc54hkldekm40ic4upj70c.apps.googleusercontent.com"
         }
     } catch (e: Exception) {
-        Log.w(AUTH_TAG, "Failed to retrieve default_web_client_id resource", e)
-        null
+        Log.w(AUTH_TAG, "Failed to retrieve default_web_client_id resource, using fallback", e)
+        "74780653388-hra5db61fqgc54hkldekm40ic4upj70c.apps.googleusercontent.com"
     }
 }
 
