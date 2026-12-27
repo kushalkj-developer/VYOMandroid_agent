@@ -76,6 +76,7 @@ class VyomLocalCommandExecutor(
             summary = "Agent cancel requested.",
         )
     },
+    private val onOfferPlayStoreDownload: (cleanAppName: String) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -359,10 +360,11 @@ class VyomLocalCommandExecutor(
     }
 
     private suspend fun handleAskVyom(params: JSONObject): ExecutionOutcome {
-        val prompt = params.optString("prompt").trim()
-        if (prompt.isBlank()) {
+        val rawPrompt = params.optString("prompt").trim()
+        if (rawPrompt.isBlank()) {
             return ExecutionOutcome(false, error = "Missing 'prompt' parameter", summary = "Empty ask_vyom prompt")
         }
+        val prompt = VyomCommandRegistry.stripMobileTargetPhrasesFromSentence(rawPrompt)
         AgentCursorController.showTransientAction("PC · ASK VYOM")
         val reply = onAskVyomPrompt(prompt)
         onToastBanner("PC asked Mobile VYOM", reply.take(100), false)
@@ -384,16 +386,17 @@ class VyomLocalCommandExecutor(
         val resolvedLabel = if (pkg.isNotBlank()) {
             deviceCapabilities.resolvePackageLabel(pkg) ?: appName.ifBlank { pkg }
         } else {
-            deviceCapabilities.resolveAppLabel(appName) ?: appName
+            deviceCapabilities.resolveAppLabel(appName)
         }
+        val cleanDisplay = (resolvedLabel ?: appName.ifBlank { pkg }).trim()
 
         val a11yService = ScreenControlBus.currentService()
         val visualEnabled = AgentCursorController.state.value.visualAppLaunchEnabled
         if (a11yService != null && visualEnabled) {
             val visualOutcome = VisualAppLauncher.launchAppVisually(
                 service = a11yService,
-                rawQuery = appName.ifBlank { resolvedLabel },
-                resolvedLabel = resolvedLabel,
+                rawQuery = appName.ifBlank { cleanDisplay },
+                resolvedLabel = resolvedLabel ?: cleanDisplay,
                 badgePrefix = "PC · ",
             )
             if (visualOutcome.success) {
@@ -403,6 +406,26 @@ class VyomLocalCommandExecutor(
                     result = JSONObject().put("opened", visualOutcome.appLabel).put("visualCursor", true),
                     summary = "Opened ${visualOutcome.appLabel} visually",
                 )
+            }
+            // If visual search could not tap it (e.g. launcher quirk), still check PackageManager directly
+            // before declaring the app missing.
+            val fallbackLaunch = if (pkg.isNotBlank()) {
+                deviceCapabilities.launchPackage(pkg)
+            } else {
+                deviceCapabilities.findAndLaunchApp(appName)
+            }
+            if (fallbackLaunch.isSuccess) {
+                val launched = fallbackLaunch.getOrDefault(cleanDisplay)
+                AgentCursorController.showTransientAction("PC · $launched")
+                onToastBanner("PC Command · open_app", "Opened $launched", false)
+                return ExecutionOutcome(
+                    ok = true,
+                    result = JSONObject().put("opened", launched),
+                    summary = "Opened $launched",
+                )
+            }
+            if (pkg.isBlank() && cleanDisplay.isNotBlank()) {
+                return buildPlayStoreOfferOutcome(cleanDisplay)
             }
             return ExecutionOutcome(false, error = visualOutcome.message, summary = visualOutcome.message)
         }
@@ -423,9 +446,33 @@ class VyomLocalCommandExecutor(
                 )
             },
             onFailure = { err ->
-                val msg = err.localizedMessage ?: "App not found"
-                ExecutionOutcome(false, error = msg, summary = msg)
+                if (pkg.isBlank() && cleanDisplay.isNotBlank()) {
+                    buildPlayStoreOfferOutcome(cleanDisplay)
+                } else {
+                    val msg = err.localizedMessage ?: "App not found"
+                    ExecutionOutcome(false, error = msg, summary = msg)
+                }
             },
+        )
+    }
+
+    private fun buildPlayStoreOfferOutcome(cleanAppName: String): ExecutionOutcome {
+        val safeName = VyomCommandRegistry.cleanAppQuery(cleanAppName).ifBlank { cleanAppName.trim() }
+        val (marketUrl, webUrl) = JarvisDeviceCapabilities.buildPlayStoreSearchUrls(safeName)
+        val summary = "Couldn't find '$safeName' installed on this phone. Would you like to search for it on the Play Store?"
+        AgentCursorController.showTransientAction("PLAY STORE OFFER", isAlert = true)
+        onToastBanner("App not found · $safeName", "Tap the prompt on mobile to search Play Store.", false)
+        onOfferPlayStoreDownload(safeName)
+        return ExecutionOutcome(
+            ok = false,
+            result = JSONObject()
+                .put("notFound", true)
+                .put("appName", safeName)
+                .put("suggestedPlayStoreQuery", safeName)
+                .put("playStoreMarketUrl", marketUrl)
+                .put("playStoreUrl", webUrl),
+            error = "App '$safeName' not found",
+            summary = summary,
         )
     }
 
@@ -741,13 +788,14 @@ class VyomLocalCommandExecutor(
     }
 
     private suspend fun handleRunAgentGoal(params: JSONObject): ExecutionOutcome {
-        val goal = params.optString("goal")
+        val rawGoal = params.optString("goal")
             .ifBlank { params.optString("task") }
             .ifBlank { params.optString("prompt") }
             .trim()
-        if (goal.isBlank()) {
+        if (rawGoal.isBlank()) {
             return ExecutionOutcome(false, error = "Missing 'goal' parameter", summary = "Missing agent goal")
         }
+        val goal = VyomCommandRegistry.stripMobileTargetPhrasesFromSentence(rawGoal)
         val maxSteps = if (params.has("max_steps") && !params.isNull("max_steps")) {
             params.optInt("max_steps", 8).coerceIn(1, 12)
         } else {

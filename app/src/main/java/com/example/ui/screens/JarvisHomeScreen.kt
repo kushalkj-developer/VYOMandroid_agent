@@ -1403,6 +1403,68 @@ fun JarvisHomeScreen(
                         }
                     }
 
+                    val playStoreApp = state.pendingPlayStoreApp
+                    if (playStoreApp != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardDark.copy(alpha = 0.95f),
+                            border = BorderStroke(1.dp, palette.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp)
+                                .testTag("home_play_store_offer_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.play_store_offer_prompt_fmt, playStoreApp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextBody,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Button(
+                                        onClick = { viewModel.confirmPendingPlayStoreDownload() },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = palette.primary,
+                                            contentColor = VoidBlack,
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_play_store_open_button"),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.play_store_offer_open_btn).uppercase(Locale.US),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.dismissPendingPlayStoreDownload() },
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, BorderSubtle),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextBody),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("home_play_store_dismiss_button"),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.play_store_offer_dismiss_btn).uppercase(Locale.US),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     val draft = state.pendingMessageDraft
                     if (draft != null) {
                         Spacer(modifier = Modifier.height(10.dp))

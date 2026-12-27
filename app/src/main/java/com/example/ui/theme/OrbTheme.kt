@@ -12,6 +12,9 @@ enum class OrbThemeMode(
     ARC_CYAN("Arc Cyan", "ARC"),
     STEALTH_EMERALD("Stealth Emerald", "STLT"),
     CRIMSON_LOCKDOWN("Crimson Lockdown", "LOCK"),
+    TITANIUM_CYBERPUNK("Titanium Cyberpunk", "CYBER"),
+    DEEP_SPACE_MIDNIGHT("Deep Space", "SPAC"),
+    STUDIO_SLATE("Studio Slate", "SLAT"),
 }
 
 @Immutable
@@ -125,11 +128,80 @@ val CrimsonLockdownPalette = OrbPalette(
     wirePrimaryRgb = 0xFF3B3B,
 )
 
+val TitaniumCyberpunkPalette = OrbPalette(
+    mode = OrbThemeMode.TITANIUM_CYBERPUNK,
+    primary = Color(0xFF00F0FF),
+    hover = Color(0xFF38F4FF),
+    mid = Color(0xFF00C8E5),
+    deep = Color(0xFF007A99),
+    accent = Color(0xFF50FFF5),
+    coreHot = Color(0xFFE0FFFF),
+    coreWhite = Color(0xFFFAFFFF),
+    container = Color(0xFF131722),
+    borderSoft = Color(0x3300F0FF),
+    borderMed = Color(0x6600F0FF),
+    borderStrong = Color(0x8000F0FF),
+    accentBorderSoft = Color(0x6650FFF5),
+    accentBorderMed = Color(0x8050FFF5),
+    spriteInnerArgb = 0xFFE0FFFF.toInt(),
+    spriteMidArgb = 0x8C00F0FF.toInt(),
+    spriteOuterArgb = 0x2E007A99.toInt(),
+    wireAccentRgb = 0x50FFF5,
+    wirePrimaryRgb = 0x00F0FF,
+)
+
+val DeepSpaceMidnightPalette = OrbPalette(
+    mode = OrbThemeMode.DEEP_SPACE_MIDNIGHT,
+    primary = Color(0xFF6366F1),
+    hover = Color(0xFF818CF8),
+    mid = Color(0xFF4F46E5),
+    deep = Color(0xFF3730A3),
+    accent = Color(0xFFF59E0B),
+    coreHot = Color(0xFFFDE68A),
+    coreWhite = Color(0xFFFFFBEB),
+    container = Color(0xFF0A0F24),
+    borderSoft = Color(0x336366F1),
+    borderMed = Color(0x666366F1),
+    borderStrong = Color(0x806366F1),
+    accentBorderSoft = Color(0x66F59E0B),
+    accentBorderMed = Color(0x80F59E0B),
+    spriteInnerArgb = 0xFFFDE68A.toInt(),
+    spriteMidArgb = 0x8C6366F1.toInt(),
+    spriteOuterArgb = 0x2E3730A3.toInt(),
+    wireAccentRgb = 0xF59E0B,
+    wirePrimaryRgb = 0x6366F1,
+)
+
+val StudioSlatePalette = OrbPalette(
+    mode = OrbThemeMode.STUDIO_SLATE,
+    primary = Color(0xFFE2E8F0),
+    hover = Color(0xFFF1F5F9),
+    mid = Color(0xFF94A3B8),
+    deep = Color(0xFF475569),
+    accent = Color(0xFFFFFFFF),
+    coreHot = Color(0xFFFFFFFF),
+    coreWhite = Color(0xFFF8FAFC),
+    container = Color(0xFF1E293B),
+    borderSoft = Color(0x3394A3B8),
+    borderMed = Color(0x6694A3B8),
+    borderStrong = Color(0x8094A3B8),
+    accentBorderSoft = Color(0x66FFFFFF),
+    accentBorderMed = Color(0x80FFFFFF),
+    spriteInnerArgb = 0xFFFFFFFF.toInt(),
+    spriteMidArgb = 0x8CE2E8F0.toInt(),
+    spriteOuterArgb = 0x2E475569.toInt(),
+    wireAccentRgb = 0xFFFFFF,
+    wirePrimaryRgb = 0xE2E8F0,
+)
+
 fun OrbThemeMode.toPalette(): OrbPalette = when (this) {
     OrbThemeMode.AMBER_MK2 -> AmberMk2Palette
     OrbThemeMode.ARC_CYAN -> ArcCyanPalette
     OrbThemeMode.STEALTH_EMERALD -> StealthEmeraldPalette
     OrbThemeMode.CRIMSON_LOCKDOWN -> CrimsonLockdownPalette
+    OrbThemeMode.TITANIUM_CYBERPUNK -> TitaniumCyberpunkPalette
+    OrbThemeMode.DEEP_SPACE_MIDNIGHT -> DeepSpaceMidnightPalette
+    OrbThemeMode.STUDIO_SLATE -> StudioSlatePalette
 }
 
 val LocalOrbPalette = staticCompositionLocalOf { AmberMk2Palette }

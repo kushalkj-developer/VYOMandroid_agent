@@ -912,26 +912,11 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
         private val INVALID_ID_CHARS = Regex("[^a-zA-Z0-9_\\-]+")
 
         fun resolveFirestore(context: Context): FirebaseFirestore {
-            val dbId = try {
-                val resId = context.resources.getIdentifier("firestore_database_id", "string", context.packageName)
-                if (resId != 0) context.getString(resId) else ""
-            } catch (_: Exception) {
-                ""
+            val dbId = context.getString(R.string.firestore_database_id).trim()
+            if (dbId.isEmpty() || dbId == "(default)") {
+                throw IllegalStateException("Invalid or missing firestore_database_id resource.")
             }
-            val resolvedId = if (dbId.isNotBlank()) dbId else FirebaseInitializer.DEFAULT_DATABASE_ID
-            return if (resolvedId.isNotBlank() && resolvedId != "(default)") {
-                try {
-                    FirebaseFirestore.getInstance(resolvedId)
-                } catch (_: Exception) {
-                    try {
-                        FirebaseFirestore.getInstance()
-                    } catch (_: Exception) {
-                        FirebaseFirestore.getInstance()
-                    }
-                }
-            } else {
-                FirebaseFirestore.getInstance()
-            }
+            return FirebaseFirestore.getInstance(dbId)
         }
     }
 }

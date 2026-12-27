@@ -279,4 +279,89 @@ class UniversalVisionAgentSpecTest {
         assertTrue(VyomCommandRegistry.MOBILE_ACTIONS.contains("agent_mission_status"))
         assertTrue(VyomCommandRegistry.MOBILE_ACTIONS.contains("cancel_agent_goal"))
     }
+
+    @Test
+    fun parsePlannedStepsJsonSupportsBatchedActionsAndSubmitFlag() {
+        val batchJson = """
+            {
+              "reasoning": "Search immediately",
+              "actions": [
+                {"action":"tap_node","node_id":"n1","target_label":"Search","badge":"TAP SEARCH"},
+                {"action":"type_text","node_id":"n2","text":"lofi beats","submit":true,"badge":"SEARCH"},
+                {"action":"scroll","direction":"DOWN"},
+                {"action":"scroll","direction":"UP"}
+              ]
+            }
+        """.trimIndent()
+        val steps = AgentSafetyGuard.parsePlannedStepsJson(batchJson, maxActions = 3)
+        assertEquals(3, steps.size)
+        assertEquals(AgentActionType.TAP_NODE, steps[0].action)
+        assertEquals(AgentActionType.TYPE_TEXT, steps[1].action)
+        assertTrue(steps[1].submit)
+        assertEquals("lofi beats", steps[1].text)
+        assertEquals(AgentActionType.SCROLL, steps[2].action)
+    }
+
+    @Test
+    fun fastLaunchSkipsInitialLlmRoundTripAndBatchesNextActions() = runBlocking {
+        val adapter = FakeAgentAdapter(
+            observations = listOf(
+                screen("com.android.launcher", "Home"),
+                screen("com.google.android.youtube", "Search", id = "s1"),
+                screen("com.google.android.youtube", "Search box", id = "s2"),
+                screen("com.google.android.youtube", "Results lofi", id = "r1"),
+            ),
+            plans = listOf(
+                """{"actions":[{"action":"tap_node","node_id":"s1","target_label":"Search"},{"action":"type_text","node_id":"s2","text":"lofi","submit":true}]}""",
+                """{"action":"done","message":"Showing lofi results."}""",
+            ),
+        )
+        val result = UniversalVisionAgentEngine.runMission(
+            goal = "Open YouTube, search lofi",
+            config = AgentRunConfig(
+                maxSteps = 6,
+                stepDelayMs = 0L,
+                dynamicSettle = false,
+                fastLaunchTargetApp = "YouTube",
+            ),
+            adapter = adapter,
+        )
+        assertEquals(AgentMissionStatus.COMPLETED, result.status)
+        // Step 1 fast-launched YouTube with zero LLM calls; only 2 planner turns were needed total
+        assertEquals(2, adapter.plannerPrompts.size)
+        assertEquals(AgentActionType.OPEN_APP, adapter.executedActions[0].action)
+        assertEquals("YouTube", adapter.executedActions[0].appName)
+        assertEquals(AgentActionType.TAP_NODE, adapter.executedActions[1].action)
+        assertEquals(AgentActionType.TYPE_TEXT, adapter.executedActions[2].action)
+        assertTrue(adapter.executedActions[2].submit)
+    }
+
+    @Test
+    fun batchExecutionStillHaltsOnHighRiskStep() = runBlocking {
+        val adapter = FakeAgentAdapter(
+            observations = listOf(
+                screen("com.example.shop", "Cart", id = "c1"),
+                screen("com.example.shop", "Checkout", id = "c2"),
+            ),
+            plans = listOf(
+                """{"actions":[{"action":"tap_node","node_id":"c1","target_label":"Cart"},{"action":"tap_node","node_id":"c2","target_label":"Pay Now","risk":"high"}]}""",
+            ),
+        )
+        var confirmedPrompt = ""
+        val result = UniversalVisionAgentEngine.runMission(
+            goal = "Checkout cart",
+            config = AgentRunConfig(maxSteps = 5, confirmHighRisk = true, stepDelayMs = 0L),
+            adapter = adapter,
+            awaitUserConfirmation = { prompt ->
+                confirmedPrompt = prompt
+                false
+            },
+        )
+        assertEquals(AgentMissionStatus.ABORTED, result.status)
+        assertTrue(confirmedPrompt.contains("Pay Now"))
+        // Safe first step executed, high-risk second step was blocked before running
+        assertEquals(1, adapter.executedActions.size)
+        assertEquals("Cart", adapter.executedActions[0].targetLabel)
+    }
 }
+

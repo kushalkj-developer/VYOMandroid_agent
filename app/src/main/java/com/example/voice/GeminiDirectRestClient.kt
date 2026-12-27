@@ -326,6 +326,145 @@ object GeminiDirectRestClient {
         }
     }
 
+    /**
+     * Ultra-low-latency structured JSON call for the autonomous mobile agent loop when a
+     * user-supplied Gemini API key is active. Bypasses persona, history, memory, and search
+     * grounding overhead and transmits the key strictly via `x-goog-api-key`.
+     */
+    suspend fun generateAgentJsonFast(
+        apiKey: String,
+        modelName: String,
+        systemInstruction: String,
+        prompt: String,
+        attachedBitmap: Bitmap? = null,
+        maxOutputTokens: Int = 1024,
+        timeoutMs: Int = 8_500,
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
+        if (cleanKey.isEmpty()) return@withContext null
+        val targetModel = modelName.removePrefix("models/").trim()
+        if (targetModel.isEmpty() || GeminiModelSelector.isBlockedOrLegacyModel(targetModel)) {
+            return@withContext null
+        }
+
+        val payload = buildAgentJsonPayloadJson(
+            modelName = targetModel,
+            systemInstruction = systemInstruction,
+            prompt = prompt,
+            attachedBitmap = attachedBitmap,
+            maxOutputTokens = maxOutputTokens,
+        )
+
+        var conn: HttpURLConnection? = null
+        try {
+            val endpoint = URL("$BASE_URL/$targetModel:generateContent")
+            conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 5_000
+                readTimeout = timeoutMs
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("x-goog-api-key", cleanKey)
+            }
+            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
+                writer.write(payload)
+                writer.flush()
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                return@withContext null
+            }
+            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            extractGenerateContentText(body)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    fun buildAgentJsonPayloadJson(
+        modelName: String,
+        systemInstruction: String,
+        prompt: String,
+        attachedBitmap: Bitmap? = null,
+        maxOutputTokens: Int = 1024,
+    ): String {
+        val currentParts = JSONArray()
+        if (attachedBitmap != null) {
+            val stream = ByteArrayOutputStream()
+            attachedBitmap.compress(Bitmap.CompressFormat.JPEG, 78, stream)
+            val jpegBytes = stream.toByteArray()
+            currentParts.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "image/jpeg")
+                        .put("data", Base64.encodeToString(jpegBytes, Base64.NO_WRAP)),
+                ),
+            )
+        }
+        currentParts.put(JSONObject().put("text", prompt))
+
+        val genConfig = JSONObject()
+            .put("responseMimeType", "application/json")
+            .put("maxOutputTokens", maxOutputTokens.coerceIn(512, 2048))
+            .put("temperature", 0.1)
+
+        val lowerModel = modelName.lowercase(java.util.Locale.US)
+        val supportsThinkingLevel = lowerModel.contains("2.5") ||
+            lowerModel.contains("gemini-3") ||
+            lowerModel.contains("gemini-4") ||
+            lowerModel.contains("helium") ||
+            lowerModel.contains("hydrogen") ||
+            lowerModel.contains("thinking")
+        if (supportsThinkingLevel) {
+            val safeLevel = if (lowerModel.contains("flash-lite")) "MINIMAL" else "LOW"
+            genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", safeLevel))
+        }
+
+        return JSONObject().apply {
+            if (systemInstruction.isNotBlank()) {
+                put(
+                    "systemInstruction",
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", systemInstruction)),
+                    ),
+                )
+            }
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", currentParts),
+                ),
+            )
+            put("generationConfig", genConfig)
+        }.toString()
+    }
+
+    private fun extractGenerateContentText(jsonBody: String): String? {
+        return try {
+            val root = JSONObject(jsonBody)
+            val candidates = root.optJSONArray("candidates") ?: return null
+            val first = candidates.optJSONObject(0) ?: return null
+            val parts = first.optJSONObject("content")?.optJSONArray("parts") ?: return null
+            val sb = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val text = parts.optJSONObject(i)?.optString("text", "").orEmpty()
+                if (text.isNotEmpty()) sb.append(text)
+            }
+            sb.toString().trim().takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun synthesizeSpeechAudio(
         apiKey: String,
         text: String,

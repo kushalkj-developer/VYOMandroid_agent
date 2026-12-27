@@ -91,6 +91,18 @@ class ScreenOverlayHudView(context: Context) : View(context) {
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
     }
+    private val stemGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(120, 255, 193, 7)
+        strokeWidth = 5.5f * density
+    }
+    private val stemCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(245, 255, 213, 79)
+        strokeWidth = 2.4f * density
+    }
 
     fun updateBadges(newBadges: List<NumberedOverlayBadge>) {
         badges = newBadges
@@ -277,28 +289,52 @@ class ScreenOverlayHudView(context: Context) : View(context) {
                 canvas.drawCircle(cx, cy, 3.6f * density, reticleCorePaint)
             }
 
-            // Edge-aware action badge pill
-            val badgeText = cs.actionBadge
-            val showBadge = badgeText.isNotEmpty() &&
-                (cs.badgeExpiresAtMs <= 0L || System.currentTimeMillis() < cs.badgeExpiresAtMs)
-            if (showBadge) {
-                cursorBadgeTextPaint.color = Color.rgb(accentRgb.first, accentRgb.second, accentRgb.third)
-                cursorBadgeBorderPaint.color = Color.argb(220, primaryRgb.first, primaryRgb.second, primaryRgb.third)
-                val bw = (cursorBadgeTextPaint.measureText(badgeText) + 18f * density).coerceAtLeast(52f * density)
-                val bh = 22f * density
-                val left = (cx - bw / 2f).coerceIn(6f * density, (width - bw - 6f * density).coerceAtLeast(6f * density))
-                val placeAbove = cy > height * 0.16f
-                val top = if (placeAbove) {
-                    (cy - baseRadius - bh - 12f * density).coerceAtLeast(6f * density)
-                } else {
-                    (cy + baseRadius + 12f * density).coerceAtMost((height - bh - 6f * density).coerceAtLeast(6f * density))
+            // Connected permission stem OR edge-aware action badge pill
+            val activePermission = cs.permissionPrompt
+            if (activePermission != null) {
+                val estBoxW = (196f * density).toInt()
+                val estBoxH = (56f * density).toInt()
+                val anchor = AgentCursorController.computePermissionBoxAnchor(
+                    cursorX = displayCursorX,
+                    cursorY = displayCursorY,
+                    boxWidthPx = estBoxW,
+                    boxHeightPx = estBoxH,
+                    screenWidthPx = (if (width > 0) width else cs.screenWidth),
+                    screenHeightPx = (if (height > 0) height else cs.screenHeight),
+                    density = density,
+                )
+                val sx = anchor.connectorStartX - offsetX
+                val sy = anchor.connectorStartY - offsetY
+                val ex = anchor.connectorEndX - offsetX
+                val ey = anchor.connectorEndY - offsetY
+                canvas.drawLine(sx, sy, ex, ey, stemGlowPaint)
+                canvas.drawLine(sx, sy, ex, ey, stemCorePaint)
+                reticleCorePaint.color = Color.argb(255, 255, 224, 130)
+                canvas.drawCircle(sx, sy, 3.2f * density, reticleCorePaint)
+                canvas.drawCircle(ex, ey, 4.0f * density, reticleCorePaint)
+            } else {
+                val badgeText = cs.actionBadge
+                val showBadge = badgeText.isNotEmpty() &&
+                    (cs.badgeExpiresAtMs <= 0L || System.currentTimeMillis() < cs.badgeExpiresAtMs)
+                if (showBadge) {
+                    cursorBadgeTextPaint.color = Color.rgb(accentRgb.first, accentRgb.second, accentRgb.third)
+                    cursorBadgeBorderPaint.color = Color.argb(220, primaryRgb.first, primaryRgb.second, primaryRgb.third)
+                    val bw = (cursorBadgeTextPaint.measureText(badgeText) + 18f * density).coerceAtLeast(52f * density)
+                    val bh = 22f * density
+                    val left = (cx - bw / 2f).coerceIn(6f * density, (width - bw - 6f * density).coerceAtLeast(6f * density))
+                    val placeAbove = cy > height * 0.16f
+                    val top = if (placeAbove) {
+                        (cy - baseRadius - bh - 12f * density).coerceAtLeast(6f * density)
+                    } else {
+                        (cy + baseRadius + 12f * density).coerceAtMost((height - bh - 6f * density).coerceAtLeast(6f * density))
+                    }
+                    val bRect = RectF(left, top, left + bw, top + bh)
+                    canvas.drawRoundRect(bRect, 11f * density, 11f * density, cursorBadgeBgPaint)
+                    canvas.drawRoundRect(bRect, 11f * density, 11f * density, cursorBadgeBorderPaint)
+                    val fm = cursorBadgeTextPaint.fontMetrics
+                    val baseline = bRect.centerY() - (fm.ascent + fm.descent) / 2f
+                    canvas.drawText(badgeText, bRect.centerX(), baseline, cursorBadgeTextPaint)
                 }
-                val bRect = RectF(left, top, left + bw, top + bh)
-                canvas.drawRoundRect(bRect, 11f * density, 11f * density, cursorBadgeBgPaint)
-                canvas.drawRoundRect(bRect, 11f * density, 11f * density, cursorBadgeBorderPaint)
-                val fm = cursorBadgeTextPaint.fontMetrics
-                val baseline = bRect.centerY() - (fm.ascent + fm.descent) / 2f
-                canvas.drawText(badgeText, bRect.centerX(), baseline, cursorBadgeTextPaint)
             }
         }
 

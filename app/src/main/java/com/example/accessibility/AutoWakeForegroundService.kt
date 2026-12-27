@@ -300,7 +300,20 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
             return false
         }
         val list = candidates ?: return false
+        val hasPermissionPrompt = AgentCursorController.state.value.permissionPrompt != null
         for (text in list) {
+            if (hasPermissionPrompt) {
+                when {
+                    com.example.voice.PermissionVoicePolicy.isAllowUtterance(text) -> {
+                        AgentCursorController.resolvePermission(allowed = true)
+                        return true
+                    }
+                    com.example.voice.PermissionVoicePolicy.isDenyUtterance(text) -> {
+                        AgentCursorController.resolvePermission(allowed = false)
+                        return true
+                    }
+                }
+            }
             if (AutoWakePolicy.matchesWakeKeyword(text)) {
                 isShuttingDown = true
                 AutoWakeController.triggerWakeNow(

@@ -137,6 +137,10 @@
     <string name="branch_persona_desc">Tone mode, user profile, and saved voice memories</string>
     <string name="branch_skills_title">Voice Skills &amp; Controls</string>
     <string name="branch_skills_desc">App launcher, timers, alarms, media, briefing &amp; Quick Tile</string>
+    <string name="branch_agent_vision_title">Agent Vision &amp; Automation</string>
+    <string name="branch_agent_vision_desc">Universal screen agent, step limits, safety confirmation &amp; protected apps</string>
+    <string name="branch_agent_diagnostics_title">Agent Diagnostics &amp; Benchmarks</string>
+    <string name="branch_agent_diagnostics_desc">Rolling success rate, recipe hit rate, DOM vs Vision mix &amp; failure logs</string>
     <string name="branch_vision_title">Vision &amp; Multimodal</string>
     <string name="branch_vision_desc">Analyze photos &amp; screenshots aloud via Gemini Vision</string>
     <string name="branch_admin_title">Device Admin &amp; Security</string>
@@ -250,6 +254,23 @@
     <string name="auth_continue_offline_btn">Continue Offline</string>
     <string name="auth_firebase_unavailable">Firebase Auth is unavailable or failed to initialize on this device. You can continue offline.</string>
     <string name="auth_method_badge">Google Sign-In</string>
+    <string name="dev_login_button">Developer Login</string>
+    <string name="dev_login_modal_title">Developer Access</string>
+    <string name="dev_login_modal_subtitle">Verified strictly on the backend. No developer credentials are stored in this app.</string>
+    <string name="dev_login_tab_google">Google (Firebase)</string>
+    <string name="dev_login_tab_backend">Backend Login</string>
+    <string name="dev_login_google_desc">Sign in with your Google account and verify it against the server-managed developer allowlist.</string>
+    <string name="dev_login_verify_google_btn">Verify with Google</string>
+    <string name="dev_login_verifying">Verifying…</string>
+    <string name="dev_login_username_label">Developer Username</string>
+    <string name="dev_login_password_label">Password</string>
+    <string name="dev_login_endpoint_label">HTTPS Backend Endpoint</string>
+    <string name="dev_login_endpoint_hint">https://your-worker.workers.dev/api/dev-login</string>
+    <string name="dev_login_endpoint_toggle">Configure backend URL</string>
+    <string name="dev_login_submit_btn">Verify &amp; Sign In</string>
+    <string name="dev_login_show_password">Show password</string>
+    <string name="dev_login_hide_password">Hide password</string>
+    <string name="dev_login_close">Close</string>
     <string name="app_version_footer">Version %1$s (Build %2$d)</string>
 
     <string name="cloud_account_title">Connected Account</string>
@@ -265,6 +286,9 @@
     <string name="appearance_theme_cyan_desc">High-contrast arc reactor cyan glow</string>
     <string name="appearance_theme_emerald_desc">Low-glare stealth tactical emerald</string>
     <string name="appearance_theme_crimson_desc">Lockdown alert pulse across entire HUD</string>
+    <string name="appearance_theme_cyberpunk_desc">High-contrast titanium dark with electric cyan &amp; neon teal</string>
+    <string name="appearance_theme_deep_space_desc">Deep midnight navy with royal indigo &amp; vibrant amber</string>
+    <string name="appearance_theme_slate_desc">Clean monochrome studio slate with cold platinum contrast</string>
     <string name="appearance_auto_lockdown_title">Auto-Crimson Alert Mode</string>
     <string name="appearance_auto_lockdown_desc">Automatically pulse the HUD red when failed unlock attempts are detected</string>
     <string name="alert_mode_badge">ALERT</string>
@@ -883,4 +907,7 @@
     <string name="connectors_workflow_title">How Connectors Work</string>
     <string name="connectors_mcp_title">Custom MCP Plugs (HTTP / SSE)</string>
     <string name="connectors_mcp_desc">Plug external Model Context Protocol servers, auto-discover tools via JSON-RPC 2.0, and call them directly by voice or text.</string>
+    <string name="play_store_offer_prompt_fmt">Couldn\'t find %1$s installed on this phone. Search for it on the Play Store?</string>
+    <string name="play_store_offer_open_btn">Open Play Store</string>
+    <string name="play_store_offer_dismiss_btn">Dismiss</string>
 </resources>

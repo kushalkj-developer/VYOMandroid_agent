@@ -3,7 +3,6 @@ package com.example.firebase
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.content.res.Resources
 import android.util.Log
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -67,7 +66,7 @@ import java.util.Locale
 private const val AUTH_TAG = "Auth"
 
 private const val GOOGLE_CONFIG_HINT_MESSAGE =
-    "Google Sign-In configuration mismatch (SHA-1 / OAuth client). Verify Google is enabled with a Support Email in Firebase Console -> Authentication -> Sign-in method, and that this build's SHA-1 fingerprint is registered."
+    "Google Sign-In configuration mismatch (SHA-1 / OAuth client). Verify Google is enabled with a Support Email in Firebase Console -> Authentication -> Sign-in method, OAuth consent screen is set to In production so anyone can sign in, and this build's SHA-1 fingerprint is registered."
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -147,21 +146,12 @@ internal fun mapFirebaseAuthConfigError(e: Exception): String {
 
 private fun getWebClientId(context: Context): String? {
     return try {
-        val candidates = listOf(context.packageName, "com.aistudio.jarvisvoice.kjrvsx", "com.example")
-        var resId = 0
-        for (pkg in candidates) {
-            resId = context.resources.getIdentifier("default_web_client_id", "string", pkg)
-            if (resId != 0) break
-        }
-        if (resId != 0) {
-            context.getString(resId).trim().takeIf { it.isNotEmpty() }
-        } else {
-            // Fallback to embedded web client ID from google-services.json so Google Sign-In works reliably
-            "74780653388-hra5db61fqgc54hkldekm40ic4upj70c.apps.googleusercontent.com"
-        }
+        context.getString(R.string.default_web_client_id)
+            .trim()
+            .takeIf { it.isNotEmpty() }
     } catch (e: Exception) {
-        Log.w(AUTH_TAG, "Failed to retrieve default_web_client_id resource, using fallback", e)
-        "74780653388-hra5db61fqgc54hkldekm40ic4upj70c.apps.googleusercontent.com"
+        Log.w(AUTH_TAG, "Failed to retrieve default_web_client_id resource", e)
+        null
     }
 }
 
@@ -245,7 +235,10 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val authResult = Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                if (authResult.additionalUserInfo?.isNewUser == true) {
+                    Log.i(AUTH_TAG, "Created new Firebase user account via Google Sign-In.")
+                }
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type returned by Google Sign-In.")
@@ -301,6 +294,7 @@ fun signOutFromCloud(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
+                DeveloperSessionStore.clear()
                 Firebase.auth.signOut()
                 onSignOutComplete()
             }
@@ -345,7 +339,7 @@ fun GoogleSignInButton(
             containerColor = palette.primary,
             contentColor = VoidBlack,
         ),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
@@ -353,31 +347,35 @@ fun GoogleSignInButton(
     ) {
         if (isLoading) {
             CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
                 color = VoidBlack,
                 strokeWidth = 2.dp,
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = stringResource(R.string.auth_signing_in).uppercase(Locale.US),
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.4.sp,
+                    letterSpacing = 0.6.sp,
                 ),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
         } else {
             Icon(
                 imageVector = Icons.Rounded.AccountCircle,
                 contentDescription = null,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(18.dp),
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = stringResource(R.string.auth_google_btn).uppercase(Locale.US),
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.4.sp,
+                    letterSpacing = 0.6.sp,
                 ),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
         }
     }

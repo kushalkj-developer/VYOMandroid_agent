@@ -187,7 +187,8 @@ object VoiceDeviceCommandHandler {
     private val SEEK_REWIND_REGEX = Regex(
         """^(?:please\s+)?(?:rewind|skip\s+back|go\s+back|back|seek\s+back|jump\s+back|backward)\s+(?:by\s+)?(\d{1,3})\s*(?:seconds?|secs?|s)\b""",
     )
-    private val OPEN_APP_REGEX = Regex("""^(?:open|launch|start)\s+(.+)$""")
+    private val OPEN_APP_REGEX = Regex("""^(?:(?:hey|hi|ok|okay)\s+vyom[,:\s]+|vyom[,:\s]+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:open|launch|start|run)\s+(.+)$""", RegexOption.IGNORE_CASE)
+    private val HINGLISH_OPEN_APP_REGEX = Regex("""^(.+?)\s+(?:khol\s+dena|khol\s+do|khol\s+de|kholo|open\s+kar\s+do|open\s+kar\s+de|open\s+karo|launch\s+karo|chalu\s+karo|start\s+karo)[.!?]*$""", RegexOption.IGNORE_CASE)
     private val REMEMBER_REGEX = Regex(
         """^(?:remember(?:\s+that)?|save\s+(?:a\s+)?note(?:\s+that)?|note\s+that)\s+(.+)$""",
         RegexOption.IGNORE_CASE,
@@ -476,7 +477,7 @@ object VoiceDeviceCommandHandler {
             parseWeather(norm, cleanPreserveColon) != null -> parseWeather(norm, cleanPreserveColon)
             ScreenAutomationParser.parse(cleanPreserveColon) != null ->
                 LocalDeviceCommand.ScreenAutomation(ScreenAutomationParser.parse(cleanPreserveColon)!!)
-            parseOpenApp(norm) != null -> parseOpenApp(norm)
+            parseOpenApp(cleanPreserveColon) != null -> parseOpenApp(cleanPreserveColon)
             else -> null
         }
     }
@@ -515,15 +516,16 @@ object VoiceDeviceCommandHandler {
         return LocalDeviceCommand.SetVolumePercent(pct.coerceIn(0, 100))
     }
 
-    private fun parseOpenApp(norm: String): LocalDeviceCommand.OpenApp? {
-        val m = OPEN_APP_REGEX.find(norm) ?: return null
+    private fun parseOpenApp(rawInput: String): LocalDeviceCommand.OpenApp? {
+        val m = OPEN_APP_REGEX.find(rawInput.trim()) ?: HINGLISH_OPEN_APP_REGEX.find(rawInput.trim()) ?: return null
         val rawTarget = m.groupValues[1].trim()
-        if (Regex("""\b(?:and|then|ask|search|find|look\s+up|play|tell|prompt|type|write|message|send|email|mail|scroll|click|tap)\b""").containsMatchIn(rawTarget)) {
+        val target = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawTarget).ifBlank { rawTarget }
+        if (Regex("""(?i)\b(?:and|then|ask|search|find|look\s+up|play|tell|prompt|type|write|message|send|email|mail|scroll|click|tap)\b""").containsMatchIn(target)) {
             return null
         }
-        val target = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawTarget).ifBlank { rawTarget }
-        if (target.isEmpty() || target == "app" || target == "the app") return null
-        return LocalDeviceCommand.OpenApp(target)
+        val lowerTarget = target.lowercase()
+        if (target.isEmpty() || lowerTarget == "app" || lowerTarget == "the app") return null
+        return LocalDeviceCommand.OpenApp(lowerTarget)
     }
 
     private fun isRecallNotesCommand(norm: String): Boolean {

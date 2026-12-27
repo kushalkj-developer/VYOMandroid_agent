@@ -216,6 +216,8 @@ fun JarvisSettingsScreen(
         SettingsSubBranch.PERSONA_MEMORY -> stringResource(R.string.branch_persona_title)
         SettingsSubBranch.ROUTINES -> stringResource(R.string.branch_routines_title)
         SettingsSubBranch.SKILLS_CONTROLS -> stringResource(R.string.branch_skills_title)
+        SettingsSubBranch.AGENT_VISION_AUTOMATION -> stringResource(R.string.branch_agent_vision_title)
+        SettingsSubBranch.AGENT_DIAGNOSTICS -> stringResource(R.string.branch_agent_diagnostics_title)
         SettingsSubBranch.VISION_MULTIMODAL -> stringResource(R.string.branch_vision_title)
         SettingsSubBranch.WEATHER_NAVIGATION -> stringResource(R.string.branch_weather_title)
         SettingsSubBranch.NOTIFICATIONS -> stringResource(R.string.branch_notifications_title)
@@ -562,6 +564,22 @@ fun JarvisSettingsScreen(
                                                 tag = "branch_skills_button",
                                             )
                                             SubBranchNavRow(
+                                                icon = Icons.Rounded.AutoAwesome,
+                                                title = stringResource(R.string.branch_agent_vision_title),
+                                                subtitle = stringResource(R.string.branch_agent_vision_desc),
+                                                badge = if (settings.universalVisionAgentEnabled) "ACTIVE" else "OFF",
+                                                onClick = { activeBranch = SettingsSubBranch.AGENT_VISION_AUTOMATION },
+                                                tag = "branch_agent_vision_button",
+                                            )
+                                            SubBranchNavRow(
+                                                icon = Icons.Rounded.Speed,
+                                                title = stringResource(R.string.branch_agent_diagnostics_title),
+                                                subtitle = stringResource(R.string.branch_agent_diagnostics_desc),
+                                                badge = "${state.agentDiagnostics.successRatePercent}% SR",
+                                                onClick = { activeBranch = SettingsSubBranch.AGENT_DIAGNOSTICS },
+                                                tag = "branch_agent_diagnostics_button",
+                                            )
+                                            SubBranchNavRow(
                                                 icon = Icons.Rounded.NotificationsActive,
                                                 title = stringResource(R.string.branch_notifications_title),
                                                 subtitle = stringResource(R.string.branch_notifications_desc),
@@ -838,6 +856,8 @@ fun JarvisSettingsScreen(
                             SettingsSubBranch.PERSONA_MEMORY.name -> PersonaMemorySubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.ROUTINES.name -> RoutinesSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.SKILLS_CONTROLS.name -> SkillsControlsSubBranch(state, viewModel, backToRoot)
+                            SettingsSubBranch.AGENT_VISION_AUTOMATION.name -> AgentVisionSubBranch(state, viewModel, backToRoot)
+                            SettingsSubBranch.AGENT_DIAGNOSTICS.name -> AgentDiagnosticsSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.VISION_MULTIMODAL.name -> VisionMultimodalSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.WEATHER_NAVIGATION.name -> WeatherNavigationSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.NOTIFICATIONS.name -> NotificationsSubBranch(state, viewModel, backToRoot)

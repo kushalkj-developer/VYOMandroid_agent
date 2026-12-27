@@ -89,10 +89,43 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val firebaseReady = remember {
-                com.example.firebase.FirebaseInitializer.ensureInitialized(this@MainActivity)
+                com.example.firebase.FirebaseInitializer.ensureInitialized(this@MainActivity) &&
+                    FirebaseApp.getApps(this@MainActivity).isNotEmpty()
+            }
+            var currentUser by remember {
+                mutableStateOf<FirebaseUser?>(
+                    if (firebaseReady) {
+                        try {
+                            Firebase.auth.currentUser
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else {
+                        null
+                    },
+                )
             }
             var allowOfflineBypass by rememberSaveable { mutableStateOf(false) }
+
+            DisposableEffect(firebaseReady) {
+                if (!firebaseReady) {
+                    onDispose { }
+                } else {
+                    val auth = Firebase.auth
+                    val listener = FirebaseAuth.AuthStateListener { updated ->
+                        currentUser = updated.currentUser
+                        if (updated.currentUser != null) {
+                            allowOfflineBypass = false
+                        }
+                    }
+                    auth.addAuthStateListener(listener)
+                    onDispose { auth.removeAuthStateListener(listener) }
+                }
+            }
+
+            val developerSession by com.example.firebase.DeveloperSessionStore.activeSession.collectAsStateWithLifecycle()
             val vyomHubViewModel: VyomHubViewModel = viewModel()
+            val vyomHubBaseUrl = vyomHubViewModel.uiState.collectAsStateWithLifecycle().value.baseUrl
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner, vyomHubViewModel) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -104,65 +137,52 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            if (firebaseReady) {
-                val auth = remember { Firebase.auth }
-                var currentUser by remember { mutableStateOf<FirebaseUser?>(auth.currentUser) }
-
-                DisposableEffect(auth) {
-                    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-                        currentUser = firebaseAuth.currentUser
-                    }
-                    auth.addAuthStateListener(listener)
-                    onDispose { auth.removeAuthStateListener(listener) }
+            val validDeveloperSession = com.example.firebase.DeveloperSessionStore.currentValidSession()
+                ?.takeIf { developerSession != null }
+            if (currentUser == null && validDeveloperSession == null && !allowOfflineBypass) {
+                VoiceOrbTheme {
+                    CloudAuthScreen(
+                        onAuthSuccess = {
+                            currentUser = try {
+                                if (firebaseReady) Firebase.auth.currentUser else null
+                            } catch (_: Exception) {
+                                null
+                            }
+                            allowOfflineBypass = false
+                        },
+                        firebaseReady = firebaseReady,
+                        defaultHubBaseUrl = vyomHubBaseUrl,
+                        onDeveloperAuthSuccess = {
+                            currentUser = try {
+                                if (firebaseReady) Firebase.auth.currentUser else null
+                            } catch (_: Exception) {
+                                null
+                            }
+                            allowOfflineBypass = false
+                        },
+                        onContinueOffline = {
+                            if (!firebaseReady) {
+                                allowOfflineBypass = true
+                            }
+                        },
+                    )
                 }
-
-                val activeUser = currentUser
-                if (activeUser != null) {
-                    val uid = activeUser.uid
-                    key(uid) {
-                        val voiceViewModel: VoiceEngineViewModel = viewModel(key = uid)
-                        LaunchedEffect(uid) {
+            } else {
+                val sessionKey = currentUser?.uid
+                    ?: validDeveloperSession?.let { "dev_${it.method}" }
+                    ?: "offline_local"
+                key(sessionKey) {
+                    val voiceViewModel: VoiceEngineViewModel = viewModel(key = "voice_vm_$sessionKey")
+                    LaunchedEffect(currentUser?.uid) {
+                        if (currentUser != null) {
                             voiceViewModel.attachCloudSyncSession()
+                        } else {
+                            voiceViewModel.detachCloudSyncListeners()
                         }
-                        AuthenticatedZioApp(
-                            voiceViewModel = voiceViewModel,
-                            vyomHubViewModel = vyomHubViewModel,
-                        )
                     }
-                } else if (allowOfflineBypass) {
-                    val voiceViewModel: VoiceEngineViewModel = viewModel()
                     AuthenticatedZioApp(
                         voiceViewModel = voiceViewModel,
                         vyomHubViewModel = vyomHubViewModel,
-                    )
-                } else {
-                    VoiceOrbTheme {
-                        CloudAuthScreen(
-                            onAuthSuccess = {
-                                allowOfflineBypass = false
-                                currentUser = auth.currentUser
-                            },
-                            firebaseReady = true,
-                            onContinueOffline = {
-                                allowOfflineBypass = true
-                            },
-                        )
-                    }
-                }
-            } else if (allowOfflineBypass) {
-                val voiceViewModel: VoiceEngineViewModel = viewModel()
-                AuthenticatedZioApp(
-                    voiceViewModel = voiceViewModel,
-                    vyomHubViewModel = vyomHubViewModel,
-                )
-            } else {
-                VoiceOrbTheme {
-                    CloudAuthScreen(
-                        onAuthSuccess = {},
-                        firebaseReady = false,
-                        onContinueOffline = {
-                            allowOfflineBypass = true
-                        },
                     )
                 }
             }
@@ -234,14 +254,21 @@ class MainActivity : ComponentActivity() {
                     summary = result.toStatusSummary(),
                 )
             }
+            val playStoreOfferHandler: (String) -> Unit = { cleanAppName ->
+                voiceViewModel.offerPlayStoreDownload(cleanAppName)
+            }
             voiceViewModel.vyomHubBridge = bridge
             vyomHubViewModel.onRunAgentGoalFromPc = pcAgentRunner
+            vyomHubViewModel.onOfferPlayStoreFromPc = playStoreOfferHandler
             onDispose {
                 if (voiceViewModel.vyomHubBridge === bridge) {
                     voiceViewModel.vyomHubBridge = null
                 }
                 if (vyomHubViewModel.onRunAgentGoalFromPc === pcAgentRunner) {
                     vyomHubViewModel.onRunAgentGoalFromPc = null
+                }
+                if (vyomHubViewModel.onOfferPlayStoreFromPc === playStoreOfferHandler) {
+                    vyomHubViewModel.onOfferPlayStoreFromPc = null
                 }
             }
         }

@@ -150,6 +150,16 @@
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." }
       },
       "required": ["userId", "kind", "text", "sourcesCount", "createdAt"]
+    },
+    "DeveloperRole": {
+      "title": "DeveloperRole",
+      "description": "Server-managed read-only role document for Google-authenticated developer verification. Never stores usernames, passwords, or secrets.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["developer"], "description": "Assigned role label." },
+        "enabled": { "type": "boolean", "description": "Whether developer verification is currently active." }
+      },
+      "required": ["role", "enabled"]
     }
   },
   "firestore": {
@@ -188,6 +198,10 @@
     "/users/{userId}/console_branches/{branchId}/entries/{entryId}": {
       "schema": { "$ref": "#/entities/CloudConsoleEntry" },
       "description": "User-scoped log entries inside a console branch."
+    },
+    "/developers/{userId}": {
+      "schema": { "$ref": "#/entities/DeveloperRole" },
+      "description": "Server-managed developer role allowlist (read own doc only; zero client writes or listing)."
     }
   }
 }

@@ -1110,4 +1110,135 @@ class VyomHubSpecTest {
         assertEquals(listOf("Open Chrome on my PC"), recordedUsers)
         assertTrue(recordedReplies.isNotEmpty())
     }
+
+    @Test
+    fun cleanAppQuery_stripsEnglishPcHinglishFillersQuotesAndPreservesRealNames() {
+        val cases = listOf(
+            "open app_name in mobile" to "app_name",
+            "app_name in mobile" to "app_name",
+            "open whatsapp in mobile." to "whatsapp",
+            "open \"Spotify\" in my mobile app please!" to "Spotify",
+            "open 'Telegram' on this android phone?" to "Telegram",
+            "on mobile open instagram" to "instagram",
+            "on my mobile phone, open gmail" to "gmail",
+            "via mobile open discord" to "discord",
+            "open youtube on smartphone now" to "youtube",
+            "open reddit in mobile device" to "reddit",
+            "open chrome locally" to "chrome",
+            "open maps here" to "maps",
+            "open vscode on my laptop." to "vscode",
+            "open notepad in pc please" to "notepad",
+            "on windows open calculator" to "calculator",
+            "hey vyom, could you please open Netflix in mobile?" to "Netflix",
+            "whatsapp mobile me kholo" to "whatsapp",
+            "mere phone par youtube open karo" to "youtube",
+            "mobile pe chrome chalu karo" to "chrome",
+            "open instagram phone mein" to "instagram",
+            "spotify android me" to "spotify",
+            "chrome laptop pe kholo" to "chrome",
+            "open telegram mobile me" to "telegram",
+            "open snapchat in mobile khol do" to "snapchat",
+            // Preserve legitimate app names containing device keywords
+            "T-Mobile" to "T-Mobile",
+            "open T-Mobile in mobile" to "T-Mobile",
+            "Mobile Legends" to "Mobile Legends",
+            "open Mobile Legends on phone" to "Mobile Legends",
+            "PhonePe" to "PhonePe",
+            "open PhonePe mobile me" to "PhonePe",
+            "Google Phone" to "Google Phone",
+            "open Google Phone on my android" to "Google Phone",
+        )
+        for ((input, expected) in cases) {
+            assertEquals("Failed cleanAppQuery for: $input", expected, VyomCommandRegistry.cleanAppQuery(input))
+        }
+
+        // Preserve "Cash App" as first lookup candidate while also exposing stripped "Cash"
+        val cashCandidates = VyomCommandRegistry.cleanAppQueryCandidates("open Cash App in mobile")
+        assertTrue(cashCandidates.first().equals("Cash App", ignoreCase = true))
+
+        // Sentence stripping preserves unrelated words like "here" and "in Mumbai"
+        assertEquals(
+            "what is here",
+            VyomCommandRegistry.stripMobileTargetPhrasesFromSentence("what is here"),
+        )
+        assertEquals(
+            "weather in Mumbai",
+            VyomCommandRegistry.stripMobileTargetPhrasesFromSentence("weather in Mumbai"),
+        )
+        assertEquals(
+            "open YouTube and search lofi",
+            VyomCommandRegistry.stripMobileTargetPhrasesFromSentence("open YouTube in mobile and search lofi"),
+        )
+
+        // Agent fast-launch extraction strips mobile phrases cleanly
+        assertEquals(
+            "YouTube",
+            com.example.agent.AgentSafetyGuard.extractFastLaunchAppFromGoal("Open YouTube in mobile, search lofi"),
+        )
+        assertEquals(
+            "WhatsApp",
+            com.example.agent.AgentSafetyGuard.extractFastLaunchAppFromGoal("Open WhatsApp in my mobile phone"),
+        )
+        assertEquals(
+            "Spotify",
+            com.example.agent.AgentSafetyGuard.extractFastLaunchAppFromGoal("Open Spotify mobile me and play jazz"),
+        )
+
+        // Compound planner and cloud planner JSON sanitize targetApp
+        val fastPlan = com.example.agent.AgenticTaskPlanner.parseFastCompoundPlan(
+            "open YouTube in my mobile app and search lo-fi beats",
+        )
+        assertNotNull(fastPlan)
+        assertEquals("YouTube", fastPlan!!.subtasks.first().targetApp)
+
+        val cloudPlan = com.example.agent.AgenticTaskPlanner.parsePlannerJson(
+            """{"acknowledgment":"Opening","reasoning":"ok","subtasks":[{"title":"Open","instruction":"Open","lane":"SCREEN_AGENT","targetApp":"WhatsApp in mobile","searchQuery":""}]}""",
+        )
+        assertNotNull(cloudPlan)
+        assertEquals("WhatsApp", cloudPlan!!.subtasks.first().targetApp)
+
+        // VisualAppLauncher never leaks dirty raw phrase into candidate list
+        val visualCandidates = com.example.accessibility.VisualAppLauncher.buildCandidateQueries(
+            rawQuery = "app_name in mobile.",
+            resolvedLabel = null,
+        )
+        assertEquals(listOf("app_name"), visualCandidates)
+
+        // VoiceDeviceCommandHandler parses English & Hinglish open commands cleanly
+        val enCmd = com.example.admin.VoiceDeviceCommandHandler.parse("open app_name in mobile.")
+        assertTrue(enCmd is com.example.admin.LocalDeviceCommand.OpenApp)
+        assertEquals("app_name", (enCmd as com.example.admin.LocalDeviceCommand.OpenApp).appQuery)
+
+        val hiCmd = com.example.admin.VoiceDeviceCommandHandler.parse("whatsapp mobile me kholo")
+        assertTrue(hiCmd is com.example.admin.LocalDeviceCommand.OpenApp)
+        assertEquals("whatsapp", (hiCmd as com.example.admin.LocalDeviceCommand.OpenApp).appQuery)
+    }
+
+    @Test
+    fun localCommandExecutor_openApp_sanitizesMissingNameAndOffersPlayStore() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Context>()
+        var offeredApp: String? = null
+        val executor = VyomLocalCommandExecutor(
+            context = app,
+            shouldVibrate = { false },
+            onToastBanner = { _, _, _ -> },
+            onAskVyomPrompt = { "" },
+            onOfferPlayStoreDownload = { cleanName -> offeredApp = cleanName },
+        )
+
+        val outcome = executor.execute(
+            "open_app",
+            JSONObject().put("name", "open nonexistent_app_xyz in my mobile app please."),
+        )
+        assertFalse(outcome.ok)
+        assertEquals("nonexistent_app_xyz", offeredApp)
+        assertEquals("nonexistent_app_xyz", outcome.result?.optString("appName"))
+        assertEquals("nonexistent_app_xyz", outcome.result?.optString("suggestedPlayStoreQuery"))
+        assertEquals(true, outcome.result?.optBoolean("notFound"))
+        assertTrue(outcome.result?.optString("playStoreMarketUrl").orEmpty().startsWith("market://search?q=nonexistent_app_xyz"))
+        assertTrue(outcome.result?.optString("playStoreUrl").orEmpty().startsWith("https://play.google.com/store/search?q=nonexistent_app_xyz"))
+        assertFalse(outcome.summary.contains("in mobile", ignoreCase = true))
+        assertFalse(outcome.error.orEmpty().contains("in mobile", ignoreCase = true))
+        executor.shutdown()
+    }
 }

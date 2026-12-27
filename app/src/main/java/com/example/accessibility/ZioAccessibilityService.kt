@@ -52,6 +52,7 @@ class ZioAccessibilityService : AccessibilityService() {
     private var overlayView: ScreenOverlayHudView? = null
     private var overlayAttached = false
     private var trackpadHudWindow: VirtualTrackpadHudWindow? = null
+    private var permissionOverlayWindow: CursorPermissionOverlayWindow? = null
 
     private var lastContentEventMs = 0L
     private var focusOverlayView: LinearLayout? = null
@@ -68,6 +69,8 @@ class ZioAccessibilityService : AccessibilityService() {
         ScreenControlBus.attachService(this)
         if (AgentCursorController.state.value.manualCursorEnabled) {
             syncManualTrackpadWindow(true)
+            refreshAgentCursor()
+        } else if (AgentCursorController.state.value.permissionPrompt != null) {
             refreshAgentCursor()
         }
         focusObserveJob?.cancel()
@@ -144,11 +147,14 @@ class ZioAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         ScreenControlBus.clearBadges()
         detachFocusGuardOverlay()
+        permissionOverlayWindow?.hide()
     }
 
     override fun onDestroy() {
         detachFocusGuardOverlay()
         syncManualTrackpadWindow(false)
+        permissionOverlayWindow?.hide()
+        permissionOverlayWindow = null
         focusObserveJob?.cancel()
         serviceScope.cancel()
         detachOverlayView()
@@ -187,11 +193,22 @@ class ZioAccessibilityService : AccessibilityService() {
 
     fun refreshAgentCursor() {
         val cursorState = AgentCursorController.state.value
+        syncPermissionOverlay(cursorState)
         val visible = cursorState.isReticleVisible && !cursorState.airMouseOwnsReticle
         if (!visible && !overlayAttached) return
         ensureOverlayAttached()
         overlayView?.post {
             overlayView?.updateAgentCursor(cursorState)
+        }
+    }
+
+    private fun syncPermissionOverlay(cursorState: AgentCursorState) {
+        if (cursorState.permissionPrompt != null && !cursorState.airMouseOwnsReticle) {
+            val win = permissionOverlayWindow
+                ?: CursorPermissionOverlayWindow(this).also { permissionOverlayWindow = it }
+            win.sync(cursorState)
+        } else {
+            permissionOverlayWindow?.hide()
         }
     }
 
@@ -395,6 +412,9 @@ class ZioAccessibilityService : AccessibilityService() {
         val roots = buildList {
             rootInActiveWindow?.let { add(it) }
             windows?.forEach { w ->
+                if (w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                    return@forEach
+                }
                 w.root?.let { r -> if (r != rootInActiveWindow) add(r) }
             }
         }
@@ -494,6 +514,19 @@ class ZioAccessibilityService : AccessibilityService() {
     }
 
     fun snapshotUiTree(): List<UiNodeSnapshot> = collectTree().first
+
+    fun isKeyboardVisible(): Boolean {
+        return try {
+            windows?.any { w ->
+                if (w.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@any false
+                val rect = Rect()
+                w.getBoundsInScreen(rect)
+                rect.height() > 60
+            } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     fun currentActivePackage(): String {
         return rootInActiveWindow?.packageName?.toString().orEmpty()

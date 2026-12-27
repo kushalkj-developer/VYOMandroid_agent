@@ -38,12 +38,13 @@ class JarvisDeviceCapabilities(private val context: Context) {
     fun getIndexedAppCount(): Int = loadLauncherApps().size
 
     fun resolveAppLabel(query: String): String? {
-        val target = normalizeAppName(query)
-        if (target.isEmpty()) return null
-        var match = matchApp(loadLauncherApps(), target)
-        if (match == null) {
+        val candidates = com.example.hub.VyomCommandRegistry.cleanAppQueryCandidates(query)
+            .map { normalizeLabelOnly(it) }
+            .filter { it.isNotEmpty() }
+        if (candidates.isEmpty()) return null
+        val match = matchAppFromCandidates(loadLauncherApps(), candidates) ?: run {
             cachedApps = null
-            match = matchApp(loadLauncherApps(), target)
+            matchAppFromCandidates(loadLauncherApps(), candidates)
         }
         return match?.label
     }
@@ -58,14 +59,16 @@ class JarvisDeviceCapabilities(private val context: Context) {
     }
 
     fun findAndLaunchApp(query: String): Result<String> {
-        val cleanQuery = com.example.hub.VyomCommandRegistry.cleanAppQuery(query).ifBlank { query }
-        val target = normalizeAppName(cleanQuery)
-        if (target.isEmpty()) return Result.failure(IllegalArgumentException("Empty app name"))
+        val cleanQuery = com.example.hub.VyomCommandRegistry.cleanAppQuery(query)
+            .ifBlank { query.trim() }
+        val candidates = com.example.hub.VyomCommandRegistry.cleanAppQueryCandidates(query)
+            .map { normalizeLabelOnly(it) }
+            .filter { it.isNotEmpty() }
+        if (candidates.isEmpty()) return Result.failure(IllegalArgumentException("Empty app name"))
 
-        var match = matchApp(loadLauncherApps(), target)
-        if (match == null) {
+        val match = matchAppFromCandidates(loadLauncherApps(), candidates) ?: run {
             cachedApps = null
-            match = matchApp(loadLauncherApps(), target)
+            matchAppFromCandidates(loadLauncherApps(), candidates)
         }
 
         if (match == null) {
@@ -81,6 +84,31 @@ class JarvisDeviceCapabilities(private val context: Context) {
             Result.success(match.label)
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    fun openPlayStoreSearch(rawQuery: String): Result<String> {
+        val cleanQuery = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawQuery)
+        if (cleanQuery.isBlank()) {
+            return Result.failure(IllegalArgumentException("Empty app name"))
+        }
+        val (marketUri, webUri) = buildPlayStoreSearchUrls(cleanQuery)
+        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse(marketUri)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            appContext.startActivity(marketIntent)
+            Result.success(cleanQuery)
+        } catch (_: Exception) {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(webUri)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                appContext.startActivity(webIntent)
+                Result.success(cleanQuery)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
         }
     }
 
@@ -271,11 +299,21 @@ class JarvisDeviceCapabilities(private val context: Context) {
         }
     }
 
-    private fun matchApp(apps: List<CachedApp>, target: String): CachedApp? {
-        return apps.firstOrNull { it.normalizedLabel == target }
-            ?: apps.firstOrNull { it.normalizedLabel.startsWith(target) }
-            ?: apps.firstOrNull { it.normalizedLabel.contains(target) }
-            ?: apps.firstOrNull { target.contains(it.normalizedLabel) && it.normalizedLabel.length >= 3 }
+    private fun matchAppFromCandidates(apps: List<CachedApp>, candidates: List<String>): CachedApp? {
+        // Prefer exact matches across all candidates first (so "Cash App" matches "Cash App" directly)
+        for (target in candidates) {
+            apps.firstOrNull { it.normalizedLabel == target }?.let { return it }
+        }
+        for (target in candidates) {
+            apps.firstOrNull { it.normalizedLabel.startsWith(target) }?.let { return it }
+        }
+        for (target in candidates) {
+            apps.firstOrNull { it.normalizedLabel.contains(target) }?.let { return it }
+        }
+        for (target in candidates) {
+            apps.firstOrNull { target.contains(it.normalizedLabel) && it.normalizedLabel.length >= 3 }?.let { return it }
+        }
+        return null
     }
 
     private fun loadLauncherApps(): List<CachedApp> {
@@ -301,7 +339,7 @@ class JarvisDeviceCapabilities(private val context: Context) {
             if (rawLabel.isEmpty()) return@mapNotNull null
             CachedApp(
                 label = rawLabel,
-                normalizedLabel = normalizeAppName(rawLabel),
+                normalizedLabel = normalizeLabelOnly(rawLabel),
                 packageName = pkg,
             )
         }.distinctBy { it.packageName }
@@ -311,12 +349,23 @@ class JarvisDeviceCapabilities(private val context: Context) {
     }
 
     companion object {
-        fun normalizeAppName(raw: String): String {
-            val cleaned = com.example.hub.VyomCommandRegistry.cleanAppQuery(raw).ifBlank { raw }
-            return cleaned.lowercase()
+        fun normalizeLabelOnly(raw: String): String {
+            return raw.lowercase()
                 .replace(Regex("[^a-z0-9\\s]"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
+        }
+
+        fun normalizeAppName(raw: String): String {
+            val cleaned = com.example.hub.VyomCommandRegistry.cleanAppQuery(raw).ifBlank { raw }
+            return normalizeLabelOnly(cleaned)
+        }
+
+        fun buildPlayStoreSearchUrls(rawQuery: String): Pair<String, String> {
+            val clean = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawQuery)
+                .ifBlank { rawQuery.trim() }
+            val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
+            return "market://search?q=$encoded&c=apps" to "https://play.google.com/store/search?q=$encoded&c=apps"
         }
     }
 }

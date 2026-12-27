@@ -140,11 +140,28 @@ object VoiceMacroParser {
             }
         }
         if (lower.startsWith("whatsapp ")) {
+            // Never hijack "whatsapp in mobile", "whatsapp mobile me kholo", "whatsapp open karo", etc.
+            if (com.example.hub.VyomCommandRegistry.cleanAppQuery(trimmed).equals("whatsapp", ignoreCase = true)) {
+                return null
+            }
             WA_DIRECT_SHORT_REGEX.find(trimmed)?.let { m ->
                 val contact = m.groupValues[1].trim()
+                val contactLower = contact.lowercase(Locale.US)
                 val body = m.groupValues[2].trim()
                 val bodyLower = body.lowercase(Locale.US)
-                if (contact.isNotEmpty() && body.isNotEmpty() && bodyLower != "settings" && bodyLower != "app") {
+                val isTargetOrVerb = contactLower in setOf(
+                    "in", "on", "to", "for", "via", "from", "inside", "using", "at",
+                    "mobile", "mob", "phone", "android", "smartphone", "tablet", "device",
+                    "pc", "laptop", "desktop", "computer", "windows",
+                    "mere", "mera", "meri", "apne", "apna", "is", "iss",
+                    "open", "launch", "start", "kholo", "khol", "chalu", "locally", "here",
+                )
+                if (!isTargetOrVerb &&
+                    contact.isNotEmpty() &&
+                    body.isNotEmpty() &&
+                    bodyLower != "settings" &&
+                    bodyLower != "app"
+                ) {
                     return AppMacroRequest.WhatsAppMessage(contact = contact, message = body)
                 }
             }

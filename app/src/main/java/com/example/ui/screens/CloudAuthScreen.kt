@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +32,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,10 +69,14 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
 import java.util.Locale
 
+import com.example.firebase.DeveloperSession
+
 @Composable
 fun CloudAuthScreen(
     onAuthSuccess: () -> Unit,
     firebaseReady: Boolean = true,
+    defaultHubBaseUrl: String = "",
+    onDeveloperAuthSuccess: (DeveloperSession) -> Unit = {},
     onContinueOffline: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -77,6 +85,7 @@ fun CloudAuthScreen(
     val palette = LocalOrbPalette.current
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
+    var showDeveloperDialog by remember { mutableStateOf(false) }
     var checkingSession by remember { mutableStateOf(firebaseReady) }
     var errorMessage by remember {
         mutableStateOf<String?>(
@@ -113,25 +122,88 @@ fun CloudAuthScreen(
             containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets.safeDrawing,
         ) { innerPadding ->
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                contentAlignment = Alignment.Center,
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(
+                // Top dual sign-in bar: Developer Login right next to Google Sign-In
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 420.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(CardDark.copy(alpha = 0.92f))
-                        .border(1.dp, palette.primary.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                        .widthIn(max = 520.dp)
+                        .testTag("auth_top_button_bar"),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    OutlinedButton(
+                        onClick = {
+                            errorMessage = null
+                            showDeveloperDialog = true
+                        },
+                        shape = CircleShape,
+                        border = BorderStroke(1.2.dp, palette.primary.copy(alpha = 0.72f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = CardDark.copy(alpha = 0.9f),
+                            contentColor = palette.accent,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 52.dp)
+                            .testTag("developer_login_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Code,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.dev_login_button).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    GoogleSignInButton(
+                        onAuthSuccess = {
+                            errorMessage = null
+                            onAuthSuccess()
+                        },
+                        onAuthError = { msg ->
+                            errorMessage = msg
+                        },
+                        enabled = firebaseReady,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 420.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(CardDark.copy(alpha = 0.92f))
+                            .border(1.dp, palette.primary.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
                     Box(
                         modifier = Modifier
                             .size(64.dp)
@@ -198,17 +270,6 @@ fun CloudAuthScreen(
                         }
                     }
 
-                    GoogleSignInButton(
-                        onAuthSuccess = {
-                            errorMessage = null
-                            onAuthSuccess()
-                        },
-                        onAuthError = { msg ->
-                            errorMessage = msg
-                        },
-                        enabled = firebaseReady,
-                    )
-
                     if (!errorMessage.isNullOrBlank()) {
                         Column(
                             modifier = Modifier
@@ -227,26 +288,28 @@ fun CloudAuthScreen(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.testTag("auth_error_text"),
                             )
-                            OutlinedButton(
-                                onClick = onContinueOffline,
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, palette.accentBorderSoft),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = VoidBlack.copy(alpha = 0.55f),
-                                    contentColor = palette.accent,
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("auth_continue_offline_button"),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.auth_continue_offline_btn).uppercase(Locale.US),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 1.2.sp,
+                            if (!firebaseReady) {
+                                OutlinedButton(
+                                    onClick = onContinueOffline,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, palette.accentBorderSoft),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = VoidBlack.copy(alpha = 0.55f),
+                                        contentColor = palette.accent,
                                     ),
-                                )
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("auth_continue_offline_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.auth_continue_offline_btn).uppercase(Locale.US),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 1.2.sp,
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
@@ -294,6 +357,20 @@ fun CloudAuthScreen(
                     )
                 }
             }
+            }
         }
+    }
+
+    if (showDeveloperDialog) {
+        DeveloperLoginDialog(
+            firebaseReady = firebaseReady,
+            defaultHubBaseUrl = defaultHubBaseUrl,
+            onDeveloperVerified = { session ->
+                showDeveloperDialog = false
+                errorMessage = null
+                onDeveloperAuthSuccess(session)
+            },
+            onDismiss = { showDeveloperDialog = false },
+        )
     }
 }

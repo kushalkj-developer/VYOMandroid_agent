@@ -55,6 +55,9 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     var onRunAgentGoalFromPc: (suspend (goal: String, maxSteps: Int?, confirmHighRisk: Boolean?) -> VyomLocalCommandExecutor.ExecutionOutcome)? = null
 
+    @Volatile
+    var onOfferPlayStoreFromPc: ((cleanAppName: String) -> Unit)? = null
+
     private val localExecutor = VyomLocalCommandExecutor(
         context = application,
         shouldVibrate = { _uiState.value.vibrateOnIncomingCommand },
@@ -101,6 +104,9 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
                 result = JSONObject().put("cancelled", true),
                 summary = "Cancelled mobile agent mission.",
             )
+        },
+        onOfferPlayStoreDownload = { cleanAppName ->
+            onOfferPlayStoreFromPc?.invoke(cleanAppName)
         },
     )
 

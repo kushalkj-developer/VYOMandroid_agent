@@ -36,16 +36,61 @@ object VyomCommandRegistry {
         RegexOption.IGNORE_CASE,
     )
 
+    private const val EN_MOBILE_DEVICE_PATTERN =
+        "(?:mobile(?:\\s+(?:phone|device|app|screen))?|phone(?:\\s+(?:device|app|screen))?|smartphone(?:\\s+(?:device|app|screen))?|handset|cell(?:\\s*phone)?|android(?:\\s+(?:phone|device|mobile|app|screen))?|tablet(?:\\s+(?:device|app|screen))?)"
+
+    private const val EN_PC_DEVICE_PATTERN =
+        "(?:pc|p\\.c\\.|computer|laptop|desktop|windows(?:\\s+(?:pc|laptop|desktop|computer))?)"
+
+    private const val EN_ANY_DEVICE_PATTERN =
+        "(?:$EN_MOBILE_DEVICE_PATTERN|device|$EN_PC_DEVICE_PATTERN)"
+
+    private const val EN_PREP_PATTERN =
+        "(?:in|on|to|for|via|from|inside|using|at)"
+
+    private const val EN_DET_PATTERN =
+        "(?:the|my|this|that|our)"
+
+    private const val HI_DET_PATTERN =
+        "(?:mere|mera|meri|apne|apna|is|iss|us)"
+
+    private const val HI_MOBILE_DEVICE_PATTERN =
+        "(?:mobile|mob|phone|android|smartphone|tablet)"
+
+    private const val HI_ANY_DEVICE_PATTERN =
+        "(?:$HI_MOBILE_DEVICE_PATTERN|device|pc|p\\.c\\.|laptop|desktop|computer|windows)"
+
+    private const val HI_POSTPOS_PATTERN =
+        "(?:me|mein|pe|par|per|pr)"
+
+    private const val HI_LAUNCH_VERB_SUFFIX_PATTERN =
+        "(?:khol\\s+dena|khol\\s+do|khol\\s+de|kholo|open\\s+kar\\s+do|open\\s+kar\\s+de|open\\s+karo|launch\\s+karo|chalu\\s+karo|start\\s+karo|chalao)"
+
+    private const val FILLER_SUFFIX_PATTERN =
+        "(?:right\\s+now|for\\s+me|please|pls|plz|kindly|now|fast|quickly|asap|immediately|yaar|bhai|bro|sir)"
+
     private val MOBILE_OVERRIDE_REGEX = Regex(
-        "(?i)(?:^|[\\s,.;:!?])(?:(?:in|on)\\s+(?:my\\s+|the\\s+)?mobile|(?:in|on)\\s+(?:my\\s+|the\\s+)?phone|on\\s+(?:my\\s+|the\\s+)?android|locally|here)(?:[\\s,.;:!?]|$)",
+        "(?i)(?:^|[\\s,.;:!?\"'])(?:" +
+            "$EN_PREP_PATTERN\\s+(?:$EN_DET_PATTERN\\s+)?$EN_MOBILE_DEVICE_PATTERN|" +
+            "(?:$HI_DET_PATTERN\\s+)?$HI_MOBILE_DEVICE_PATTERN\\s+$HI_POSTPOS_PATTERN|" +
+            "locally|here" +
+            ")(?:[\\s,.;:!?\"']|$)",
     )
 
     private val MOBILE_OVERRIDE_STRIP_REGEX = Regex(
-        "(?i)\\s*(?:,\\s*)?(?:(?:in|on)\\s+(?:my\\s+|the\\s+)?mobile|(?:in|on)\\s+(?:my\\s+|the\\s+)?phone|on\\s+(?:my\\s+|the\\s+)?android|locally|here)\\s*[.!?]*\\s*$",
+        "(?i)\\s*(?:,\\s*)?(?:" +
+            "$EN_PREP_PATTERN\\s+(?:$EN_DET_PATTERN\\s+)?$EN_MOBILE_DEVICE_PATTERN|" +
+            "(?:$HI_DET_PATTERN\\s+)?$HI_MOBILE_DEVICE_PATTERN\\s+$HI_POSTPOS_PATTERN|" +
+            "locally|here" +
+            ")\\s*[.!?\"']*\\s*$",
     )
 
     private val MOBILE_OVERRIDE_INLINE_STRIP_REGEX = Regex(
-        "(?i)\\b(?:(?:in|on)\\s+(?:my\\s+|the\\s+)?mobile|(?:in|on)\\s+(?:my\\s+|the\\s+)?phone|on\\s+(?:my\\s+|the\\s+)?android|locally)\\b",
+        "(?i)(?:^|(?<=[\\s,;:]))(?:" +
+            "$EN_PREP_PATTERN\\s+(?:$EN_DET_PATTERN\\s+)?$EN_MOBILE_DEVICE_PATTERN|" +
+            "(?:$HI_DET_PATTERN\\s+)?$HI_MOBILE_DEVICE_PATTERN\\s+$HI_POSTPOS_PATTERN|" +
+            "locally" +
+            ")(?:(?=[\\s,.;:!?\"'])|$)",
     )
 
     private val PC_CONTROL_ON_REGEX = Regex(
@@ -136,45 +181,143 @@ object VyomCommandRegistry {
         "close_app",
     )
 
-    private val TARGET_DEVICE_AFFIX_REGEX = Regex(
-        "(?i)(?:\\s+(?:on|in|to|for)\\s+(?:the\\s+|my\\s+)?(?:mobile|phone|android|device|pc|p\\.c\\.|computer|laptop|desktop|windows))+$"
+    private val LEADING_WAKE_OR_POLITE_REGEX = Regex(
+        "(?i)^(?:(?:hey|hi|ok|okay)\\s+vyom[,:\\s]+|vyom[,:\\s]+|(?:can|could|would)\\s+you\\s+(?:please\\s+)?|please\\s+|kindly\\s+|pls\\s+|plz\\s+)",
     )
 
-    private val LEADING_DEVICE_AFFIX_REGEX = Regex(
-        "(?i)^(?:(?:on|in)\\s+(?:the\\s+|my\\s+)?(?:mobile|phone|android|device|pc|p\\.c\\.|computer|laptop|desktop|windows)[:\\s]+)"
+    private val TARGET_DEVICE_SUFFIX_REGEX = Regex(
+        "(?i)\\s+(?:" +
+            "$EN_PREP_PATTERN\\s+(?:$EN_DET_PATTERN\\s+)?$EN_ANY_DEVICE_PATTERN|" +
+            "(?:$HI_DET_PATTERN\\s+)?$HI_ANY_DEVICE_PATTERN\\s+$HI_POSTPOS_PATTERN|" +
+            "locally|here" +
+            ")$",
+    )
+
+    private val LEADING_DEVICE_PREFIX_REGEX = Regex(
+        "(?i)^(?:" +
+            "$EN_PREP_PATTERN\\s+(?:$EN_DET_PATTERN\\s+)?$EN_ANY_DEVICE_PATTERN|" +
+            "(?:$HI_DET_PATTERN\\s+)?$HI_ANY_DEVICE_PATTERN\\s+$HI_POSTPOS_PATTERN" +
+            ")[,:\\s]+",
     )
 
     private val LEADING_ACTION_VERB_REGEX = Regex(
-        "(?i)^(?:open|launch|start|run|switch\\s+to)\\s+(?:the\\s+app\\s+|app\\s+|the\\s+)?"
+        "(?i)^(?:open|launch|start|run|switch\\s+to|go\\s+to|kholo|khol\\s+do)\\s+(?:(?:the\\s+)?(?:app|application)\\s+|the\\s+)?",
+    )
+
+    private val TRAILING_HI_VERB_REGEX = Regex(
+        "(?i)\\s+$HI_LAUNCH_VERB_SUFFIX_PATTERN$",
+    )
+
+    private val TRAILING_FILLER_REGEX = Regex(
+        "(?i)\\s+$FILLER_SUFFIX_PATTERN$",
     )
 
     private val TRAILING_APP_WORD_REGEX = Regex(
-        "(?i)\\s+(?:application|app)$"
+        "(?i)\\s+(?:application|app)$",
     )
 
-    fun cleanAppQuery(raw: String): String {
-        var clean = raw.trim()
-        clean = LEADING_DEVICE_AFFIX_REGEX.replace(clean, "").trim()
-        clean = TARGET_DEVICE_AFFIX_REGEX.replace(clean, "").trim()
-        clean = LEADING_ACTION_VERB_REGEX.replace(clean, "").trim()
-        clean = TARGET_DEVICE_AFFIX_REGEX.replace(clean, "").trim()
-        clean = TRAILING_APP_WORD_REGEX.replace(clean, "").trim()
-        return clean.trim()
+    private val OUTER_PUNCT_AND_QUOTES_CHARS = charArrayOf(
+        ' ', '\t', '\n', '\r', '.', '!', '?', ',', ';', ':',
+        '"', '\'', '\u201C', '\u201D', '\u2018', '\u2019', '`',
+    )
+
+    private fun trimOuterNoise(text: String): String {
+        return text.trim(*OUTER_PUNCT_AND_QUOTES_CHARS)
+            .replace(Regex("\\s{2,}"), " ")
+            .trim()
+    }
+
+    /**
+     * Extracts a clean app name from raw voice, text, PC command, or agent inputs.
+     * Iteratively strips outer quotes/punctuation, politeness/wake words, action verbs,
+     * English mobile/phone/Android/PC/device phrases, Hinglish phrases/verbs, and
+     * trailing filler words while preserving legitimate app names like "T-Mobile",
+     * "Mobile Legends", "PhonePe", and "Google Phone".
+     */
+    fun cleanAppQuery(raw: String, stripTrailingAppWord: Boolean = true): String {
+        var clean = trimOuterNoise(raw)
+        if (clean.isEmpty()) return ""
+
+        repeat(6) {
+            val prev = clean
+            clean = trimOuterNoise(clean)
+            clean = LEADING_WAKE_OR_POLITE_REGEX.replace(clean, "")
+            clean = trimOuterNoise(clean)
+            clean = LEADING_DEVICE_PREFIX_REGEX.replace(clean, "")
+            clean = trimOuterNoise(clean)
+            clean = LEADING_ACTION_VERB_REGEX.replace(clean, "")
+            clean = trimOuterNoise(clean)
+            clean = TRAILING_FILLER_REGEX.replace(clean, "")
+            clean = trimOuterNoise(clean)
+            clean = TRAILING_HI_VERB_REGEX.replace(clean, "")
+            clean = trimOuterNoise(clean)
+            clean = TARGET_DEVICE_SUFFIX_REGEX.replace(clean, "")
+            clean = trimOuterNoise(clean)
+            if (stripTrailingAppWord) {
+                clean = TRAILING_APP_WORD_REGEX.replace(clean, "")
+                clean = trimOuterNoise(clean)
+            }
+            if (clean == prev) return@repeat
+        }
+
+        return clean.trim(*OUTER_PUNCT_AND_QUOTES_CHARS)
+    }
+
+    /**
+     * Returns deduplicated sanitized candidates for installed-app lookup so names like
+     * "Cash App" match intact while "settings app on my phone" still resolves to "settings".
+     */
+    fun cleanAppQueryCandidates(raw: String): List<String> {
+        val preserveAppWord = cleanAppQuery(raw, stripTrailingAppWord = false)
+        val stripped = cleanAppQuery(raw, stripTrailingAppWord = true)
+        return buildList {
+            if (preserveAppWord.isNotBlank()) add(preserveAppWord)
+            if (stripped.isNotBlank() && none { it.equals(stripped, ignoreCase = true) }) {
+                add(stripped)
+            }
+        }
     }
 
     private val PC_SUFFIX_REGEX = Regex(
-        "(?i)\\s+(?:on|in|to|for)\\s+(?:the\\s+|my\\s+)?(?:pc|p\\.c\\.|computer|laptop|desktop|windows)\\s*$"
+        "(?i)\\s+(?:$EN_PREP_PATTERN\\s+(?:$EN_DET_PATTERN\\s+)?$EN_PC_DEVICE_PATTERN|(?:$HI_DET_PATTERN\\s+)?$EN_PC_DEVICE_PATTERN\\s+$HI_POSTPOS_PATTERN)\\s*[.!?\"']*\\s*$",
     )
 
     private val PC_PREFIX_REGEX = Regex(
-        "(?i)^(?:on|in)\\s+(?:the\\s+|my\\s+)?(?:pc|p\\.c\\.|computer|laptop|desktop|windows)[:\\s]+"
+        "(?i)^(?:$EN_PREP_PATTERN\\s+(?:$EN_DET_PATTERN\\s+)?$EN_PC_DEVICE_PATTERN|(?:$HI_DET_PATTERN\\s+)?$EN_PC_DEVICE_PATTERN\\s+$HI_POSTPOS_PATTERN)[,:\\s]+",
+    )
+
+    private val MOBILE_LEADING_PREFIX_REGEX = Regex(
+        "(?i)^(?:$EN_PREP_PATTERN\\s+(?:$EN_DET_PATTERN\\s+)?$EN_MOBILE_DEVICE_PATTERN|(?:$HI_DET_PATTERN\\s+)?$HI_MOBILE_DEVICE_PATTERN\\s+$HI_POSTPOS_PATTERN)[,:\\s]+",
     )
 
     fun stripPcTargetAffixes(query: String): String {
         var clean = query.trim()
-        clean = PC_SUFFIX_REGEX.replace(clean, "").trim()
-        clean = PC_PREFIX_REGEX.replace(clean, "").trim()
+        repeat(3) {
+            val prev = clean
+            clean = PC_SUFFIX_REGEX.replace(clean, "").trim()
+            clean = PC_PREFIX_REGEX.replace(clean, "").trim()
+            if (clean == prev) return@repeat
+        }
         return clean
+    }
+
+    /**
+     * Strips English and Hinglish mobile-target phrases (e.g. "in mobile", "on my phone",
+     * "in mobile app", "mobile me", "phone par", "locally") from full sentences, goals,
+     * and compound commands without altering bare words inside real app names or "here"
+     * inside conversational sentences.
+     */
+    fun stripMobileTargetPhrasesFromSentence(query: String): String {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return ""
+        var clean = MOBILE_LEADING_PREFIX_REGEX.replace(trimmed, "")
+        clean = MOBILE_OVERRIDE_INLINE_STRIP_REGEX.replace(clean, " ")
+            .replace(Regex("\\s{2,}"), " ")
+            .replace(Regex("\\s+([,.!?;:])"), "$1")
+            .trim()
+            .trimEnd(',', ';')
+            .trim()
+        return clean.ifBlank { trimmed }
     }
 
     private val KNOWN_WEB_URLS = mapOf(
@@ -520,9 +663,11 @@ object VyomCommandRegistry {
     fun stripMobileOverrideSuffix(query: String): String {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return ""
-        var cleaned = MOBILE_OVERRIDE_STRIP_REGEX.replace(trimmed, "").trim()
+        var cleaned = MOBILE_LEADING_PREFIX_REGEX.replace(trimmed, "").trim()
+        cleaned = MOBILE_OVERRIDE_STRIP_REGEX.replace(cleaned, "").trim()
         cleaned = MOBILE_OVERRIDE_INLINE_STRIP_REGEX.replace(cleaned, " ")
             .replace(Regex("\\s{2,}"), " ")
+            .replace(Regex("\\s+([,.!?;:])"), "$1")
             .trim()
             .trimEnd(',', '.', ';')
             .trim()

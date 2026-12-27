@@ -80,10 +80,11 @@ data class AgentPlannedStep(
     val normalizedY: Int? = null,
     val text: String = "",
     val appendText: Boolean = false,
+    val submit: Boolean = false,
     val direction: String = "DOWN",
     val navTarget: String = "BACK",
     val appName: String = "",
-    val waitMs: Long = 700L,
+    val waitMs: Long = 500L,
     val pcAction: String = "",
     val pcParamsJson: String = "{}",
     val reasoning: String = "",
@@ -99,6 +100,13 @@ data class AgentStepLogEntry(
     val outcome: String,
     val screenChanged: Boolean,
     val timestampMs: Long = System.currentTimeMillis(),
+    val observeMs: Long = 0L,
+    val planMs: Long = 0L,
+    val actMs: Long = 0L,
+    val settleMs: Long = 0L,
+    val visionUsed: Boolean = false,
+    val batchSize: Int = 1,
+    val recipeHit: Boolean = false,
 )
 
 data class AgentMissionState(
@@ -116,10 +124,28 @@ data class AgentMissionState(
     val lastSummary: String = "",
     val lastError: String = "",
     val isPcInitiated: Boolean = false,
+    val verifiedSuccess: Boolean = true,
+    val verificationNote: String = "",
     val startedAtMs: Long = 0L,
     val finishedAtMs: Long = 0L,
+    val recipeUsed: Boolean = false,
 ) {
     val isRunning: Boolean get() = status.isActive
+
+    val totalDurationMs: Long
+        get() = if (startedAtMs > 0L && finishedAtMs >= startedAtMs) finishedAtMs - startedAtMs else 0L
+
+    val totalVisionSteps: Int
+        get() = stepLog.count { it.visionUsed }
+
+    val zeroLlmSteps: Int
+        get() = stepLog.count { it.recipeHit }
+
+    val averagePlanMs: Long
+        get() {
+            val planned = stepLog.filter { it.planMs > 0L }
+            return if (planned.isEmpty()) 0L else planned.sumOf { it.planMs } / planned.size
+        }
 
     fun toStatusSummary(): String {
         return when (status) {
@@ -135,6 +161,14 @@ data class AgentMissionState(
     }
 }
 
+enum class AgentScreenKind {
+    APP,
+    PERMISSION_DIALOG,
+    POPUP_OVERLAY,
+    LOGIN_WALL,
+    EMPTY_SPLASH,
+}
+
 data class AgentObservationNode(
     val id: String,
     val label: String,
@@ -146,6 +180,9 @@ data class AgentObservationNode(
     val editable: Boolean = false,
     val scrollable: Boolean = false,
     val isPassword: Boolean = false,
+    val focused: Boolean = false,
+    val inViewport: Boolean = true,
+    val nearSearchIcon: Boolean = false,
 )
 
 data class AgentObservationSnapshot(
@@ -154,6 +191,10 @@ data class AgentObservationSnapshot(
     val screenHeight: Int,
     val nodes: List<AgentObservationNode>,
     val hasScreenshot: Boolean = false,
+    val keyboardVisible: Boolean = false,
+    val screenKind: AgentScreenKind = AgentScreenKind.APP,
+    val popupDismissLabel: String = "",
+    val screenshotThrottled: Boolean = false,
 ) {
     val uiSignature: String
         get() = AgentSafetyGuard.buildUiSignature(packageName, nodes)

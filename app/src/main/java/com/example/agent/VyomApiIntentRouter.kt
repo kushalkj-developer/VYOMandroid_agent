@@ -123,8 +123,8 @@ object VyomApiIntentRouter {
     private const val TAG = "VyomApiIntentRouter"
     private const val PRIMARY_MODEL = "gemini-4-hydrogen"
     private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-    private const val PRIMARY_TIMEOUT_MS = 18_000L
-    private const val FALLBACK_TIMEOUT_MS = 22_000L
+    private const val PRIMARY_TIMEOUT_MS = 7_000L
+    private const val FALLBACK_TIMEOUT_MS = 8_000L
 
     /**
      * Strict 1-word / instant device-control whitelist that bypasses the AI brain

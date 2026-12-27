@@ -10,6 +10,7 @@ import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestOptions
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
@@ -1203,6 +1204,145 @@ class JarvisAssistantRepository(
                 }
             }
             accumulated.toString()
+        }
+    }
+
+    private val fastAgentStepSchema: Schema by lazy {
+        val actionProps = mapOf(
+            "action" to Schema.enumeration(
+                values = listOf(
+                    "tap_node",
+                    "tap_xy",
+                    "double_tap_xy",
+                    "long_press_xy",
+                    "type_text",
+                    "scroll",
+                    "open_app",
+                    "global_nav",
+                    "wait",
+                    "delegate_pc",
+                    "ask_user",
+                    "done",
+                    "fail",
+                ),
+            ),
+            "node_id" to Schema.string(),
+            "target_label" to Schema.string(),
+            "x" to Schema.integer(),
+            "y" to Schema.integer(),
+            "text" to Schema.string(),
+            "submit" to Schema.boolean(),
+            "append" to Schema.boolean(),
+            "direction" to Schema.enumeration(values = listOf("DOWN", "UP", "LEFT", "RIGHT")),
+            "nav_target" to Schema.enumeration(values = listOf("HOME", "BACK", "RECENTS", "NOTIFICATIONS", "QUICK_SETTINGS")),
+            "app" to Schema.string(),
+            "wait_ms" to Schema.integer(),
+            "pc_action" to Schema.string(),
+            "pc_params" to Schema.string(),
+            "risk" to Schema.enumeration(values = listOf("low", "high")),
+            "badge" to Schema.string(),
+            "reasoning" to Schema.string(),
+            "message" to Schema.string(),
+        )
+        val optionalActionProps = actionProps.keys.filterNot { it == "action" }
+        val stepObjSchema = Schema.obj(
+            properties = actionProps,
+            optionalProperties = optionalActionProps,
+        )
+        Schema.obj(
+            properties = actionProps + mapOf(
+                "actions" to Schema.array(
+                    items = stepObjSchema,
+                    description = "Optional ordered batch of 1 to 3 safe actions.",
+                ),
+            ),
+            optionalProperties = actionProps.keys.toList() + "actions",
+        )
+    }
+
+    private val fastAgentSystemPrompt =
+        "You are VYOM mobile operator agent. Pick the fastest reliable Android UI action " +
+            "(or up to 3 safe chained actions via \"actions\":[...]) as raw JSON only. Keep reasoning brief. No markdown."
+
+    private val fastAgentPlannerModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = fastAgentStepSchema
+                maxOutputTokens = 1024
+                temperature = 0.1f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            systemInstruction = content {
+                text(fastAgentSystemPrompt)
+            },
+        )
+    }
+
+    /**
+     * Ultra-low-latency planner call for the autonomous cursor agent loop.
+     * Bypasses persona, memory, history, and search grounding overhead so steps
+     * execute at Operator speed—both for Firebase AI Logic and custom REST API keys.
+     */
+    suspend fun planAgentStepFast(
+        prompt: String,
+        bitmap: Bitmap? = null,
+        timeoutMs: Long = 8_500L,
+    ): String? {
+        val customKey = try {
+            resolveActiveCustomKey()
+        } catch (_: Exception) {
+            null
+        }
+        if (customKey != null) {
+            val fastModelId = resolvedBuiltInFastModelName()
+            val restReply = GeminiDirectRestClient.generateAgentJsonFast(
+                apiKey = customKey,
+                modelName = fastModelId,
+                systemInstruction = fastAgentSystemPrompt,
+                prompt = prompt,
+                attachedBitmap = bitmap,
+                maxOutputTokens = 1024,
+                timeoutMs = timeoutMs.toInt().coerceIn(4_000, 15_000),
+            )
+            if (!restReply.isNullOrBlank()) {
+                return restReply
+            }
+            Log.w(TAG, "Fast REST agent planner unavailable on $fastModelId; falling back to routed stream")
+            return null
+        }
+
+        return try {
+            withTimeout(timeoutMs) {
+                val input = if (bitmap != null) {
+                    content {
+                        image(bitmap)
+                        text(prompt)
+                    }
+                } else {
+                    content {
+                        text(prompt)
+                    }
+                }
+                val sb = StringBuilder()
+                fastAgentPlannerModel.generateContentStream(input).collect { chunk ->
+                    chunk.text?.let { sb.append(it) }
+                }
+                sb.toString().trim().takeIf { it.isNotEmpty() }
+            }
+        } catch (ce: CancellationException) {
+            if (ce is TimeoutCancellationException) {
+                Log.w(TAG, "Fast agent planner timed out after ${timeoutMs}ms")
+                null
+            } else {
+                throw ce
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Fast agent planner unavailable (${e.message}), falling back to routed stream")
+            null
         }
     }
 }

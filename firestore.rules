@@ -140,6 +140,13 @@ service cloud.firestore {
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    match /developers/{userId} {
+      // Server/Console-managed role allowlist only: no passwords, no listing, no client writes.
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
     match /users/{userId}/profile/{docId} {
       allow get, list: if isOwner(userId);
       allow create: if isOwner(userId) &&

@@ -760,4 +760,7 @@ private fun themeDescriptionRes(mode: OrbThemeMode): Int = when (mode) {
     OrbThemeMode.ARC_CYAN -> R.string.appearance_theme_cyan_desc
     OrbThemeMode.STEALTH_EMERALD -> R.string.appearance_theme_emerald_desc
     OrbThemeMode.CRIMSON_LOCKDOWN -> R.string.appearance_theme_crimson_desc
+    OrbThemeMode.TITANIUM_CYBERPUNK -> R.string.appearance_theme_cyberpunk_desc
+    OrbThemeMode.DEEP_SPACE_MIDNIGHT -> R.string.appearance_theme_deep_space_desc
+    OrbThemeMode.STUDIO_SLATE -> R.string.appearance_theme_slate_desc
 }

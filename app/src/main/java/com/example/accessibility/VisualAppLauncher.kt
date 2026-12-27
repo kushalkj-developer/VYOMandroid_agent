@@ -1,6 +1,8 @@
 package com.example.accessibility
 
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 data class VisualLaunchResult(
@@ -27,7 +29,11 @@ object VisualAppLauncher {
         badgePrefix: String = "",
         ownPackageName: String = service.packageName,
     ): VisualLaunchResult {
-        val displayLabel = (resolvedLabel ?: rawQuery).trim().ifBlank { rawQuery.trim() }
+        val cleanedRaw = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawQuery)
+        val cleanedResolved = resolvedLabel?.let { com.example.hub.VyomCommandRegistry.cleanAppQuery(it) }
+        val displayLabel = (cleanedResolved?.takeIf { it.isNotBlank() }
+            ?: resolvedLabel?.trim()?.takeIf { it.isNotBlank() }
+            ?: cleanedRaw).ifBlank { rawQuery.trim() }
         val candidateQueries = buildCandidateQueries(rawQuery, resolvedLabel)
         if (candidateQueries.isEmpty()) {
             return VisualLaunchResult(false, displayLabel, "No app name provided.", "EMPTY APP NAME")
@@ -43,14 +49,14 @@ object VisualAppLauncher {
             targetX = w * 0.5f,
             targetY = h * 0.90f,
             badge = homeBadge,
-            durationMs = 200L,
+            durationMs = 100L,
         )
         val wentHome = service.runGlobalShortcut(GlobalNavTarget.HOME).success
         if (!wentHome) {
             AgentCursorController.showTransientAction(
                 badge = "HOME FAILED",
                 isAlert = true,
-                autoHideMs = 2400L,
+                autoHideMs = 2000L,
             )
             return VisualLaunchResult(
                 success = false,
@@ -59,7 +65,7 @@ object VisualAppLauncher {
                 stepTag = "HOME FAILED",
             )
         }
-        delay(500L)
+        delay(260L)
 
         // Ensure launcher settled
         if (ScreenControlBus.abortAllRequested) return abortedResult(displayLabel)
@@ -86,16 +92,20 @@ object VisualAppLauncher {
                 val sx = w * 0.82f
                 val ex = w * 0.18f
                 val sy = h * 0.48f
-                service.performRawSwipe(sx, sy, ex, sy, durationMs = 280L)
-                AgentCursorController.swipeVisual(
-                    startX = sx,
-                    startY = sy,
-                    endX = ex,
-                    endY = sy,
-                    badge = pageBadge,
-                    durationMs = 280L,
-                )
-                delay(400L)
+                coroutineScope {
+                    launch { service.performRawSwipe(sx, sy, ex, sy, durationMs = 150L) }
+                    launch {
+                        AgentCursorController.swipeVisual(
+                            startX = sx,
+                            startY = sy,
+                            endX = ex,
+                            endY = sy,
+                            badge = pageBadge,
+                            durationMs = 150L,
+                        )
+                    }
+                }
+                delay(200L)
             }
         }
 
@@ -104,22 +114,28 @@ object VisualAppLauncher {
         // Step 2: Swipe up to open the App Drawer
         val drawerBadge = "${badgePrefix}APP DRAWER"
         ScreenControlBus.publishStep(drawerBadge)
-        service.performRawSwipe(
-            startX = w * 0.5f,
-            startY = h * 0.78f,
-            endX = w * 0.5f,
-            endY = h * 0.24f,
-            durationMs = 300L,
-        )
-        AgentCursorController.swipeVisual(
-            startX = w * 0.5f,
-            startY = h * 0.78f,
-            endX = w * 0.5f,
-            endY = h * 0.24f,
-            badge = drawerBadge,
-            durationMs = 300L,
-        )
-        delay(520L)
+        coroutineScope {
+            launch {
+                service.performRawSwipe(
+                    startX = w * 0.5f,
+                    startY = h * 0.78f,
+                    endX = w * 0.5f,
+                    endY = h * 0.24f,
+                    durationMs = 170L,
+                )
+            }
+            launch {
+                AgentCursorController.swipeVisual(
+                    startX = w * 0.5f,
+                    startY = h * 0.78f,
+                    endX = w * 0.5f,
+                    endY = h * 0.24f,
+                    badge = drawerBadge,
+                    durationMs = 170L,
+                )
+            }
+        }
+        delay(280L)
 
         // Step 3: Search / scroll down through the App Drawer
         var prevDrawerSig = ""
@@ -140,22 +156,28 @@ object VisualAppLauncher {
             if (scrollIdx < MAX_DRAWER_SCROLLS) {
                 val scanBadge = "${badgePrefix}FINDING ${displayLabel.uppercase(Locale.US).take(12)}"
                 ScreenControlBus.publishStep(scanBadge)
-                service.performRawSwipe(
-                    startX = w * 0.5f,
-                    startY = h * 0.72f,
-                    endX = w * 0.5f,
-                    endY = h * 0.28f,
-                    durationMs = 260L,
-                )
-                AgentCursorController.swipeVisual(
-                    startX = w * 0.5f,
-                    startY = h * 0.72f,
-                    endX = w * 0.5f,
-                    endY = h * 0.28f,
-                    badge = scanBadge,
-                    durationMs = 260L,
-                )
-                delay(380L)
+                coroutineScope {
+                    launch {
+                        service.performRawSwipe(
+                            startX = w * 0.5f,
+                            startY = h * 0.72f,
+                            endX = w * 0.5f,
+                            endY = h * 0.28f,
+                            durationMs = 150L,
+                        )
+                    }
+                    launch {
+                        AgentCursorController.swipeVisual(
+                            startX = w * 0.5f,
+                            startY = h * 0.72f,
+                            endX = w * 0.5f,
+                            endY = h * 0.28f,
+                            badge = scanBadge,
+                            durationMs = 150L,
+                        )
+                    }
+                }
+                delay(180L)
             }
         }
 
@@ -170,19 +192,19 @@ object VisualAppLauncher {
                 targetX = drawerSearch.centerX.toFloat(),
                 targetY = drawerSearch.centerY.toFloat(),
                 badge = searchBadge,
-                durationMs = 220L,
+                durationMs = 110L,
                 clickRipple = true,
                 typing = true,
             )
             service.tapSnapshotNode(drawerSearch, showHighlight = true)
-            delay(280L)
+            delay(140L)
             service.typeText(
                 text = displayLabel,
                 append = false,
                 preferSearchBox = true,
                 showHighlight = false,
             )
-            delay(500L)
+            delay(280L)
 
             val searchResults = service.snapshotUiTree().filter { it.width > 0 && it.height > 0 }
             // Avoid tapping the search EditText itself when matching icon labels
@@ -195,7 +217,7 @@ object VisualAppLauncher {
         AgentCursorController.showTransientAction(
             badge = "ICON NOT FOUND",
             isAlert = true,
-            autoHideMs = 2500L,
+            autoHideMs = 2200L,
         )
         return VisualLaunchResult(
             success = false,
@@ -217,7 +239,7 @@ object VisualAppLauncher {
             targetX = iconNode.centerX.toFloat(),
             targetY = iconNode.centerY.toFloat(),
             badge = openBadge,
-            durationMs = 260L,
+            durationMs = 110L,
             clickRipple = true,
         )
         val tapped = service.tapSnapshotNode(iconNode, showHighlight = true)
@@ -239,14 +261,14 @@ object VisualAppLauncher {
     }
 
     fun buildCandidateQueries(rawQuery: String, resolvedLabel: String?): List<String> {
-        val cleaned = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawQuery).ifBlank { rawQuery }
+        val cleanedCandidates = com.example.hub.VyomCommandRegistry.cleanAppQueryCandidates(rawQuery)
         return buildList {
             resolvedLabel?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
-            cleaned.trim().takeIf { it.isNotEmpty() }?.let { q ->
-                if (none { it.equals(q, ignoreCase = true) }) add(q)
+            cleanedCandidates.forEach { q ->
+                if (q.isNotBlank() && none { it.equals(q, ignoreCase = true) }) add(q)
             }
-            rawQuery.trim().takeIf { it.isNotEmpty() }?.let { q ->
-                if (none { it.equals(q, ignoreCase = true) }) add(q)
+            if (isEmpty()) {
+                rawQuery.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
             }
         }
     }

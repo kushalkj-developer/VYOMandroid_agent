@@ -17,6 +17,23 @@ enum class NudgeDistance(val label: String, val screenFraction: Float) {
     FAR("Far", 0.38f),
 }
 
+data class CursorPermissionPrompt(
+    val id: String,
+    val title: String = "PERMIT?",
+    val allowLabel: String = "YES",
+    val denyLabel: String = "NO",
+)
+
+data class CursorPermissionAnchor(
+    val boxLeft: Int,
+    val boxTop: Int,
+    val placedAbove: Boolean,
+    val connectorStartX: Float,
+    val connectorStartY: Float,
+    val connectorEndX: Float,
+    val connectorEndY: Float,
+)
+
 data class AgentCursorState(
     val x: Float = 540f,
     val y: Float = 1100f,
@@ -37,6 +54,7 @@ data class AgentCursorState(
     val pulseToken: Long = 0L,
     val glideDurationMs: Long = 0L,
     val trackpadSensitivity: Float = AgentCursorController.DEFAULT_TRACKPAD_SENSITIVITY,
+    val permissionPrompt: CursorPermissionPrompt? = null,
 )
 
 /**
@@ -59,6 +77,15 @@ object AgentCursorController {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoHideRunnable: Runnable? = null
     private var clickResetRunnable: Runnable? = null
+
+    private data class PermissionCallbacks(
+        val id: String,
+        val onAllow: () -> Unit,
+        val onDeny: () -> Unit,
+    )
+
+    private val activePermissionCallbacks =
+        java.util.concurrent.atomic.AtomicReference<PermissionCallbacks?>(null)
 
     private val _state = MutableStateFlow(AgentCursorState())
     val state: StateFlow<AgentCursorState> = _state.asStateFlow()
@@ -167,7 +194,7 @@ object AgentCursorController {
             ScreenControlBus.currentService()?.refreshAgentCursor()
         } else {
             _state.update { st ->
-                val keepVisible = st.manualCursorEnabled
+                val keepVisible = st.manualCursorEnabled || st.permissionPrompt != null
                 st.copy(
                     isPinnedByAgent = false,
                     isReticleVisible = keepVisible,
@@ -178,6 +205,91 @@ object AgentCursorController {
                 )
             }
             ScreenControlBus.currentService()?.refreshAgentCursor()
+        }
+    }
+
+    /**
+     * Shows a touchable YES/NO permission box physically connected above the MK.II Agent Cursor.
+     * Auto-shows and pins the reticle until resolved or cleared.
+     */
+    fun showPermissionPrompt(
+        id: String,
+        title: String = "PERMIT?",
+        allowLabel: String = "YES",
+        denyLabel: String = "NO",
+        onAllow: () -> Unit,
+        onDeny: () -> Unit,
+    ) {
+        val cleanId = id.trim().ifBlank { "default_permission" }
+        val cleanTitle = title.trim().uppercase(Locale.US).take(22).ifBlank { "PERMIT?" }
+        val cleanAllow = allowLabel.trim().uppercase(Locale.US).take(10).ifBlank { "YES" }
+        val cleanDeny = denyLabel.trim().uppercase(Locale.US).take(10).ifBlank { "NO" }
+        activePermissionCallbacks.set(
+            PermissionCallbacks(id = cleanId, onAllow = onAllow, onDeny = onDeny),
+        )
+        cancelAutoHide()
+        _state.update { st ->
+            val w = st.screenWidth.coerceAtLeast(100)
+            val h = st.screenHeight.coerceAtLeast(100)
+            val cx = if (st.x <= 1f || st.x >= w - 1f) w * 0.5f else st.x
+            val cy = if (st.y <= 1f || st.y >= h - 1f) h * 0.52f else st.y
+            val (clampedX, clampedY) = clampToScreen(cx, cy, w, h)
+            st.copy(
+                x = clampedX,
+                y = clampedY,
+                isReticleVisible = true,
+                actionBadge = cleanTitle,
+                badgeExpiresAtMs = 0L,
+                isAlertTone = true,
+                isClicking = false,
+                isDraggingOrScrolling = false,
+                isTyping = false,
+                permissionPrompt = CursorPermissionPrompt(
+                    id = cleanId,
+                    title = cleanTitle,
+                    allowLabel = cleanAllow,
+                    denyLabel = cleanDeny,
+                ),
+            )
+        }
+        ScreenControlBus.currentService()?.refreshAgentCursor()
+    }
+
+    /**
+     * Resolves and dismisses the active permission box (invoked by overlay button tap or voice).
+     * Guarantees the callback fires at most once.
+     */
+    fun resolvePermission(allowed: Boolean): Boolean {
+        val callbacks = activePermissionCallbacks.getAndSet(null)
+        val currentPrompt = _state.value.permissionPrompt
+        if (callbacks == null && currentPrompt == null) return false
+        clearPermissionPromptStateOnly()
+        ScreenControlBus.currentService()?.refreshAgentCursor()
+        if (callbacks != null) {
+            if (allowed) callbacks.onAllow() else callbacks.onDeny()
+        }
+        return true
+    }
+
+    fun clearPermissionPrompt(id: String? = null) {
+        val currentPrompt = _state.value.permissionPrompt
+        val currentCb = activePermissionCallbacks.get()
+        if (id != null && currentPrompt?.id != id && currentCb?.id != id) return
+        if (currentPrompt == null && currentCb == null) return
+        activePermissionCallbacks.set(null)
+        clearPermissionPromptStateOnly()
+        ScreenControlBus.currentService()?.refreshAgentCursor()
+    }
+
+    private fun clearPermissionPromptStateOnly() {
+        _state.update { st ->
+            val keepVisible = st.manualCursorEnabled || st.isPinnedByAgent
+            st.copy(
+                permissionPrompt = null,
+                isAlertTone = false,
+                isReticleVisible = keepVisible,
+                actionBadge = if (keepVisible && st.actionBadge == st.permissionPrompt?.title) "" else if (keepVisible) st.actionBadge else "",
+            )
         }
     }
 
@@ -391,7 +503,11 @@ object AgentCursorController {
             mainHandler.postDelayed(resetTask, 210L)
         }
 
-        if (!_state.value.manualCursorEnabled && !_state.value.isPinnedByAgent && autoHideMs > 0L) {
+        if (!_state.value.manualCursorEnabled &&
+            !_state.value.isPinnedByAgent &&
+            _state.value.permissionPrompt == null &&
+            autoHideMs > 0L
+        ) {
             scheduleAutoHide(autoHideMs)
         }
     }
@@ -399,7 +515,7 @@ object AgentCursorController {
     fun hideReticleOnly() {
         cancelAutoHide()
         _state.update { st ->
-            val keep = st.manualCursorEnabled || st.isPinnedByAgent
+            val keep = st.manualCursorEnabled || st.isPinnedByAgent || st.permissionPrompt != null
             st.copy(
                 isReticleVisible = keep,
                 isDraggingOrScrolling = false,
@@ -415,7 +531,7 @@ object AgentCursorController {
         cancelAutoHide()
         val task = Runnable {
             _state.update { st ->
-                if (st.manualCursorEnabled || st.isPinnedByAgent) {
+                if (st.manualCursorEnabled || st.isPinnedByAgent || st.permissionPrompt != null) {
                     st.copy(
                         isDraggingOrScrolling = false,
                         isTyping = false,
@@ -474,5 +590,67 @@ object AgentCursorController {
             else -> currentY
         }
         return clampToScreen(targetX, targetY, w, h)
+    }
+
+    /**
+     * Pure geometry helper anchoring the floating permission YES/NO box directly above
+     * the MK.II cursor reticle (flipping below if near the top edge) and computing the
+     * connector stem endpoints drawn on ScreenOverlayHudView.
+     */
+    fun computePermissionBoxAnchor(
+        cursorX: Float,
+        cursorY: Float,
+        boxWidthPx: Int,
+        boxHeightPx: Int,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        density: Float = 1f,
+    ): CursorPermissionAnchor {
+        val d = density.coerceAtLeast(1f)
+        val sw = screenWidthPx.coerceAtLeast(100)
+        val sh = screenHeightPx.coerceAtLeast(100)
+        val bw = boxWidthPx.coerceAtLeast((96f * d).roundToInt())
+        val bh = boxHeightPx.coerceAtLeast((48f * d).roundToInt())
+        val edgeMargin = (8f * d).roundToInt()
+        val topSafeMargin = (36f * d).roundToInt()
+        val stemGap = (40f * d).roundToInt()
+        val reticleOffset = 22f * d
+
+        val desiredLeft = (cursorX - bw / 2f).roundToInt()
+        val maxLeft = (sw - bw - edgeMargin).coerceAtLeast(edgeMargin)
+        val clampedLeft = desiredLeft.coerceIn(edgeMargin, maxLeft)
+
+        val aboveTop = (cursorY - stemGap - bh).roundToInt()
+        val placeAbove = aboveTop >= topSafeMargin
+        val maxTop = (sh - bh - edgeMargin).coerceAtLeast(edgeMargin)
+        val clampedTop = if (placeAbove) {
+            aboveTop.coerceIn(edgeMargin, maxTop)
+        } else {
+            (cursorY + stemGap).roundToInt().coerceIn(edgeMargin, maxTop)
+        }
+
+        val boxAnchorX = cursorX.coerceIn(
+            (clampedLeft + (16f * d)).coerceAtMost(clampedLeft + bw - (16f * d)),
+            (clampedLeft + bw - (16f * d)).coerceAtLeast(clampedLeft + (16f * d)),
+        )
+        val connectorStartY = if (placeAbove) {
+            (cursorY - reticleOffset).coerceAtLeast(0f)
+        } else {
+            (cursorY + reticleOffset).coerceAtMost(sh.toFloat())
+        }
+        val connectorEndY = if (placeAbove) {
+            (clampedTop + bh).toFloat()
+        } else {
+            clampedTop.toFloat()
+        }
+        return CursorPermissionAnchor(
+            boxLeft = clampedLeft,
+            boxTop = clampedTop,
+            placedAbove = placeAbove,
+            connectorStartX = cursorX.coerceIn(0f, sw.toFloat()),
+            connectorStartY = connectorStartY,
+            connectorEndX = boxAnchorX,
+            connectorEndY = connectorEndY,
+        )
     }
 }

@@ -41,6 +41,21 @@ object AgentSafetyGuard {
         "post",
         "publish",
         "call",
+        "bhej",
+        "bhejo",
+        "bhej do",
+        "pay karo",
+        "payment karo",
+        "order karo",
+        "confirm karo",
+        "delete karo",
+        "hatao",
+        "hata do",
+        "post karo",
+        "call karo",
+        "transfer karo",
+        "recharge karo",
+        "upi pay",
     )
 
     private val DESTRUCTIVE_PC_ACTIONS = setOf(
@@ -56,12 +71,46 @@ object AgentSafetyGuard {
         RegexOption.IGNORE_CASE,
     )
 
+    private val HARD_DESTRUCTIVE_OR_PAYMENT_REGEX = Regex(
+        """(?i)\b(?:pay|payment|pay\s*karo|payment\s*karo|upi\s*pay|buy\s+now|place\s+order|confirm\s+order|order\s*karo|checkout|check\s*out|submit\s+payment|send\s+money|transfer|transfer\s*karo|delete|delete\s*karo|uninstall|factory\s+reset|wipe|format|bhej|bhejo|bhej\s+do|confirm\s+karo)\b""",
+    )
+
+    private val CREDENTIAL_OR_SECRET_REGEX = Regex(
+        """(?i)\b(?:password|passcode|otp|cvv|pin|upi\s*pin)\b""",
+    )
+
+    private val SEARCH_FIELD_HINT_REGEX = Regex(
+        """(?i)\b(?:search|query|filter|find|omnibox|address[\s_]*bar|url[\s_]*bar|lookup)\b""",
+    )
+
+    private val COMPOSING_OR_COMMIT_HINT_REGEX = Regex(
+        """(?i)\b(?:send\s*(?:now|message|email|mail|money)|compose|recipient|reply|message[\s_]*box|chat[\s_]*input|email[\s_]*body|pay|payment|amount|upi|pin|otp|password|transfer|delete|remove|uninstall|checkout|place\s*order|confirm\s*order|bhej|post\s*karo)\b""",
+    )
+
+    private val READONLY_CALL_TAB_REGEX = Regex(
+        """(?i)\b(?:call\s+history|call\s+log|call\s+logs|missed\s+calls?|recent\s+calls?|blocked\s+calls?)\b""",
+    )
+
+    private val OUTBOUND_COMMS_PACKAGES = setOf(
+        "com.whatsapp",
+        "com.whatsapp.w4b",
+        "com.google.android.gm",
+        "com.microsoft.office.outlook",
+        "com.google.android.apps.messaging",
+        "com.samsung.android.messaging",
+        "org.telegram.messenger",
+        "com.Slack",
+        "com.discord",
+        "com.instagram.android",
+        "com.twitter.android",
+    )
+
     private val OUTBOUND_MESSAGE_OR_EMAIL_REGEX = Regex(
-        """(?i)\b(?:send\s+(?:an?\s+)?(?:email|e-mail|mail|message|msg|sms|text|whatsapp|dm|reply)|email\s+(?:to\s+)?[a-z0-9@._\-]+|mail\s+to\s+[a-z0-9@._\-]+|text\s+[a-z0-9]+\s+(?:saying|that|:)|whatsapp\s+(?:message\s+)?to\s+[a-z0-9]+|message\s+[a-z0-9]+\s+(?:saying|that|on\s+whatsapp|on\s+sms|:))\b""",
+        """(?i)\b(?:send\s+(?:an?\s+)?(?:email|e-mail|mail|message|msg|sms|text|whatsapp|dm|reply)|email\s+(?:to\s+)?[a-z0-9@._\-]+|mail\s+to\s+[a-z0-9@._\-]+|text\s+[a-z0-9]+\s+(?:saying|that|:)|whatsapp\s+(?:message\s+)?to\s+[a-z0-9]+|message\s+[a-z0-9]+\s+(?:saying|that|on\s+whatsapp|on\s+sms|:)|(?:msg|message|mail|email|whatsapp)\s+(?:bhej|bhejo|bhej\s+do|kar|karo)|[a-z0-9]+\s+ko\s+(?:msg|message|mail|email|whatsapp)\s+(?:bhej|bhejo|bhej\s+do|kar|karo))\b""",
     )
 
     private val SEND_BUTTON_HINT_REGEX = Regex(
-        """(?i)\b(?:send|email|mail|sms|whatsapp|reply|submit\s+message)\b""",
+        """(?i)\b(?:send|email|mail|sms|whatsapp|reply|submit\s+message|bhej|bhejo|bhej\s+do)\b""",
     )
 
     private val MARKDOWN_FENCE_REGEX = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
@@ -83,11 +132,22 @@ object AgentSafetyGuard {
     }
 
     /**
-     * Classifies whether a planned agent step must pause for explicit user confirmation.
-     * Combines the LLM's declared risk with deterministic keyword & PC-action checks so
-     * safety never depends solely on the model.
+     * Backward-compatible 1-arg overload for callers/tests without snapshot context.
      */
-    fun classifyRisk(step: AgentPlannedStep): AgentRiskLevel {
+    fun classifyRisk(step: AgentPlannedStep): AgentRiskLevel =
+        classifyRisk(step = step, activePackage = "", obs = null)
+
+    /**
+     * Context-aware safety classifier. Evaluates actual UI target metadata (`targetLabel`,
+     * matched accessibility node `label`/`resourceId`, `badge`, package context) instead of
+     * model narration (`step.reasoning`) or benign search queries, preventing false pauses
+     * on searches while enforcing confirmation on commits, payments, deletes, and outbound sends.
+     */
+    fun classifyRisk(
+        step: AgentPlannedStep,
+        activePackage: String = "",
+        obs: AgentObservationSnapshot? = null,
+    ): AgentRiskLevel {
         if (step.declaredRisk == AgentRiskLevel.HIGH_RISK) {
             return AgentRiskLevel.HIGH_RISK
         }
@@ -103,21 +163,85 @@ object AgentSafetyGuard {
         }
         if (step.action == AgentActionType.DELEGATE_PC) {
             val pcAct = step.pcAction.trim().lowercase(Locale.US)
-            if (pcAct in DESTRUCTIVE_PC_ACTIONS) return AgentRiskLevel.HIGH_RISK
+            return if (pcAct in DESTRUCTIVE_PC_ACTIONS) AgentRiskLevel.HIGH_RISK else AgentRiskLevel.LOW
         }
-        val combined = listOf(step.targetLabel, step.badge, step.text, step.reasoning)
-            .joinToString(" ")
-            .trim()
-        return if (combined.isNotEmpty() && HIGH_RISK_PHRASE_REGEX.containsMatchIn(combined)) {
+
+        val matchedNode = resolveMatchedNode(step, obs)
+        val rawResTail = matchedNode?.resourceId
+            ?.substringAfterLast('/')
+            ?.replace(Regex("""([a-z])([A-Z])"""), "$1 $2")
+            ?.replace(Regex("""[_.\-]+"""), " ")
+            ?.trim()
+            .orEmpty()
+
+        val targetSurface = listOf(
+            step.targetLabel,
+            matchedNode?.label.orEmpty(),
+            rawResTail,
+            step.badge,
+        ).filter { it.isNotBlank() }.joinToString(" ").trim()
+
+        val isSearchContext = (matchedNode?.nearSearchIcon == true || SEARCH_FIELD_HINT_REGEX.containsMatchIn(targetSurface)) &&
+            !COMPOSING_OR_COMMIT_HINT_REGEX.containsMatchIn(targetSurface)
+
+        if (step.action == AgentActionType.TYPE_TEXT) {
+            if (matchedNode?.isPassword == true) return AgentRiskLevel.HIGH_RISK
+            // Typing into a search bar (e.g. "how to send email" or "best buy") is always safe.
+            if (isSearchContext) return AgentRiskLevel.LOW
+            if (CREDENTIAL_OR_SECRET_REGEX.containsMatchIn(targetSurface)) return AgentRiskLevel.HIGH_RISK
+            if (step.submit && isOutboundCommsPackage(activePackage)) return AgentRiskLevel.HIGH_RISK
+            if (targetSurface.isNotEmpty() && COMPOSING_OR_COMMIT_HINT_REGEX.containsMatchIn(targetSurface) && step.submit) {
+                return AgentRiskLevel.HIGH_RISK
+            }
+            if (HARD_DESTRUCTIVE_OR_PAYMENT_REGEX.containsMatchIn(targetSurface)) {
+                return AgentRiskLevel.HIGH_RISK
+            }
+            return AgentRiskLevel.LOW
+        }
+
+        // Tap / Double-tap / Long-press: check actual target UI element surface (NOT step.reasoning).
+        if (targetSurface.isEmpty()) return AgentRiskLevel.LOW
+        if (isSearchContext && !HARD_DESTRUCTIVE_OR_PAYMENT_REGEX.containsMatchIn(targetSurface)) {
+            return AgentRiskLevel.LOW
+        }
+        val sanitizedForCallTab = if (READONLY_CALL_TAB_REGEX.containsMatchIn(targetSurface)) {
+            READONLY_CALL_TAB_REGEX.replace(targetSurface, " ")
+        } else {
+            targetSurface
+        }
+        return if (sanitizedForCallTab.isNotBlank() && HIGH_RISK_PHRASE_REGEX.containsMatchIn(sanitizedForCallTab)) {
             AgentRiskLevel.HIGH_RISK
         } else {
             AgentRiskLevel.LOW
         }
     }
 
+    private fun resolveMatchedNode(step: AgentPlannedStep, obs: AgentObservationSnapshot?): AgentObservationNode? {
+        val nodes = obs?.nodes ?: return null
+        if (step.nodeId.isNotBlank()) {
+            nodes.firstOrNull { it.id == step.nodeId }?.let { return it }
+        }
+        if (step.targetLabel.isNotBlank()) {
+            nodes.firstOrNull { it.label.equals(step.targetLabel, ignoreCase = true) }?.let { return it }
+        }
+        return null
+    }
+
+    private fun isOutboundCommsPackage(packageName: String): Boolean {
+        val clean = packageName.trim().lowercase(Locale.US)
+        if (clean.isEmpty()) return false
+        return OUTBOUND_COMMS_PACKAGES.any { pkg ->
+            val p = pkg.lowercase(Locale.US)
+            clean == p || clean.startsWith("$p.")
+        }
+    }
+
     fun isOutboundMessageOrEmailCommand(rawText: String): Boolean {
         val clean = rawText.trim()
         if (clean.isEmpty()) return false
+        if (Regex("""(?i)^(?:how|what|why|when|where|can\s+you\s+explain|search(?:\s+for)?)\b""").containsMatchIn(clean)) {
+            return false
+        }
         return OUTBOUND_MESSAGE_OR_EMAIL_REGEX.containsMatchIn(clean)
     }
 
@@ -135,12 +259,16 @@ object AgentSafetyGuard {
                 "Allow VYOM Agent to run PC command \"${step.pcAction.ifBlank { "action" }}\"? ${step.reasoning.take(90)}"
             }
             AgentActionType.TYPE_TEXT -> {
-                "Allow VYOM Agent to type \"${step.text.take(40)}\" in $appPart?"
+                val target = step.targetLabel.ifBlank { appPart }
+                if (step.submit) {
+                    "Please verify before submitting \"${step.text.take(40)}\" in $target. Can I send?"
+                } else {
+                    "Allow VYOM Agent to type \"${step.text.take(40)}\" in $appPart?"
+                }
             }
             else -> {
                 val target = step.targetLabel.ifBlank { step.badge.ifBlank { "this action" } }
-                val combined = "$target ${step.reasoning}"
-                if (SEND_BUTTON_HINT_REGEX.containsMatchIn(combined)) {
+                if (SEND_BUTTON_HINT_REGEX.containsMatchIn(target)) {
                     "Please verify before sending \"$target\" in $appPart. Can I send?"
                 } else {
                     "Safety pause: confirm \"$target\" on $appPart?"
@@ -162,14 +290,85 @@ object AgentSafetyGuard {
         return "${packageName.lowercase(Locale.US)}::$keyNodes"
     }
 
+    private val FAST_OPEN_APP_REGEX = Regex(
+        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)(?:\s*,\s*|\s+and\s+(?:then\s+)?(?:locate|find|tap|click|type|search|ask|check|play|scroll|draft|open|press|go|look|read|compare)|$)""",
+    )
+
+    private val VISUAL_GOAL_HINT_REGEX = Regex(
+        """(?i)\b(image|photo|picture|screenshot|color|icon|chart|graph|map|video|thumbnail|visual|design|layout|look\s+at|what\s+does\s+it\s+show|describe)\b""",
+    )
+
+    /**
+     * Extracts a leading app name from structured goals such as
+     * "Open YouTube, tap the search bar, type ..." so the engine can launch it
+     * immediately without spending a full LLM round-trip on Step 1.
+     */
+    fun extractFastLaunchAppFromGoal(goal: String): String? {
+        val clean = com.example.hub.VyomCommandRegistry.stripMobileTargetPhrasesFromSentence(goal.trim())
+        if (clean.isEmpty()) return null
+        val match = FAST_OPEN_APP_REGEX.find(clean) ?: return null
+        val candidate = com.example.hub.VyomCommandRegistry.cleanAppQuery(match.groupValues[1])
+        if (candidate.length < 2) return null
+        val lower = candidate.lowercase(Locale.US)
+        if (lower in setOf("the app", "this app", "it", "settings search", "search", "menu", "tab", "link", "chat")) {
+            return null
+        }
+        return candidate
+    }
+
+    /**
+     * Returns true when a goal explicitly references visual elements that benefit
+     * from attaching a screenshot even when the accessibility tree is well populated.
+     */
+    fun goalNeedsVision(goal: String): Boolean {
+        return VISUAL_GOAL_HINT_REGEX.containsMatchIn(goal)
+    }
+
+    /**
+     * Extracts and validates 1 to [maxActions] JSON action steps from Gemini's raw response.
+     * Supports both a single action object (`{"action":...}`) and batched operator plans
+     * (`{"actions":[{...},{...}]}`) for fast multi-step execution.
+     */
+    fun parsePlannedStepsJson(rawText: String, maxActions: Int = 3): List<AgentPlannedStep> {
+        val candidateJson = extractJsonObject(rawText) ?: return emptyList()
+        return try {
+            val obj = JSONObject(candidateJson)
+            val actionsArray = obj.optJSONArray("actions")
+            if (actionsArray != null && actionsArray.length() > 0) {
+                val topReasoning = obj.optString("reasoning").ifBlank { obj.optString("thought") }.trim().take(180)
+                val topMessage = obj.optString("message").ifBlank { obj.optString("answer") }.trim().take(280)
+                val parsed = mutableListOf<AgentPlannedStep>()
+                val limit = maxActions.coerceIn(1, 4)
+                for (i in 0 until minOf(actionsArray.length(), limit)) {
+                    val item = actionsArray.optJSONObject(i) ?: continue
+                    val step = parseStepObject(item, fallbackReasoning = topReasoning, fallbackMessage = topMessage)
+                    if (step != null) {
+                        parsed += step
+                    }
+                }
+                parsed
+            } else {
+                listOfNotNull(parseStepObject(obj))
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     /**
      * Extracts and validates a single JSON action step from Gemini's raw response.
      * Supports raw JSON, markdown-fenced JSON, and leading/trailing prose.
      */
     fun parsePlannedStepJson(rawText: String): AgentPlannedStep? {
-        val candidateJson = extractJsonObject(rawText) ?: return null
+        return parsePlannedStepsJson(rawText, maxActions = 1).firstOrNull()
+    }
+
+    private fun parseStepObject(
+        obj: JSONObject,
+        fallbackReasoning: String = "",
+        fallbackMessage: String = "",
+    ): AgentPlannedStep? {
         return try {
-            val obj = JSONObject(candidateJson)
             val rawAction = obj.optString("action").ifBlank { obj.optString("type") }
             val action = AgentActionType.fromWireName(rawAction) ?: return null
 
@@ -198,10 +397,12 @@ object AgentSafetyGuard {
                 .take(20)
             val reasoning = obj.optString("reasoning")
                 .ifBlank { obj.optString("thought") }
+                .ifBlank { fallbackReasoning }
                 .trim()
                 .take(180)
             val message = obj.optString("message")
                 .ifBlank { obj.optString("answer") }
+                .ifBlank { fallbackMessage }
                 .ifBlank { reasoning }
                 .trim()
                 .take(280)
@@ -214,6 +415,7 @@ object AgentSafetyGuard {
                 normalizedY = normY,
                 text = obj.optString("text"),
                 appendText = obj.optBoolean("append", false),
+                submit = obj.optBoolean("submit", false) || obj.optBoolean("press_enter", false),
                 direction = obj.optString("direction", "DOWN").uppercase(Locale.US).ifBlank { "DOWN" },
                 navTarget = obj.optString("nav_target")
                     .ifBlank { obj.optString("nav") }

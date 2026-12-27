@@ -247,3 +247,38 @@ test("Episodic memories, custom macros, and console branches/entries enforce bou
   await assertSucceeds(branchRef.collection("entries").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("console_branches").doc("branch_1").collection("entries").get());
 });
+
+test("Developer role allowlist: owner-only get, no listing, no unauthenticated read, and zero client writes", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("developers").doc(ALICE_UID).set({
+      role: "developer",
+      enabled: true,
+    });
+  });
+
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Owner can read own developer role doc
+  await assertSucceeds(aliceDb.collection("developers").doc(ALICE_UID).get());
+
+  // Cross-user and unauthenticated reads blocked
+  await assertFails(bobDb.collection("developers").doc(ALICE_UID).get());
+  await assertFails(unauth.collection("developers").doc(ALICE_UID).get());
+
+  // Collection listing blocked even for authenticated users
+  await assertFails(aliceDb.collection("developers").get());
+
+  // All client writes blocked (cannot self-promote)
+  await assertFails(
+    bobDb.collection("developers").doc(BOB_UID).set({ role: "developer", enabled: true })
+  );
+  await assertFails(
+    aliceDb.collection("developers").doc(ALICE_UID).update({ enabled: false })
+  );
+  await assertFails(
+    aliceDb.collection("developers").doc(ALICE_UID).delete()
+  );
+});
+

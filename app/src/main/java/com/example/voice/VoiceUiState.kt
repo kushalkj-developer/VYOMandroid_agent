@@ -10,6 +10,7 @@ import com.example.accessibility.AutoWakeSnapshot
 import com.example.accessibility.PowerOffSign
 import com.example.accessibility.ScrollDistance
 import com.example.agent.AgentMissionState
+import com.example.agent.AgentDiagnosticsSnapshot
 import com.example.agent.MultitaskQueueSnapshot
 import com.example.admin.BiometricGuardConfig
 import com.example.admin.DeviceSecuritySnapshot
@@ -282,6 +283,7 @@ data class VoiceUiState(
     val accessibilityServiceEnabled: Boolean = false,
     val screenAutomationStepBanner: String = "",
     val pendingSendConfirmationPrompt: String? = null,
+    val pendingPlayStoreApp: String? = null,
     val macroRunning: Boolean = false,
     val macroProgressBanner: String = "",
     val hasCustomApiKey: Boolean = false,
@@ -335,6 +337,7 @@ data class VoiceUiState(
     val airHandMouseState: AirHandMouseStatusSnapshot = AirHandMouseStatusSnapshot(),
     val agentCursorState: AgentCursorState = AgentCursorState(),
     val agentMissionState: AgentMissionState = AgentMissionState(),
+    val agentDiagnostics: AgentDiagnosticsSnapshot = AgentDiagnosticsSnapshot(),
     val multitaskQueue: MultitaskQueueSnapshot = MultitaskQueueSnapshot(),
     val autoWakeState: AutoWakeSnapshot = AutoWakeSnapshot(),
     val pcControlModeEnabled: Boolean = false,

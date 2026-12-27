@@ -31,15 +31,15 @@ object AgenticTaskPlanner {
     private const val TAG = "AgenticTaskPlanner"
     private const val PRIMARY_MODEL = "gemini-4-hydrogen"
     private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-    private const val PRIMARY_TIMEOUT_MS = 18_000L
-    private const val FALLBACK_TIMEOUT_MS = 22_000L
+    private const val PRIMARY_TIMEOUT_MS = 7_000L
+    private const val FALLBACK_TIMEOUT_MS = 8_000L
 
     private val COMPOUND_SPLIT_REGEX = Regex(
         """(?i)\s*(?:,\s*then\s+|\band\s+then\s+|\bthen\s+|\band\s+also\s+|\balso\s+|\band\s+|;\s*)\s*""",
     )
 
     private val APP_AND_SEARCH_REGEX = Regex(
-        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-]{2,28}?)\s+(?:and\s+(?:then\s+)?)(search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+(.+)$""",
+        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)\s+(?:and\s+(?:then\s+)?)(search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+(.+)$""",
     )
 
     private val DIRECT_IN_APP_SEARCH_REGEX = Regex(
@@ -161,8 +161,14 @@ object AgenticTaskPlanner {
      * -> [SCREEN_AGENT("Open YouTube and search lo-fi beats"), PC_HUB("mute my PC")]
      */
     fun parseFastCompoundPlan(rawUtterance: String): AgenticTaskPlan? {
-        val clean = rawUtterance.trim()
-        if (clean.isEmpty()) return null
+        val cleanRaw = rawUtterance.trim()
+        if (cleanRaw.isEmpty()) return null
+        val target = VyomCommandRegistry.parseCommandTarget(cleanRaw)
+        val clean = if (target != VyomCommandTarget.PC) {
+            VyomCommandRegistry.stripMobileTargetPhrasesFromSentence(cleanRaw)
+        } else {
+            cleanRaw
+        }
 
         // Pattern 1: Single app + action ("open YouTube and search lo-fi beats", "open Gemini and ask code to develop calculator")
         if (APP_AND_SEARCH_REGEX.matches(clean) && splitCompoundClauses(clean).size == 2) {
@@ -170,7 +176,6 @@ object AgenticTaskPlanner {
             val rawApp = VyomCommandRegistry.cleanAppQuery(m.groupValues[1]).ifBlank { m.groupValues[1].trim() }
             val actionVerb = m.groupValues[2].trim().lowercase(Locale.US)
             val query = m.groupValues[3].trim()
-            val target = VyomCommandRegistry.parseCommandTarget(clean)
             if (target == VyomCommandTarget.PC) {
                 return AgenticTaskPlan(
                     acknowledgment = "Opening $rawApp and sending '$query' on your PC.",
@@ -379,7 +384,12 @@ object AgenticTaskPlanner {
                     "SCREEN_AGENT" -> TaskLane.SCREEN_AGENT
                     else -> TaskLane.AI
                 }
-                val targetApp = item.optString("targetApp").trim()
+                val rawTargetApp = item.optString("targetApp").trim()
+                val targetApp = if (rawTargetApp.isNotEmpty() && lane != TaskLane.PC_HUB) {
+                    VyomCommandRegistry.cleanAppQuery(rawTargetApp)
+                } else {
+                    rawTargetApp
+                }
                 val searchQuery = item.optString("searchQuery").trim()
                 list += PlannedSubtask(
                     title = title,

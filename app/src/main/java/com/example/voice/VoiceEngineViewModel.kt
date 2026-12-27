@@ -599,7 +599,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private var cloudObserverJob: Job? = null
     private var cloudProfileSyncJob: Job? = null
     private val cloudRepo: ZioCloudRepository? by lazy {
-        if (isFirebaseInitialized()) ZioCloudRepository(getApplication()) else null
+        try {
+            if (isFirebaseInitialized()) ZioCloudRepository(getApplication()) else null
+        } catch (_: Exception) {
+            null
+        }
     }
     private val connectorsPrefs by lazy {
         com.example.connectors.ConnectorsPreferenceStore(getApplication())
@@ -610,14 +614,260 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private val mcpPrefs by lazy {
         com.example.connectors.McpPreferenceStore(getApplication())
     }
-    private val multitaskOrchestrator by lazy {
-        com.example.agent.MultitaskOrchestrator(
+    private val missionHostBridge = object : com.example.agent.AgentMissionHost {
+        override val application: Application get() = getApplication()
+        override val scope: kotlinx.coroutines.CoroutineScope get() = viewModelScope
+        override val assistantRepo: JarvisAssistantRepository get() = this@VoiceEngineViewModel.assistantRepo
+
+        override fun currentSettings(): JarvisSettings = _uiState.value.settings
+        override fun currentUiState(): VoiceUiState = _uiState.value
+        override fun currentRuntimeContext(query: String): AssistantRuntimeContext =
+            this@VoiceEngineViewModel.currentRuntimeContext(queryForRecall = query)
+
+        override fun isHubConfigured(): Boolean = vyomHubBridge?.isConfigured() == true
+        override suspend fun sendAgentPcCommand(action: String, paramsJson: String): Pair<Boolean, String> =
+            vyomHubBridge?.sendAgentPcCommand(action, paramsJson) ?: (false to "PC Hub bridge not connected.")
+
+        override fun launchFallbackApp(cleanAppName: String): Result<String> =
+            capabilities.findAndLaunchApp(cleanAppName)
+
+        override fun speak(message: String, resumeListeningAfter: Boolean) {
+            speakLocalReply(message, resumeListeningAfter = resumeListeningAfter)
+        }
+
+        override fun appendTranscript(line: String) {
+            appendTranscriptLine(line)
+        }
+
+        override fun rearmMicIfContinuous() {
+            this@VoiceEngineViewModel.rearmMicIfContinuous()
+        }
+
+        override fun onEnsureListeningForPermission() {
+            ensureListeningForPermission()
+        }
+
+        override fun onAgentMissionStateChanged(mission: com.example.agent.AgentMissionState) {
+            _uiState.update { it.copy(agentMissionState = mission) }
+        }
+
+        override fun onMultitaskSnapshotChanged(snapshot: com.example.agent.MultitaskQueueSnapshot) {
+            _uiState.update { it.copy(multitaskQueue = snapshot) }
+        }
+
+        override fun onCursorPinChanged(pinned: Boolean, badge: String) {
+            AgentCursorController.setAgentCursorPinned(pinned, badge)
+        }
+
+        override fun confirmPendingSendAction() = this@VoiceEngineViewModel.confirmPendingSendAction()
+        override fun dismissPendingSendConfirmation(speakNotice: Boolean) =
+            this@VoiceEngineViewModel.dismissPendingSendConfirmation(speakNotice)
+
+        override fun confirmPendingPlayStoreDownload() = this@VoiceEngineViewModel.confirmPendingPlayStoreDownload()
+        override fun dismissPendingPlayStoreDownload(speakNotice: Boolean) =
+            this@VoiceEngineViewModel.dismissPendingPlayStoreDownload(speakNotice)
+    }
+
+    internal val missionCoordinator by lazy {
+        com.example.agent.AgentMissionCoordinator(missionHostBridge)
+    }
+
+    private val connectorDispatcher by lazy {
+        com.example.agent.VyomConnectorDispatcher(
+            application = getApplication(),
             scope = viewModelScope,
-            onCursorPinChanged = { pinned, badge ->
-                AgentCursorController.setAgentCursorPinned(pinned, badge)
+            connectorsPrefs = connectorsPrefs,
+            appConnectorsPrefs = appConnectorsPrefs,
+            mcpPrefs = mcpPrefs,
+            uiStateProvider = { _uiState.value },
+            refreshConnectorsState = ::refreshConnectorsState,
+            onStatusThinking = { badge ->
+                thinkingNow = true
+                _uiState.update { it.copy(status = VoiceEngineStatus.THINKING, lastRouteBadge = badge) }
+            },
+            onUpdateTrace = { badge, engineLabel, summary ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        lastRouteBadge = badge,
+                        lastPipelineTrace = cur.lastPipelineTrace?.copy(
+                            engineLabel = engineLabel,
+                            outputSummary = summary,
+                        ),
+                    )
+                }
+            },
+            onSpeak = { message, resume -> speakLocalReply(message, resumeListeningAfter = resume) },
+            onSendGroundedAi = { transcriptDisplay, aiPrompt, badge, extraContextNote, routeTierOverride, thinkingLevel ->
+                sendQueryToAi(
+                    transcriptDisplay = transcriptDisplay,
+                    aiPrompt = aiPrompt,
+                    forceSearchGrounding = false,
+                    routeBadgeOverride = badge,
+                    extraContextNote = extraContextNote,
+                    skipUserLog = true,
+                    routeTierOverride = routeTierOverride,
+                    thinkingLevelOverride = thinkingLevel,
+                )
             },
         )
     }
+
+    private val turnHostBridge = object : com.example.agent.VyomTurnHost {
+        override val scope: kotlinx.coroutines.CoroutineScope get() = viewModelScope
+        override val missionCoordinator: com.example.agent.AgentMissionCoordinator
+            get() = this@VoiceEngineViewModel.missionCoordinator
+        override val connectorDispatcher: com.example.agent.VyomConnectorDispatcher
+            get() = this@VoiceEngineViewModel.connectorDispatcher
+        override val assistantRepo: JarvisAssistantRepository
+            get() = this@VoiceEngineViewModel.assistantRepo
+
+        override var thinkingNow: Boolean
+            get() = this@VoiceEngineViewModel.thinkingNow
+            set(value) { this@VoiceEngineViewModel.thinkingNow = value }
+        override val speakingNow: Boolean
+            get() = this@VoiceEngineViewModel.speakingNow
+        override var awaitingRambleSpeech: Boolean
+            get() = this@VoiceEngineViewModel.awaitingRambleSpeech
+            set(value) { this@VoiceEngineViewModel.awaitingRambleSpeech = value }
+        override var activeTurnSyncToBackend: Boolean
+            get() = this@VoiceEngineViewModel.activeTurnSyncToBackend
+            set(value) { this@VoiceEngineViewModel.activeTurnSyncToBackend = value }
+        override var pendingSendConfirmAction: (() -> Unit)?
+            get() = this@VoiceEngineViewModel.pendingSendConfirmAction
+            set(value) { this@VoiceEngineViewModel.pendingSendConfirmAction = value }
+        override var pendingClarificationOriginalInput: String?
+            get() = this@VoiceEngineViewModel.pendingClarificationOriginalInput
+            set(value) { this@VoiceEngineViewModel.pendingClarificationOriginalInput = value }
+
+        override fun currentUiState(): VoiceUiState = _uiState.value
+        override fun updateUiState(transform: (VoiceUiState) -> VoiceUiState) { _uiState.update(transform) }
+        override fun isMacroRunning(): Boolean = activeMacroRunner != null && _uiState.value.macroRunning
+        override fun abortActiveMacro(speakNotice: Boolean) = this@VoiceEngineViewModel.abortActiveMacro(speakNotice)
+        override fun previewAutoCorrect(raw: String): AutoCorrectResult = this@VoiceEngineViewModel.previewAutoCorrect(raw)
+        override fun matchesActiveSwitchOffWord(transcript: String): String? =
+            this@VoiceEngineViewModel.matchesActiveSwitchOffWord(transcript)
+
+        override fun performSwitchOff(reason: String, speakSignOff: Boolean) =
+            this@VoiceEngineViewModel.performSwitchOff(reason = reason, speakSignOff = speakSignOff)
+
+        override fun bargeInLiveTurn() = this@VoiceEngineViewModel.bargeInLiveTurn()
+        override fun processRambleText(cleaned: String) = this@VoiceEngineViewModel.processRambleText(cleaned)
+        override fun setPcControlMode(enabled: Boolean, speakNotice: Boolean): Boolean =
+            this@VoiceEngineViewModel.setPcControlMode(enabled = enabled, speakNotice = speakNotice)
+
+        override fun emitPcControlNotice(message: String) = this@VoiceEngineViewModel.emitPcControlNotice(message)
+        override fun onPcOnlineStatusChanged(pcOnline: Boolean) = this@VoiceEngineViewModel.onPcOnlineStatusChanged(pcOnline)
+        override fun isHubConfigured(): Boolean = vyomHubBridge?.isConfigured() == true
+        override fun isPcOnline(): Boolean = vyomHubBridge?.isPcOnline() == true
+        override fun shouldSyncToBackend(rawUtterance: String): Boolean =
+            vyomHubBridge?.shouldSyncToBackend(rawUtterance)
+                ?: com.example.hub.VyomCommandRegistry.shouldSyncToBackend(rawUtterance)
+
+        override fun getSharedMemories(): List<String> =
+            vyomHubBridge?.takeIf { it.isConfigured() }?.getSharedMemories().orEmpty()
+
+        override fun saveSharedMemory(fact: String) {
+            vyomHubBridge?.takeIf { it.isConfigured() }?.saveSharedMemory(fact)
+        }
+
+        override suspend fun refreshHubContextBeforeOutput(): Boolean =
+            vyomHubBridge?.takeIf { it.isConfigured() }?.refreshContextBeforeOutput() ?: false
+
+        override fun recordHubUserInput(raw: String) {
+            vyomHubBridge?.recordUserInput(raw)
+        }
+
+        override suspend fun sendDirectPcCommand(action: String, params: org.json.JSONObject): Pair<Boolean, String> =
+            vyomHubBridge?.sendDirectPcCommand(action, params) ?: (false to "PC Hub bridge not connected.")
+
+        override suspend fun sendAgentPcCommand(action: String, paramsJson: String): Pair<Boolean, String> =
+            vyomHubBridge?.sendAgentPcCommand(action, paramsJson) ?: (false to "PC Hub bridge not connected.")
+
+        override fun appendTranscriptLine(line: String) = this@VoiceEngineViewModel.appendTranscriptLine(line)
+        override fun recordConsoleEntry(kind: ConsoleEntryKind, text: String) {
+            this@VoiceEngineViewModel.recordConsoleEntry(kind = kind, text = text)
+        }
+
+        override fun appendLiveMessage(sender: LiveMessageSender, text: String, viaVoice: Boolean) {
+            this@VoiceEngineViewModel.appendLiveMessage(sender = sender, text = text, viaVoice = viaVoice)
+        }
+
+        override fun speakLocalReply(message: String, resumeListeningAfter: Boolean) {
+            this@VoiceEngineViewModel.speakLocalReply(message, resumeListeningAfter = resumeListeningAfter)
+        }
+
+        override fun rearmMicIfContinuous() = this@VoiceEngineViewModel.rearmMicIfContinuous()
+        override fun confirmPendingSendAction() = this@VoiceEngineViewModel.confirmPendingSendAction()
+        override fun dismissPendingSendConfirmation(speakNotice: Boolean) =
+            this@VoiceEngineViewModel.dismissPendingSendConfirmation(speakNotice)
+
+        override fun confirmPendingPlayStoreDownload() = this@VoiceEngineViewModel.confirmPendingPlayStoreDownload()
+        override fun dismissPendingPlayStoreDownload(speakNotice: Boolean) =
+            this@VoiceEngineViewModel.dismissPendingPlayStoreDownload(speakNotice)
+
+        override fun addStandingRule(trigger: String, actionOrReply: String): StandingRule? =
+            this@VoiceEngineViewModel.addStandingRule(trigger, actionOrReply)
+
+        override fun triggerRuleWebhook(rule: StandingRule, commandText: String, config: WebhookConfig) =
+            this@VoiceEngineViewModel.triggerRuleWebhook(rule, commandText, config)
+
+        override fun addManualEpisodicMemory(fact: String, category: EpisodicCategory): Boolean =
+            this@VoiceEngineViewModel.addManualEpisodicMemory(fact, category = category)
+
+        override fun isSkillEnabledForCommand(cmd: LocalDeviceCommand): Boolean =
+            this@VoiceEngineViewModel.isSkillEnabledForCommand(cmd)
+
+        override fun executeLocalDeviceCommand(command: LocalDeviceCommand) =
+            this@VoiceEngineViewModel.executeLocalDeviceCommand(command)
+
+        override fun executeRoutine(routine: JarvisRoutine) =
+            this@VoiceEngineViewModel.executeRoutine(routine)
+
+        override fun executeAppMacro(macro: AppMacroRequest.CustomMacro) =
+            this@VoiceEngineViewModel.executeAppMacro(macro)
+
+        override fun recentConversationStrings(limit: Int): List<String> =
+            conversationHistory.takeLast(limit).mapNotNull { turn ->
+                val role = if (turn.role.equals("model", ignoreCase = true)) "VYOM" else "User"
+                val text = turn.parts.filterIsInstance<com.google.firebase.ai.type.TextPart>()
+                    .joinToString(" ") { it.text }.trim()
+                if (text.isBlank()) null else "$role: ${text.take(200)}"
+            }
+
+        override fun conversationHistorySnapshot(): List<Content> = conversationHistory.toList()
+        override fun buildBrowsingRoutingDecision(rawPrompt: String): RoutingDecision =
+            buildRoutingDecision(rawPrompt = rawPrompt)
+
+        override fun currentRuntimeContext(query: String): AssistantRuntimeContext =
+            this@VoiceEngineViewModel.currentRuntimeContext(queryForRecall = query)
+
+        override fun sendQueryToAi(
+            transcriptDisplay: String,
+            aiPrompt: String,
+            matchedRule: StandingRule?,
+            forceSearchGrounding: Boolean,
+            routeBadgeOverride: String?,
+            extraContextNote: String?,
+            skipUserLog: Boolean,
+            routeTierOverride: QueryRoute?,
+            thinkingLevelOverride: String?,
+        ) {
+            this@VoiceEngineViewModel.sendQueryToAi(
+                transcriptDisplay = transcriptDisplay,
+                aiPrompt = aiPrompt,
+                matchedRule = matchedRule,
+                forceSearchGrounding = forceSearchGrounding,
+                routeBadgeOverride = routeBadgeOverride,
+                extraContextNote = extraContextNote,
+                skipUserLog = skipUserLog,
+                routeTierOverride = routeTierOverride,
+                thinkingLevelOverride = thinkingLevelOverride,
+            )
+        }
+    }
+
+    private val planExecutor by lazy { com.example.agent.VyomPlanExecutor(turnHostBridge) }
+    internal val turnCoordinator by lazy { com.example.agent.VyomTurnCoordinator(turnHostBridge, planExecutor) }
 
     @Volatile
     private var active = false
@@ -926,34 +1176,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
-        viewModelScope.launch {
-            com.example.agent.UniversalVisionAgentEngine.state.collect { mission ->
-                _uiState.update { it.copy(agentMissionState = mission) }
-                if (mission.isRunning) {
-                    val activeScreen = multitaskOrchestrator.snapshot.value.activeTasks
-                        .firstOrNull { it.lane == com.example.agent.TaskLane.SCREEN_AGENT }
-                    if (activeScreen != null) {
-                        multitaskOrchestrator.updateTaskProgress(
-                            taskId = activeScreen.id,
-                            step = mission.currentStep,
-                            maxSteps = mission.maxSteps,
-                            badge = mission.currentBadge,
-                            thought = mission.lastThought,
-                            status = if (mission.status == com.example.agent.AgentMissionStatus.AWAITING_CONFIRMATION) {
-                                com.example.agent.TaskItemStatus.AWAITING_CONFIRM
-                            } else {
-                                com.example.agent.TaskItemStatus.RUNNING
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        viewModelScope.launch {
-            multitaskOrchestrator.snapshot.collect { queue ->
-                _uiState.update { it.copy(multitaskQueue = queue) }
-            }
-        }
+        missionCoordinator.attachObservers()
         viewModelScope.launch {
             ScreenShareBus.isActive.collect { sharing ->
                 _uiState.update { current ->
@@ -1107,13 +1330,25 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     snap.memories.isNotEmpty() ||
                     snap.tasks.isNotEmpty() ||
                     snap.routines.isNotEmpty() ||
+                    snap.shopping.isNotEmpty() ||
                     snap.episodicMemories.isNotEmpty() ||
                     snap.customMacros.isNotEmpty() ||
                     snap.consoleBranches.isNotEmpty()
                 if (hasCloudData) {
                     applyCloudSnapshot(snap)
                 } else {
+                    val googleName = user.displayName?.trim()?.take(40).orEmpty()
+                    if (_uiState.value.settings.userName.isBlank() && googleName.isNotEmpty()) {
+                        prefs.edit().putString(KEY_USER_NAME, googleName).apply()
+                        _uiState.update { it.copy(settings = it.settings.copy(userName = googleName)) }
+                    }
                     syncAllDataToCloud()
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        cloudSyncStatusMessage = "Cloud sync error: ${err.message ?: "check permissions or connection"}",
+                    )
                 }
             }
         }
@@ -3383,27 +3618,64 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         val macroRunner = activeMacroRunner
         if (macroRunner != null && _uiState.value.macroRunning && pendingSendConfirmAction == null) {
             _uiState.update { it.copy(pendingSendConfirmationPrompt = null) }
+            missionCoordinator.syncCursorPermissionPrompt()
             macroRunner.resolveConfirmation(true)
             return
         }
         val action = pendingSendConfirmAction ?: return
         pendingSendConfirmAction = null
         _uiState.update { it.copy(pendingSendConfirmationPrompt = null) }
+        missionCoordinator.syncCursorPermissionPrompt()
         action.invoke()
     }
 
     fun dismissPendingSendConfirmation(speakNotice: Boolean = true) {
         if (activeMacroRunner != null && _uiState.value.macroRunning && pendingSendConfirmAction == null) {
             _uiState.update { it.copy(pendingSendConfirmationPrompt = null) }
+            missionCoordinator.syncCursorPermissionPrompt()
             abortActiveMacro(speakNotice = speakNotice)
             return
         }
         val hadPending = pendingSendConfirmAction != null || _uiState.value.pendingSendConfirmationPrompt != null
         pendingSendConfirmAction = null
         _uiState.update { it.copy(pendingSendConfirmationPrompt = null) }
+        missionCoordinator.syncCursorPermissionPrompt()
         ScreenControlBus.clearStep()
         if (hadPending && speakNotice) {
             speakLocalReply("Send cancelled.", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
+        }
+    }
+
+    fun offerPlayStoreDownload(rawAppName: String) {
+        val cleanName = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawAppName)
+            .ifBlank { rawAppName.trim() }
+        if (cleanName.isBlank()) return
+        _uiState.update { it.copy(pendingPlayStoreApp = cleanName) }
+        missionCoordinator.syncCursorPermissionPrompt()
+        speakLocalReply(
+            "I could not find $cleanName installed on this phone. Would you like me to search for it on the Play Store?",
+            resumeListeningAfter = true,
+        )
+    }
+
+    fun confirmPendingPlayStoreDownload() {
+        val cleanName = _uiState.value.pendingPlayStoreApp ?: return
+        _uiState.update { it.copy(pendingPlayStoreApp = null) }
+        missionCoordinator.syncCursorPermissionPrompt()
+        val opened = capabilities.openPlayStoreSearch(cleanName)
+        val msg = opened.fold(
+            onSuccess = { "Searching the Play Store for $it." },
+            onFailure = { "Could not open the Play Store right now." },
+        )
+        speakLocalReply(msg, resumeListeningAfter = false)
+    }
+
+    fun dismissPendingPlayStoreDownload(speakNotice: Boolean = true) {
+        val hadPending = _uiState.value.pendingPlayStoreApp != null
+        _uiState.update { it.copy(pendingPlayStoreApp = null) }
+        missionCoordinator.syncCursorPermissionPrompt()
+        if (hadPending && speakNotice) {
+            speakLocalReply("Okay, skipped Play Store search.", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
         }
     }
 
@@ -3519,25 +3791,13 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun cancelMultitaskItem(taskId: String) {
-        multitaskOrchestrator.cancelTask(taskId)
-    }
+    fun cancelMultitaskItem(taskId: String) = missionCoordinator.cancelMultitaskItem(taskId)
 
-    fun promoteMultitaskItem(taskId: String) {
-        multitaskOrchestrator.promoteQueuedTask(taskId)
-    }
+    fun promoteMultitaskItem(taskId: String) = missionCoordinator.promoteMultitaskItem(taskId)
 
-    fun cancelAllMultitasks(speakNotice: Boolean = false) {
-        ScreenControlBus.abortAll()
-        multitaskOrchestrator.cancelAll()
-        if (speakNotice) {
-            speakLocalReply("Stopped all active and queued tasks.", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-        }
-    }
+    fun cancelAllMultitasks(speakNotice: Boolean = false) = missionCoordinator.cancelAllMultitasks(speakNotice)
 
-    fun clearCompletedMultitasks() {
-        multitaskOrchestrator.clearCompleted()
-    }
+    fun clearCompletedMultitasks() = missionCoordinator.clearCompletedMultitasks()
 
     fun startAgentMission(
         goal: String,
@@ -3547,67 +3807,18 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         queueTitle: String? = null,
         fallbackAppName: String? = null,
         fallbackSearchQuery: String? = null,
+        verifyGoal: String = "",
     ) {
-        val cleanGoal = goal.trim()
-        if (cleanGoal.isEmpty()) return
-        val settings = _uiState.value.settings
-        if (!settings.universalVisionAgentEnabled) {
-            speakLocalReply(
-                "Universal Vision Agent is disabled in Settings under Voice Skills and Controls.",
-                resumeListeningAfter = settings.autoListenAfterReply,
-            )
-            return
-        }
-        val alreadyRunningScreen = multitaskOrchestrator.hasActiveScreenTask() ||
-            com.example.agent.UniversalVisionAgentEngine.state.value.isRunning
-        val label = queueTitle?.trim()?.takeIf { it.isNotEmpty() } ?: cleanGoal.take(36)
-        multitaskOrchestrator.enqueueTask(
-            title = label,
-            originalUtterance = cleanGoal,
-            lane = com.example.agent.TaskLane.SCREEN_AGENT,
-            maxSteps = (maxStepsOverride ?: settings.universalVisionAgentMaxSteps).coerceIn(1, 12),
-        ) { onStep ->
-            if (ScreenControlBus.currentService() == null) {
-                if (!fallbackAppName.isNullOrBlank()) {
-                    val launched = capabilities.findAndLaunchApp(fallbackAppName)
-                    val summary = launched.fold(
-                        onSuccess = { app ->
-                            if (!fallbackSearchQuery.isNullOrBlank()) {
-                                "Opened $app. Enable VYOM Screen Control in Accessibility so the live cursor can search \"$fallbackSearchQuery\" inside it."
-                            } else {
-                                "Opened $app."
-                            }
-                        },
-                        onFailure = { "Enable VYOM Screen Control in Android Accessibility Settings to run the live cursor agent." },
-                    )
-                    com.example.agent.MultitaskOrchestrator.TaskExecutionResult(launched.isSuccess, summary)
-                } else {
-                    com.example.agent.MultitaskOrchestrator.TaskExecutionResult(
-                        ok = false,
-                        summary = "Enable VYOM Screen Control in Android Accessibility Settings to run the live cursor agent.",
-                    )
-                }
-            } else {
-                onStep(0, (maxStepsOverride ?: settings.universalVisionAgentMaxSteps).coerceIn(1, 12), "STARTING CURSOR", cleanGoal)
-                val finalState = runAgentMissionBlocking(
-                    goal = cleanGoal,
-                    maxStepsOverride = maxStepsOverride,
-                    confirmHighRiskOverride = confirmHighRiskOverride,
-                    isPcInitiated = isPcInitiated,
-                )
-                val ok = finalState.status == com.example.agent.AgentMissionStatus.COMPLETED
-                val summary = finalState.lastSummary.ifBlank { finalState.lastError.ifBlank { finalState.toStatusSummary() } }
-                com.example.agent.MultitaskOrchestrator.TaskExecutionResult(ok, summary)
-            }
-        }
-        if (alreadyRunningScreen) {
-            speakLocalReply(
-                "Queued behind the current cursor task: $label.",
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-        } else {
-            rearmMicIfContinuous()
-        }
+        missionCoordinator.startMission(
+            goal = goal,
+            maxStepsOverride = maxStepsOverride,
+            confirmHighRiskOverride = confirmHighRiskOverride,
+            isPcInitiated = isPcInitiated,
+            queueTitle = queueTitle,
+            fallbackAppName = fallbackAppName,
+            fallbackSearchQuery = fallbackSearchQuery,
+            verifyGoal = verifyGoal,
+        )
     }
 
     suspend fun runAgentMissionBlocking(
@@ -3615,185 +3826,32 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         maxStepsOverride: Int? = null,
         confirmHighRiskOverride: Boolean? = null,
         isPcInitiated: Boolean = false,
-    ): com.example.agent.AgentMissionState {
-        val s = _uiState.value.settings
-        val config = com.example.agent.AgentRunConfig(
-            enabled = s.universalVisionAgentEnabled,
-            maxSteps = (maxStepsOverride ?: s.universalVisionAgentMaxSteps).coerceIn(1, 12),
-            confirmHighRisk = confirmHighRiskOverride ?: s.universalVisionAgentConfirmHighRisk,
-            blockedPackages = s.universalVisionAgentBlockedPackages,
-            stepDelayMs = 550L,
-            pcAvailable = vyomHubBridge?.isConfigured() == true,
-        )
-        val adapter = com.example.agent.AndroidAgentEnvironmentAdapter(
-            context = getApplication(),
-            assistantRepo = assistantRepo,
-            runtimeContextProvider = { currentRuntimeContext(goal) },
-            showTapHighlight = s.showTapHighlight,
-            visualAppLaunchEnabled = s.agentCursorVisualAppLaunch,
-            onPcDelegate = { action, paramsJson ->
-                val bridge = vyomHubBridge
-                if (bridge == null || !bridge.isConfigured()) {
-                    com.example.agent.AgentPcDelegateResult(false, "PC VYOM Hub is not connected.")
-                } else {
-                    val (ok, summary) = bridge.sendAgentPcCommand(action, paramsJson)
-                    com.example.agent.AgentPcDelegateResult(ok, summary)
-                }
-            },
-            onSpeak = { msg ->
-                speakLocalReply(msg, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-            },
-        )
-        return com.example.agent.UniversalVisionAgentEngine.runMission(
-            goal = goal,
-            config = config,
-            adapter = adapter,
-            isPcInitiated = isPcInitiated,
-        )
-    }
+        initialTargetApp: String? = null,
+        verifyGoal: String = "",
+        onStepUpdate: ((step: Int, maxSteps: Int, badge: String, thought: String) -> Unit)? = null,
+    ): com.example.agent.AgentMissionState = missionCoordinator.runMissionBlocking(
+        goal = goal,
+        maxStepsOverride = maxStepsOverride,
+        confirmHighRiskOverride = confirmHighRiskOverride,
+        isPcInitiated = isPcInitiated,
+        initialTargetApp = initialTargetApp,
+        verifyGoal = verifyGoal,
+        onStepUpdate = onStepUpdate,
+    )
 
-    fun confirmAgentHighRiskAction() {
-        com.example.agent.UniversalVisionAgentEngine.resolveConfirmation(true)
-    }
+    fun confirmAgentHighRiskAction() = missionCoordinator.confirmHighRiskAction()
 
-    fun rejectAgentHighRiskAction() {
-        com.example.agent.UniversalVisionAgentEngine.resolveConfirmation(false)
-    }
+    fun rejectAgentHighRiskAction() = missionCoordinator.rejectHighRiskAction()
 
-    fun answerAgentQuestion(answer: String) {
-        val clean = answer.trim()
-        if (clean.isEmpty()) return
-        appendTranscriptLine("You (Agent Reply): $clean")
-        com.example.agent.UniversalVisionAgentEngine.resolveUserQuestion(clean)
-    }
+    fun answerAgentQuestion(answer: String) = missionCoordinator.answerQuestion(answer)
 
-    fun cancelAgentMission(speakNotice: Boolean = true) {
-        val wasRunning = com.example.agent.UniversalVisionAgentEngine.state.value.isRunning ||
-            multitaskOrchestrator.hasActiveScreenTask()
-        ScreenControlBus.abortAll()
-        com.example.agent.UniversalVisionAgentEngine.requestCancel()
-        multitaskOrchestrator.cancelScreenTasks()
-        if (wasRunning && speakNotice) {
-            speakLocalReply("Vision agent stopped.", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-        }
-    }
+    fun cancelAgentMission(speakNotice: Boolean = true) = missionCoordinator.cancelMission(speakNotice)
 
-    fun dismissAgentMissionCard() {
-        com.example.agent.UniversalVisionAgentEngine.clearCompletedState()
-    }
+    fun dismissAgentMissionCard() = missionCoordinator.dismissMissionCard()
 
-    private fun startMultitaskCommand(rawUtterance: String, isVoice: Boolean) {
-        val inputKind = if (isVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT
-        appendTranscriptLine("You: $rawUtterance")
-        recordConsoleEntry(inputKind, rawUtterance)
-        appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
+    fun clearAgentDiagnostics() = missionCoordinator.clearAgentDiagnostics()
 
-        val pcOnline = vyomHubBridge?.isPcOnline() == true
-        val activeTitles = multitaskOrchestrator.activeTaskTitles()
-        viewModelScope.launch {
-            val plan = com.example.agent.AgenticTaskPlanner.planWithReasoning(
-                rawUtterance = rawUtterance,
-                pcOnline = pcOnline,
-                activeTaskTitles = activeTitles,
-            )
-            if (plan.acknowledgment.isNotBlank()) {
-                speakLocalReply(
-                    plan.acknowledgment,
-                    resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-                )
-            }
-            for (subtask in plan.subtasks) {
-                when (subtask.lane) {
-                    com.example.agent.TaskLane.SCREEN_AGENT -> {
-                        startAgentMission(
-                            goal = subtask.instruction,
-                            isPcInitiated = false,
-                            queueTitle = subtask.title,
-                            fallbackAppName = subtask.targetApp.ifBlank { null },
-                            fallbackSearchQuery = subtask.searchQuery.ifBlank { null },
-                        )
-                    }
-
-                    com.example.agent.TaskLane.PC_HUB -> {
-                        multitaskOrchestrator.enqueueTask(
-                            title = subtask.title,
-                            originalUtterance = subtask.instruction,
-                            lane = com.example.agent.TaskLane.PC_HUB,
-                        ) { _ ->
-                            val bridge = vyomHubBridge
-                            if (bridge == null || !bridge.isConfigured()) {
-                                com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, "VYOM_SECRET not configured.")
-                            } else if (!bridge.isPcOnline()) {
-                                com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, "PC is offline.")
-                            } else {
-                                val direct = com.example.hub.VyomCommandRegistry.parseDirectPcAction(subtask.instruction)
-                                if (direct != null) {
-                                    val (ok, summary) = bridge.sendDirectPcCommand(direct.action, direct.params)
-                                    com.example.agent.MultitaskOrchestrator.TaskExecutionResult(ok, summary.ifBlank { direct.summary })
-                                } else {
-                                    val (ok, summary) = bridge.sendAgentPcCommand(
-                                        "ask_vyom",
-                                        org.json.JSONObject().put("prompt", subtask.instruction).toString(),
-                                    )
-                                    com.example.agent.MultitaskOrchestrator.TaskExecutionResult(ok, summary)
-                                }
-                            }
-                        }
-                    }
-
-                    com.example.agent.TaskLane.SYSTEM -> {
-                        multitaskOrchestrator.enqueueTask(
-                            title = subtask.title,
-                            originalUtterance = subtask.instruction,
-                            lane = com.example.agent.TaskLane.SYSTEM,
-                        ) { _ ->
-                            val sNow = _uiState.value.settings
-                            val parsed = VoiceDeviceCommandHandler.parse(
-                                rawUtterance = subtask.instruction,
-                                whatsappMacroEnabled = sNow.whatsappMacroEnabled,
-                                youtubeMacroEnabled = sNow.youtubeMacroEnabled,
-                                genericSearchMacroEnabled = sNow.genericAppSearchMacroEnabled,
-                            )
-                            if (parsed != null && isSkillEnabledForCommand(parsed)) {
-                                executeLocalDeviceCommand(parsed)
-                                com.example.agent.MultitaskOrchestrator.TaskExecutionResult(true, "Executed ${subtask.title}")
-                            } else {
-                                com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, "No local handler matched '${subtask.title}'.")
-                            }
-                        }
-                    }
-
-                    com.example.agent.TaskLane.AI -> {
-                        multitaskOrchestrator.enqueueTask(
-                            title = subtask.title,
-                            originalUtterance = subtask.instruction,
-                            lane = com.example.agent.TaskLane.AI,
-                        ) { _ ->
-                            try {
-                                val res = assistantRepo.streamReply(
-                                    userMessage = subtask.instruction,
-                                    history = emptyList(),
-                                    context = currentRuntimeContext(subtask.instruction),
-                                    onAttemptReset = {},
-                                    onChunk = { _, _ -> },
-                                )
-                                val reply = res.text.trim()
-                                if (reply.isNotBlank()) {
-                                    speakLocalReply(reply, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                                }
-                                com.example.agent.MultitaskOrchestrator.TaskExecutionResult(true, reply.take(120).ifBlank { "Completed." })
-                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, e.localizedMessage ?: "AI request failed.")
-                            }
-                        }
-                    }
-                }
-            }
-            rearmMicIfContinuous()
-        }
-    }
+    fun clearAppRecipes() = missionCoordinator.clearAppRecipes()
 
     fun addRelationship(rawRelation: String, rawContactOrNumber: String): Boolean {
         val key = RelationshipCodec.normalizeRelationKey(rawRelation)
@@ -3907,6 +3965,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun clearShoppingList() {
         saveShoppingList(emptyList())
         _uiState.update { it.copy(shoppingList = emptyList()) }
+        syncCloudAsync { it.clearUserCollection("shopping") }
     }
 
     fun onDriveDocumentPicked(uri: Uri) {
@@ -5655,408 +5714,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun handleUserUtterance(rawUtterance: String) {
-        val isVoice = lastTurnWasVoice
-        val autoResult = if (isVoice) {
-            previewAutoCorrect(rawUtterance)
-        } else {
-            val clean = rawUtterance.trim()
-            AutoCorrectResult(original = clean, corrected = clean, changed = false)
-        }
-        val effectiveUtterance = autoResult.corrected.ifBlank { rawUtterance.trim() }
-        val wakePhrase = _uiState.value.settings.wakePhrase
-        val cleaned = WakeWordMatcher.stripWakePhrase(effectiveUtterance, wakePhrase)
-            .ifBlank { effectiveUtterance }
-
-        _uiState.update {
-            it.copy(
-                interim = "",
-                lastUserCommand = cleaned,
-                lastRawVoiceCommand = if (autoResult.changed) autoResult.original else "",
-                lastCommandWasCorrected = autoResult.changed,
-                lastCommandWasVoice = isVoice,
-            )
-        }
-        val pcControlModeOn = _uiState.value.pcControlModeEnabled
-        val pcModeVoiceToggle = com.example.hub.VyomCommandRegistry.parsePcControlModeToggle(cleaned)
-        val isMobileOverride = pcControlModeOn &&
-            pcModeVoiceToggle == null &&
-            com.example.hub.VyomCommandRegistry.hasMobileOverrideSuffix(cleaned)
-        val effectiveCleaned = if (isMobileOverride) {
-            com.example.hub.VyomCommandRegistry.stripMobileOverrideSuffix(cleaned)
-        } else {
-            cleaned
-        }
-
-        // Selectively record user input to vyom-hub:
-        // - If PC Control is ON and command has a mobile-override suffix -> NEVER sync to backend.
-        // - If PC Control is ON and NO mobile suffix -> handled by direct PC backend dispatch below.
-        // - Otherwise follow standard selective PC/memory sync policy.
-        val shouldSyncThisTurn = when {
-            isMobileOverride -> false
-            pcModeVoiceToggle != null -> false
-            pcControlModeOn -> true
-            else -> vyomHubBridge?.shouldSyncToBackend(cleaned)
-                ?: com.example.hub.VyomCommandRegistry.shouldSyncToBackend(cleaned)
-        }
-        activeTurnSyncToBackend = shouldSyncThisTurn
-        if (shouldSyncThisTurn) {
-            vyomHubBridge?.recordUserInput(cleaned)
-        }
-
-        if (awaitingRambleSpeech) {
-            awaitingRambleSpeech = false
-            processRambleText(cleaned)
-            return
-        }
-
-        // Instant voice barge-in stop phrase while speaking or thinking
-        if (speakingNow && LiveVoiceRecoveryPolicy.isBargeInStopPhrase(cleaned)) {
-            bargeInLiveTurn()
-            return
-        }
-
-        val inputKind = if (isVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT
-        val matchedSwitchOff = matchesActiveSwitchOffWord(cleaned)
-        if (matchedSwitchOff != null || WakeWordMatcher.isExitCommand(cleaned)) {
-            appendTranscriptLine("You: $cleaned")
-            recordConsoleEntry(inputKind, cleaned)
-            val label = matchedSwitchOff ?: cleaned
-            performSwitchOff(
-                reason = "Switch-off word: \"$label\"",
-                speakSignOff = _uiState.value.settings.speakSwitchOffSignOff,
-            )
-            return
-        }
-
-        if (activeMacroRunner != null && _uiState.value.macroRunning) {
-            val macroNorm = cleaned.lowercase(Locale.US).replace(Regex("""[^\w\s']"""), "").trim()
-            val waitingConfirm = _uiState.value.pendingSendConfirmationPrompt != null && pendingSendConfirmAction == null
-            if (waitingConfirm && macroNorm in setOf("yes", "confirm", "send", "send it", "go ahead", "do it", "ok", "okay", "proceed")) {
-                appendTranscriptLine("You: $cleaned")
-                recordConsoleEntry(inputKind, cleaned)
-                confirmPendingSendAction()
-                return
-            }
-            if (macroNorm in setOf("cancel", "stop", "abort", "halt") ||
-                (waitingConfirm && macroNorm in setOf("no", "don't", "dont", "never mind", "nevermind"))
-            ) {
-                appendTranscriptLine("You: $cleaned")
-                recordConsoleEntry(inputKind, cleaned)
-                abortActiveMacro(speakNotice = true)
-                return
-            }
-        }
-
-        // Autonomous Universal Vision Agent confirmation & cancellation controls.
-        val liveMission = com.example.agent.UniversalVisionAgentEngine.state.value
-        if (liveMission.isRunning) {
-            val agentNorm = cleaned.lowercase(Locale.US).replace(Regex("""[^\w\s']"""), "").trim()
-            if (liveMission.status == com.example.agent.AgentMissionStatus.AWAITING_CONFIRMATION) {
-                if (agentNorm in setOf("yes", "allow", "confirm", "proceed", "go ahead", "do it", "approve", "ok", "okay")) {
-                    appendTranscriptLine("You: $cleaned")
-                    recordConsoleEntry(inputKind, cleaned)
-                    confirmAgentHighRiskAction()
-                    return
-                }
-                if (agentNorm in setOf("no", "deny", "reject", "cancel", "stop", "abort", "don't", "dont")) {
-                    appendTranscriptLine("You: $cleaned")
-                    recordConsoleEntry(inputKind, cleaned)
-                    rejectAgentHighRiskAction()
-                    return
-                }
-            } else if (liveMission.status == com.example.agent.AgentMissionStatus.AWAITING_USER_INPUT) {
-                if (com.example.agent.AgentSafetyGuard.isAgentCancelCommand(cleaned) ||
-                    agentNorm in setOf("stop", "cancel", "abort", "halt")
-                ) {
-                    appendTranscriptLine("You: $cleaned")
-                    recordConsoleEntry(inputKind, cleaned)
-                    cancelAgentMission(speakNotice = true)
-                } else {
-                    recordConsoleEntry(inputKind, cleaned)
-                    appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = isVoice)
-                    answerAgentQuestion(cleaned)
-                }
-                return
-            }
-            if (com.example.agent.AgentSafetyGuard.isAgentCancelCommand(cleaned) ||
-                agentNorm in setOf("stop", "cancel", "abort", "halt")
-            ) {
-                appendTranscriptLine("You: $cleaned")
-                recordConsoleEntry(inputKind, cleaned)
-                cancelAgentMission(speakNotice = true)
-                return
-            }
-        }
-
-        if (com.example.agent.AgentSafetyGuard.isAgentCancelCommand(cleaned)) {
-            appendTranscriptLine("You: $cleaned")
-            recordConsoleEntry(inputKind, cleaned)
-            speakLocalReply(
-                "No autonomous agent mission is running right now.",
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            return
-        }
-
-        // Voice trigger: "PC control on" / "PC control off" (always intercepted locally)
-        if (pcModeVoiceToggle != null) {
-            appendTranscriptLine("You: $cleaned")
-            recordConsoleEntry(inputKind, cleaned)
-            appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = isVoice)
-            setPcControlMode(enabled = pcModeVoiceToggle, speakNotice = true)
-            return
-        }
-
-        // When PC Control Mode is ON:
-        // - Commands WITH a mobile suffix ("on mobile", "in mobile", "on phone", "in phone", "on my phone",
-        //   "on android", "locally", "here") strip the suffix and stay strictly on MOBILE (never sent to backend).
-        // - Commands WITHOUT a mobile suffix go straight to the PC backend (direct PC action first, else ask_vyom).
-        // Safety rule: ALWAYS ask to verify ("Can I send?") before sending any message or email.
-        val activeUtterance = if (isMobileOverride) effectiveCleaned else cleaned
-
-        if (pendingSendConfirmAction != null) {
-            val confirmNorm = cleaned.lowercase(Locale.US).replace(Regex("""[^\w\s']"""), "").trim()
-            when (confirmNorm) {
-                "yes", "confirm", "send", "send it", "go ahead", "do it", "ok", "okay", "proceed", "yes send", "yes please" -> {
-                    appendTranscriptLine("You: $cleaned")
-                    recordConsoleEntry(inputKind, cleaned)
-                    confirmPendingSendAction()
-                    return
-                }
-                "no", "cancel", "stop", "don't", "dont", "abort", "never mind", "nevermind" -> {
-                    appendTranscriptLine("You: $cleaned")
-                    recordConsoleEntry(inputKind, cleaned)
-                    dismissPendingSendConfirmation(speakNotice = true)
-                    return
-                }
-                else -> {
-                    pendingSendConfirmAction = null
-                    _uiState.update { it.copy(pendingSendConfirmationPrompt = null) }
-                }
-            }
-        }
-
-        if (com.example.agent.AgentSafetyGuard.isOutboundMessageOrEmailCommand(activeUtterance)) {
-            val verifyPrompt = com.example.agent.AgentSafetyGuard.buildSendVerificationPrompt(activeUtterance)
-            appendTranscriptLine("You: $cleaned")
-            recordConsoleEntry(inputKind, cleaned)
-            appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = isVoice)
-            pendingSendConfirmAction = {
-                if (pcControlModeOn && !isMobileOverride) {
-                    dispatchDirectToPcControlBackend(
-                        rawUtterance = cleaned,
-                        isVoice = isVoice,
-                        inputKind = inputKind,
-                    )
-                } else {
-                    dispatchViaApiRouter(
-                        rawUtterance = activeUtterance,
-                        isVoice = isVoice,
-                        inputKind = inputKind,
-                        forceMobileLocal = isMobileOverride,
-                        skipSendConfirm = true,
-                    )
-                }
-            }
-            _uiState.update {
-                it.copy(
-                    pendingSendConfirmationPrompt = verifyPrompt,
-                    lastRouteBadge = "VERIFY · SEND",
-                )
-            }
-            speakLocalReply(
-                verifyPrompt,
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            return
-        }
-
-        if (pcControlModeOn && !isMobileOverride) {
-            dispatchDirectToPcControlBackend(
-                rawUtterance = cleaned,
-                isVoice = isVoice,
-                inputKind = inputKind,
-            )
-            return
-        }
-
-        val requestedAgentGoal = com.example.agent.AgentSafetyGuard.extractAgentGoalFromUtterance(activeUtterance)
-        if (requestedAgentGoal != null) {
-            appendTranscriptLine("You: $cleaned")
-            recordConsoleEntry(inputKind, cleaned)
-            appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
-            speakLocalReply(
-                "Starting live cursor agent: $requestedAgentGoal",
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            startAgentMission(goal = requestedAgentGoal, isPcInitiated = false)
-            return
-        }
-
-        val routedUtterance = pendingClarificationOriginalInput?.let { orig ->
-            pendingClarificationOriginalInput = null
-            "$orig (clarified: $activeUtterance)"
-        } ?: activeUtterance
-
-        // Document Study Quiz voice answer check when quiz is actively waiting for answer
-        if (DocumentStudyEngine.state.value.quizQuestions.isNotEmpty()) {
-            DocumentStudyEngine.tryEvaluateVoiceQuizAnswer(cleaned)?.let { quizFeedback ->
-                appendTranscriptLine("You: $cleaned")
-                recordConsoleEntry(inputKind, cleaned)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
-                speakLocalReply(quizFeedback, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                return
-            }
-        }
-
-        // Stage 1 — API-first 4-route Thinking Router:
-        // Keep instant rule saves / matched standing rules zero-latency, then let VyomApiIntentRouter
-        // analyze every remaining input into BROWSING, ANDROID_CONTROL, PC_CONTROL, and/or MEMORY_RECALL.
-        val sFast = _uiState.value.settings
-        val pipelineIntent = ZioRequestPipeline.parseInputIntent(
-            rawText = cleaned,
-            activeRules = _uiState.value.standingRules,
-            whatsappMacroEnabled = sFast.whatsappMacroEnabled,
-            youtubeMacroEnabled = sFast.youtubeMacroEnabled,
-            genericSearchMacroEnabled = sFast.genericAppSearchMacroEnabled,
-        )
-        val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
-        when (pipelineIntent) {
-            is PipelineIntent.ExplicitRuleSave -> {
-                appendTranscriptLine("You: $cleaned")
-                recordConsoleEntry(inputKind, cleaned)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
-                val saved = addStandingRule(pipelineIntent.trigger, pipelineIntent.actionOrReply)
-                val confirm = if (saved != null) {
-                    "Rule saved, $title. Whenever you say ${saved.trigger}, I will ${saved.actionOrReply}."
-                } else {
-                    "I couldn't save that rule because it looked empty or sensitive, $title."
-                }
-                _uiState.update {
-                    it.copy(
-                        lastPipelineTrace = PipelineTrace(
-                            stagesExecuted = listOf(PipelineStage.INPUT, PipelineStage.MEMORY, PipelineStage.OUTPUT),
-                            userInputPreview = cleaned.take(100),
-                            intentLabel = "SAVE RULE",
-                            customPromptApplied = false,
-                            customPromptPreview = "",
-                            recalledMemories = emptyList(),
-                            matchedRuleLabel = saved?.let { r -> "${r.trigger} -> ${r.actionOrReply}" }.orEmpty(),
-                            activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
-                            chatHistoryTurnsSent = 0,
-                            rollingSummaryUsed = false,
-                            engineLabel = "Local Pipeline",
-                            outputSummary = confirm,
-                        ),
-                    )
-                }
-                speakLocalReply(confirm, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                return
-            }
-
-            is PipelineIntent.MatchedStandingRule -> {
-                val webhook = pipelineIntent.rule.webhookConfig
-                if (webhook != null) {
-                    appendTranscriptLine("You: $cleaned")
-                    recordConsoleEntry(inputKind, cleaned)
-                    appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
-                    triggerRuleWebhook(pipelineIntent.rule, cleaned, webhook)
-                    return
-                }
-                val cmd = pipelineIntent.deviceCommand
-                if (cmd != null && isSkillEnabledForCommand(cmd)) {
-                    appendTranscriptLine("You: $cleaned")
-                    recordConsoleEntry(inputKind, cleaned)
-                    appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
-                    _uiState.update {
-                        it.copy(
-                            lastPipelineTrace = PipelineTrace(
-                                stagesExecuted = PipelineStage.entries,
-                                userInputPreview = cleaned.take(100),
-                                intentLabel = "RULE ACTION",
-                                customPromptApplied = _uiState.value.settings.applyCustomPromptEnabled && _uiState.value.settings.customMasterPrompt.isNotBlank(),
-                                customPromptPreview = _uiState.value.settings.customMasterPrompt.take(120),
-                                recalledMemories = emptyList(),
-                                matchedRuleLabel = "${pipelineIntent.rule.trigger} -> ${pipelineIntent.rule.actionOrReply}",
-                                activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
-                                chatHistoryTurnsSent = 0,
-                                rollingSummaryUsed = false,
-                                engineLabel = "Local Device Action",
-                                outputSummary = "Executed rule action: ${pipelineIntent.rule.actionOrReply}",
-                            ),
-                        )
-                    }
-                    executeLocalDeviceCommand(cmd)
-                    return
-                }
-                // Response/instruction rule continues through Stages 2 -> 3 -> 4 -> 5 via Gemini.
-                sendQueryToAi(transcriptDisplay = cleaned, aiPrompt = cleaned, matchedRule = pipelineIntent.rule)
-                return
-            }
-
-            is PipelineIntent.ExplicitMemorySave -> {
-                appendTranscriptLine("You: $cleaned")
-                recordConsoleEntry(inputKind, cleaned)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = lastTurnWasVoice)
-                val savedOk = addManualEpisodicMemory(pipelineIntent.fact, category = EpisodicCategory.FACT)
-                val confirm = if (savedOk) {
-                    "Got it, $title. I'll remember: ${pipelineIntent.fact}."
-                } else {
-                    "For your security, I won't store sensitive credentials or secrets, $title."
-                }
-                speakLocalReply(confirm, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                return
-            }
-
-            is PipelineIntent.FastLocalCommand,
-            PipelineIntent.StandardQuery,
-            -> Unit
-        }
-
-        // Minimal zero-latency gate: ONLY 1-word / instant atomic device controls (mute/home/back/pause/flashlight/volume)
-        // bypass the Universal Thinking Brain. Everything else goes through dynamic AI reasoning.
-        if (com.example.agent.VyomApiIntentRouter.isAtomicLocalControl(routedUtterance)) {
-            val sNow = _uiState.value.settings
-            val fastCmd = VoiceDeviceCommandHandler.parse(
-                rawUtterance = routedUtterance,
-                whatsappMacroEnabled = sNow.whatsappMacroEnabled,
-                youtubeMacroEnabled = sNow.youtubeMacroEnabled,
-                genericSearchMacroEnabled = sNow.genericAppSearchMacroEnabled,
-            )
-            if (fastCmd != null && isSkillEnabledForCommand(fastCmd)) {
-                appendTranscriptLine("You: $cleaned")
-                recordConsoleEntry(inputKind, cleaned)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = cleaned, viaVoice = isVoice)
-                _uiState.update {
-                    it.copy(
-                        lastRouteBadge = if (isMobileOverride) "PC CTRL · MOBILE" else "ATOMIC",
-                        lastPipelineTrace = PipelineTrace(
-                            stagesExecuted = listOf(PipelineStage.INPUT, PipelineStage.OUTPUT),
-                            userInputPreview = routedUtterance.take(100),
-                            intentLabel = if (isMobileOverride) "MOBILE OVERRIDE" else "ATOMIC CONTROL",
-                            customPromptApplied = false,
-                            customPromptPreview = "",
-                            recalledMemories = emptyList(),
-                            matchedRuleLabel = "",
-                            activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
-                            chatHistoryTurnsSent = 0,
-                            rollingSummaryUsed = false,
-                            engineLabel = "Atomic 1-Word Device Control",
-                            outputSummary = fastCmd::class.simpleName.orEmpty(),
-                        ),
-                    )
-                }
-                executeLocalDeviceCommand(fastCmd)
-                return
-            }
-        }
-
-        dispatchViaApiRouter(
-            rawUtterance = routedUtterance,
-            isVoice = isVoice,
-            inputKind = inputKind,
-            forceMobileLocal = isMobileOverride,
-        )
+        turnCoordinator.processUtterance(rawUtterance = rawUtterance, isVoice = lastTurnWasVoice)
     }
 
     /**
@@ -6167,948 +5825,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun dispatchDirectToPcControlBackend(
-        rawUtterance: String,
-        isVoice: Boolean,
-        inputKind: ConsoleEntryKind,
-    ) {
-        appendTranscriptLine("You: $rawUtterance")
-        recordConsoleEntry(inputKind, rawUtterance)
-        appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
 
-        val bridge = vyomHubBridge
-        if (bridge == null || !bridge.isConfigured()) {
-            _uiState.update { it.copy(pcControlModeEnabled = false) }
-            val msg = "To control your PC, add VYOM_SECRET in Settings under VYOM Cloud Hub."
-            emitPcControlNotice(msg)
-            speakLocalReply(msg, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-            return
-        }
-        if (!bridge.isPcOnline()) {
-            onPcOnlineStatusChanged(pcOnline = false)
-            return
-        }
-
-        val direct = com.example.hub.VyomCommandRegistry.parseDirectPcAction(
-            rawQuery = rawUtterance,
-            assumePcTarget = true,
-        )
-        val badge = if (direct != null) "PC CTRL · DIRECT" else "PC CTRL · ASK PC"
-        _uiState.update {
-            it.copy(
-                lastRouteBadge = badge,
-                lastPipelineTrace = PipelineTrace(
-                    stagesExecuted = listOf(PipelineStage.INPUT, PipelineStage.OUTPUT),
-                    userInputPreview = rawUtterance.take(100),
-                    intentLabel = "PC ROUTE",
-                    customPromptApplied = false,
-                    customPromptPreview = "",
-                    recalledMemories = emptyList(),
-                    matchedRuleLabel = "",
-                    activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
-                    chatHistoryTurnsSent = 0,
-                    rollingSummaryUsed = false,
-                    engineLabel = if (direct != null) "PC Control Mode (Direct)" else "PC Control Mode (ask_vyom)",
-                    outputSummary = if (direct != null) "Dispatched ${direct.action} directly to PC." else "Forwarded directly to PC VYOM.",
-                ),
-            )
-        }
-
-        if (direct != null) {
-            com.example.accessibility.AgentCursorController.showTransientAction(direct.badge)
-            viewModelScope.launch {
-                val (ok, summary) = bridge.sendDirectPcCommand(direct.action, direct.params)
-                val spoken = if (ok) {
-                    summary.ifBlank { direct.summary }
-                } else {
-                    "Failed to execute on PC: $summary"
-                }
-                speakLocalReply(spoken, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-            }
-        } else {
-            com.example.accessibility.AgentCursorController.showTransientAction("PC · ASK VYOM")
-            viewModelScope.launch {
-                val (ok, summary) = bridge.sendAgentPcCommand(
-                    "ask_vyom",
-                    org.json.JSONObject().put("prompt", rawUtterance).toString(),
-                )
-                val spoken = if (ok) {
-                    summary.ifBlank { "Sent to PC VYOM." }
-                } else {
-                    "PC VYOM error: $summary"
-                }
-                speakLocalReply(spoken, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-            }
-        }
-    }
-
-    private fun dispatchViaApiRouter(
-        rawUtterance: String,
-        isVoice: Boolean,
-        inputKind: ConsoleEntryKind,
-        forceMobileLocal: Boolean = false,
-        skipSendConfirm: Boolean = false,
-    ) {
-        val pcOnline = if (forceMobileLocal) false else vyomHubBridge?.isPcOnline() == true
-        val canCallApiRouter = !_uiState.value.isEffectivelyOffline &&
-            com.example.agent.VyomApiIntentRouter.isFirebaseReady()
-
-        if (!canCallApiRouter) {
-            val fallbackRouting = com.example.agent.VyomApiIntentRouter.fallbackClassify(rawUtterance, pcOnline)
-            executeApiRoutingResult(
-                rawUtterance = rawUtterance,
-                isVoice = isVoice,
-                inputKind = inputKind,
-                routing = fallbackRouting,
-                alreadyLoggedUser = false,
-                forceMobileLocal = forceMobileLocal,
-                skipSendConfirm = skipSendConfirm,
-            )
-            return
-        }
-
-        appendTranscriptLine("You: $rawUtterance")
-        recordConsoleEntry(inputKind, rawUtterance)
-        appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-        thinkingNow = true
-        _uiState.update {
-            it.copy(
-                status = VoiceEngineStatus.THINKING,
-                lastRouteBadge = "API · THINKING",
-            )
-        }
-
-        val memoryHints = buildList {
-            addAll(_uiState.value.savedNotes.take(4))
-            addAll(vyomHubBridge?.takeIf { it.isConfigured() }?.getSharedMemories().orEmpty().take(4))
-        }.distinct()
-        val activeTaskTitles = multitaskOrchestrator.activeTaskTitles()
-        val recentHistory = conversationHistory.takeLast(6).mapNotNull { turn ->
-            val role = if (turn.role.equals("model", ignoreCase = true)) "VYOM" else "User"
-            val text = turn.parts.filterIsInstance<com.google.firebase.ai.type.TextPart>()
-                .joinToString(" ") { it.text }.trim()
-            if (text.isBlank()) null else "$role: ${text.take(200)}"
-        }
-
-        val activeConnectors = buildList {
-            _uiState.value.connectorsSnapshot.connectors
-                .filter { it.isActiveForAi }
-                .forEach { add(it.definition.name) }
-            _uiState.value.connectorsSnapshot.appConnectors
-                .filter { it.isActiveForAi }
-                .forEach { add(it.definition.name) }
-            _uiState.value.connectorsSnapshot.mcpServers
-                .filter { it.isActiveForAi }
-                .forEach { srv ->
-                    val toolNames = srv.tools.take(5).joinToString(",") { t -> t.name }
-                    add("MCP:${srv.name}${if (toolNames.isNotBlank()) " ($toolNames)" else ""}")
-                }
-        }
-
-        viewModelScope.launch {
-            val routing = try {
-                com.example.agent.VyomApiIntentRouter.classifyWithThinking(
-                    rawInput = rawUtterance,
-                    pcOnline = pcOnline,
-                    memoryHints = memoryHints,
-                    activeTaskTitles = activeTaskTitles,
-                    recentHistory = recentHistory,
-                    activeConnectorNames = activeConnectors,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Universal thinking brain exception; using 4-route fallback", e)
-                com.example.agent.VyomApiIntentRouter.fallbackClassify(rawUtterance, pcOnline)
-            }
-            thinkingNow = false
-            executeApiRoutingResult(
-                rawUtterance = rawUtterance,
-                isVoice = isVoice,
-                inputKind = inputKind,
-                routing = routing,
-                alreadyLoggedUser = true,
-                forceMobileLocal = forceMobileLocal,
-                skipSendConfirm = skipSendConfirm,
-            )
-        }
-    }
-
-    private fun executeApiRoutingResult(
-        rawUtterance: String,
-        isVoice: Boolean,
-        inputKind: ConsoleEntryKind,
-        routing: com.example.agent.ApiRoutingResult,
-        alreadyLoggedUser: Boolean,
-        forceMobileLocal: Boolean = false,
-        skipSendConfirm: Boolean = false,
-    ) {
-        if (routing.needsClarification) {
-            pendingClarificationOriginalInput = rawUtterance
-            val question = routing.clarifyingQuestion
-            if (!alreadyLoggedUser) {
-                appendTranscriptLine("You: $rawUtterance")
-                recordConsoleEntry(inputKind, rawUtterance)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-            }
-            _uiState.update {
-                it.copy(
-                    lastRouteBadge = routing.toRouteBadge(),
-                    lastPipelineTrace = PipelineTrace(
-                        stagesExecuted = listOf(PipelineStage.INPUT, PipelineStage.OUTPUT),
-                        userInputPreview = rawUtterance.take(100),
-                        intentLabel = "CLARIFY",
-                        customPromptApplied = false,
-                        customPromptPreview = "",
-                        recalledMemories = emptyList(),
-                        matchedRuleLabel = "",
-                        activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
-                        chatHistoryTurnsSent = 0,
-                        rollingSummaryUsed = false,
-                        engineLabel = if (routing.usedApi) "Thinking Brain (${routing.modelUsed.ifBlank { "gemini" }})" else "4-Route Local Fallback",
-                        outputSummary = question,
-                    ),
-                )
-            }
-            speakLocalReply(
-                question,
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            return
-        }
-        // Semantic safety guard: ANY outbound message, email, post, or destructive action
-        // flagged by the AI thinking brain (English or Hinglish) pauses for explicit verification.
-        if (!skipSendConfirm && routing.requiresSendConfirmation) {
-            val verifyPrompt = routing.normalizedConfirmationPrompt(rawUtterance)
-            if (!alreadyLoggedUser) {
-                appendTranscriptLine("You: $rawUtterance")
-                recordConsoleEntry(inputKind, rawUtterance)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-            }
-            pendingSendConfirmAction = {
-                executeApiRoutingResult(
-                    rawUtterance = rawUtterance,
-                    isVoice = isVoice,
-                    inputKind = inputKind,
-                    routing = routing,
-                    alreadyLoggedUser = true,
-                    forceMobileLocal = forceMobileLocal,
-                    skipSendConfirm = true,
-                )
-            }
-            _uiState.update {
-                it.copy(
-                    pendingSendConfirmationPrompt = verifyPrompt,
-                    lastRouteBadge = "VERIFY · SEND",
-                    lastPipelineTrace = PipelineTrace(
-                        stagesExecuted = listOf(PipelineStage.INPUT, PipelineStage.OUTPUT),
-                        userInputPreview = rawUtterance.take(100),
-                        intentLabel = "VERIFY SEND",
-                        customPromptApplied = false,
-                        customPromptPreview = "",
-                        recalledMemories = emptyList(),
-                        matchedRuleLabel = "",
-                        activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
-                        chatHistoryTurnsSent = 0,
-                        rollingSummaryUsed = false,
-                        engineLabel = if (routing.usedApi) "Thinking Brain Safety Gate" else "Local Safety Gate",
-                        outputSummary = verifyPrompt,
-                    ),
-                )
-            }
-            speakLocalReply(
-                verifyPrompt,
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            return
-        }
-        val effectiveDecisions = if (forceMobileLocal) {
-            routing.decisions.map { d ->
-                if (d.route == com.example.agent.ApiRouteDecisionType.PC_CONTROL) {
-                    d.copy(route = com.example.agent.ApiRouteDecisionType.ANDROID_CONTROL, pcAction = "")
-                } else {
-                    d
-                }
-            }
-        } else {
-            routing.decisions
-        }
-        val effectivePrimary = if (forceMobileLocal && routing.primaryRoute == com.example.agent.ApiRouteDecisionType.PC_CONTROL) {
-            com.example.agent.ApiRouteDecisionType.ANDROID_CONTROL
-        } else {
-            routing.primaryRoute
-        }
-        val effectiveRouting = routing.copy(primaryRoute = effectivePrimary, decisions = effectiveDecisions)
-        val routeBadge = if (forceMobileLocal) {
-            "PC CTRL · MOBILE"
-        } else {
-            effectiveRouting.toRouteBadge()
-        }
-        val intentLabel = when {
-            forceMobileLocal -> "MOBILE OVERRIDE"
-            effectiveRouting.primaryRoute == com.example.agent.ApiRouteDecisionType.PC_CONTROL -> "PC ROUTE"
-            effectiveRouting.primaryRoute == com.example.agent.ApiRouteDecisionType.MEMORY_RECALL -> "MEMORY ROUTE"
-            effectiveRouting.primaryRoute == com.example.agent.ApiRouteDecisionType.ANDROID_CONTROL -> "ANDROID ROUTE"
-            else -> "BROWSING ROUTE"
-        }
-        val bridge = vyomHubBridge
-        val isPcConfigured = bridge?.isConfigured() == true
-        val isPcOnline = bridge?.isPcOnline() == true
-        val engineDesc = when {
-            forceMobileLocal -> "Mobile Override (Backend Bypassed)"
-            effectiveRouting.primaryRoute == com.example.agent.ApiRouteDecisionType.PC_CONTROL && !isPcConfigured ->
-                "VYOM Cloud Hub (Not Configured)"
-            effectiveRouting.primaryRoute == com.example.agent.ApiRouteDecisionType.PC_CONTROL && !isPcOnline ->
-                "VYOM Cloud Hub (PC Offline)"
-            effectiveRouting.usedApi -> "API Router (${effectiveRouting.modelUsed.ifBlank { "gemini" }})"
-            else -> "4-Route Local Fallback"
-        }
-
-        // Sync turns that the API classified as PC_CONTROL or MEMORY_RECALL,
-        // EXCEPT when a mobile-override suffix bypassed the backend during PC Control mode.
-        val needsSync = !forceMobileLocal && effectiveRouting.decisions.any {
-            it.route == com.example.agent.ApiRouteDecisionType.PC_CONTROL ||
-                it.route == com.example.agent.ApiRouteDecisionType.MEMORY_RECALL
-        }
-        if (needsSync && !activeTurnSyncToBackend) {
-            activeTurnSyncToBackend = true
-            vyomHubBridge?.recordUserInput(rawUtterance)
-        }
-
-        _uiState.update {
-            it.copy(
-                lastRouteBadge = routeBadge,
-                lastPipelineTrace = PipelineTrace(
-                    stagesExecuted = listOf(PipelineStage.INPUT, PipelineStage.MEMORY, PipelineStage.OUTPUT),
-                    userInputPreview = rawUtterance.take(100),
-                    intentLabel = intentLabel,
-                    customPromptApplied = false,
-                    customPromptPreview = "",
-                    recalledMemories = emptyList(),
-                    matchedRuleLabel = "",
-                    activeRulesCount = _uiState.value.standingRules.count { r -> r.enabled },
-                    chatHistoryTurnsSent = 0,
-                    rollingSummaryUsed = false,
-                    engineLabel = engineDesc,
-                    outputSummary = if (forceMobileLocal) {
-                        "Mobile override suffix detected; kept strictly on phone."
-                    } else {
-                        effectiveRouting.reasoning.ifBlank { routeBadge }
-                    },
-                ),
-            )
-        }
-
-        if (effectiveRouting.decisions.size == 1) {
-            val single = effectiveRouting.decisions.first()
-            when (single.route) {
-                com.example.agent.ApiRouteDecisionType.PC_CONTROL ->
-                    executeApiPcDecision(single, rawUtterance, isVoice, inputKind, alreadyLoggedUser)
-
-                com.example.agent.ApiRouteDecisionType.MEMORY_RECALL ->
-                    executeApiMemoryDecision(single, rawUtterance, isVoice, inputKind, alreadyLoggedUser, routeBadge)
-
-                com.example.agent.ApiRouteDecisionType.ANDROID_CONTROL ->
-                    executeApiAndroidDecision(single, rawUtterance, isVoice, inputKind, alreadyLoggedUser)
-
-                com.example.agent.ApiRouteDecisionType.BROWSING -> {
-                    val searchPrompt = single.searchQuery.ifBlank { single.intent.ifBlank { rawUtterance } }
-                    val connectorId = com.example.connectors.GoogleConnectorId.fromWireKey(single.connectorId)
-                    if (connectorId != null) {
-                        executeGoogleConnectorAndReply(
-                            connectorId = connectorId,
-                            operation = com.example.connectors.ConnectorOperation.fromWireKey(single.connectorOperation),
-                            connectorQuery = single.connectorQuery.ifBlank { searchPrompt },
-                            rawUtterance = rawUtterance,
-                            aiPrompt = searchPrompt,
-                            effectiveRouting = effectiveRouting,
-                            alreadyLoggedUser = alreadyLoggedUser,
-                        )
-                        return
-                    }
-                    val appConnectorId = com.example.connectors.AppConnectorId.fromWireKey(single.connectorId)
-                    if (appConnectorId != null) {
-                        executeAppConnectorAndReply(
-                            connectorId = appConnectorId,
-                            operation = com.example.connectors.ConnectorOperation.fromWireKey(single.connectorOperation),
-                            connectorQuery = single.connectorQuery.ifBlank { searchPrompt },
-                            rawUtterance = rawUtterance,
-                            aiPrompt = searchPrompt,
-                            effectiveRouting = effectiveRouting,
-                            alreadyLoggedUser = alreadyLoggedUser,
-                        )
-                        return
-                    }
-                    val mcpServers = _uiState.value.connectorsSnapshot.mcpServers
-                    val mcpMatch = com.example.connectors.McpPreferenceStore.findMentionedServer(
-                        query = single.connectorQuery.ifBlank { rawUtterance },
-                        servers = mcpServers,
-                    )
-                    if (single.connectorId.equals("MCP", ignoreCase = true) || mcpMatch != null) {
-                        val targetTool = mcpMatch?.second
-                        if (!skipSendConfirm && targetTool?.isLikelyMutating == true) {
-                            val srvName = mcpMatch.first.name
-                            val verifyPrompt = "MCP tool ${targetTool.name} on $srvName can modify external data. Shall I proceed?"
-                            pendingSendConfirmAction = {
-                                executeApiRoutingResult(
-                                    rawUtterance = rawUtterance,
-                                    isVoice = isVoice,
-                                    inputKind = inputKind,
-                                    routing = routing,
-                                    alreadyLoggedUser = true,
-                                    forceMobileLocal = forceMobileLocal,
-                                    skipSendConfirm = true,
-                                )
-                            }
-                            _uiState.update {
-                                it.copy(
-                                    pendingSendConfirmationPrompt = verifyPrompt,
-                                    lastRouteBadge = "VERIFY · MCP",
-                                )
-                            }
-                            speakLocalReply(
-                                verifyPrompt,
-                                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-                            )
-                            return
-                        }
-                        executeMcpConnectorAndReply(
-                            connectorQuery = single.connectorQuery.ifBlank { searchPrompt },
-                            rawUtterance = rawUtterance,
-                            aiPrompt = searchPrompt,
-                            effectiveRouting = effectiveRouting,
-                            alreadyLoggedUser = alreadyLoggedUser,
-                        )
-                        return
-                    }
-                    val deepOverride = if (effectiveRouting.thinkingDepth == com.example.agent.ThinkingDepth.DEEP) {
-                        QueryRoute.COMPLEX
-                    } else {
-                        null
-                    }
-                    val levelOverride = effectiveRouting.thinkingDepth.thinkingLevelName
-                    val useGrounding = if (effectiveRouting.usedApi) {
-                        effectiveRouting.needsSearchGrounding
-                    } else {
-                        effectiveRouting.needsSearchGrounding ||
-                            effectiveRouting.thinkingDepth == com.example.agent.ThinkingDepth.QUICK
-                    }
-                    val displayBadge = if (effectiveRouting.usedApi) {
-                        effectiveRouting.toThinkingBadge()
-                    } else {
-                        routeBadge
-                    }
-                    sendQueryToAi(
-                        transcriptDisplay = rawUtterance,
-                        aiPrompt = searchPrompt,
-                        forceSearchGrounding = useGrounding,
-                        routeBadgeOverride = displayBadge,
-                        skipUserLog = alreadyLoggedUser,
-                        routeTierOverride = deepOverride,
-                        thinkingLevelOverride = levelOverride,
-                    )
-                }
-            }
-            return
-        }
-
-        // Compound multi-route decision from the thinking API: run lanes in parallel with live cursor queue.
-        if (!alreadyLoggedUser) {
-            appendTranscriptLine("You: $rawUtterance")
-            recordConsoleEntry(inputKind, rawUtterance)
-            appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-        }
-        val ack = effectiveRouting.spokenAcknowledgment.ifBlank {
-            "Planning ${effectiveRouting.decisions.size} steps across ${effectiveRouting.decisions.map { it.route.badgeLabel }.distinct().joinToString(" & ")}."
-        }
-        _uiState.update { it.copy(lastRouteBadge = "AGENT · PLAN") }
-        speakLocalReply(ack, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-
-        val stepDeferreds = mutableListOf<Pair<String, kotlinx.coroutines.CompletableDeferred<com.example.agent.MultitaskOrchestrator.TaskExecutionResult>>>()
-
-        for (decision in effectiveRouting.decisions) {
-            when (decision.route) {
-                com.example.agent.ApiRouteDecisionType.PC_CONTROL -> {
-                    val label = "PC: ${decision.intent.ifBlank { decision.pcAction }.take(26)}"
-                    val done = kotlinx.coroutines.CompletableDeferred<com.example.agent.MultitaskOrchestrator.TaskExecutionResult>()
-                    stepDeferreds += label to done
-                    multitaskOrchestrator.enqueueTask(
-                        title = label,
-                        originalUtterance = decision.intent.ifBlank { rawUtterance },
-                        lane = com.example.agent.TaskLane.PC_HUB,
-                    ) { _ ->
-                        runPcDecisionSuspend(decision, rawUtterance).also { done.complete(it) }
-                    }
-                }
-
-                com.example.agent.ApiRouteDecisionType.ANDROID_CONTROL -> {
-                    val goal = decision.androidGoal.ifBlank { decision.intent.ifBlank { rawUtterance } }
-                    val localParsed = VoiceDeviceCommandHandler.parse(
-                        rawUtterance = decision.intent.ifBlank { rawUtterance },
-                        whatsappMacroEnabled = _uiState.value.settings.whatsappMacroEnabled,
-                        youtubeMacroEnabled = _uiState.value.settings.youtubeMacroEnabled,
-                        genericSearchMacroEnabled = _uiState.value.settings.genericAppSearchMacroEnabled,
-                    )
-                    if (localParsed != null && isSkillEnabledForCommand(localParsed) && decision.androidGoal.isBlank()) {
-                        val label = decision.intent.take(28).ifBlank { "Android Action" }
-                        val done = kotlinx.coroutines.CompletableDeferred<com.example.agent.MultitaskOrchestrator.TaskExecutionResult>()
-                        stepDeferreds += label to done
-                        multitaskOrchestrator.enqueueTask(
-                            title = label,
-                            originalUtterance = decision.intent.ifBlank { rawUtterance },
-                            lane = com.example.agent.TaskLane.SYSTEM,
-                        ) { _ ->
-                            executeLocalDeviceCommand(localParsed)
-                            com.example.agent.MultitaskOrchestrator.TaskExecutionResult(true, "Executed ${decision.intent.take(24)}")
-                                .also { done.complete(it) }
-                        }
-                    } else {
-                        startAgentMission(
-                            goal = goal,
-                            isPcInitiated = false,
-                            queueTitle = goal.take(30),
-                        )
-                    }
-                }
-
-                com.example.agent.ApiRouteDecisionType.MEMORY_RECALL -> {
-                    val label = if (decision.memoryAction == "SAVE") "Save memory" else "Recall memory"
-                    val done = kotlinx.coroutines.CompletableDeferred<com.example.agent.MultitaskOrchestrator.TaskExecutionResult>()
-                    stepDeferreds += label to done
-                    multitaskOrchestrator.enqueueTask(
-                        title = label,
-                        originalUtterance = decision.intent.ifBlank { rawUtterance },
-                        lane = com.example.agent.TaskLane.AI,
-                    ) { _ ->
-                        if (decision.memoryAction == "SAVE") {
-                            val fact = decision.memoryContent.ifBlank { decision.intent.ifBlank { rawUtterance } }
-                            val ok = addManualEpisodicMemory(fact, category = EpisodicCategory.FACT)
-                            if (ok) vyomHubBridge?.saveSharedMemory(fact)
-                            com.example.agent.MultitaskOrchestrator.TaskExecutionResult(ok, if (ok) "Saved: ${fact.take(40)}" else "Skipped sensitive data")
-                                .also { done.complete(it) }
-                        } else {
-                            vyomHubBridge?.takeIf { it.isConfigured() }?.refreshContextBeforeOutput()
-                            val notes = buildMergedMemoryList()
-                            val msg = if (notes.isEmpty()) "Memory bank is empty." else notes.take(5).joinToString("; ")
-                            speakLocalReply(msg, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                            com.example.agent.MultitaskOrchestrator.TaskExecutionResult(true, msg.take(80))
-                                .also { done.complete(it) }
-                        }
-                    }
-                }
-
-                com.example.agent.ApiRouteDecisionType.BROWSING -> {
-                    val query = decision.searchQuery.ifBlank { decision.intent.ifBlank { rawUtterance } }
-                    val label = "Browse: ${query.take(24)}"
-                    val done = kotlinx.coroutines.CompletableDeferred<com.example.agent.MultitaskOrchestrator.TaskExecutionResult>()
-                    stepDeferreds += label to done
-                    val taskRoute = if (effectiveRouting.thinkingDepth == com.example.agent.ThinkingDepth.DEEP) {
-                        QueryRoute.COMPLEX
-                    } else {
-                        buildRoutingDecision(rawPrompt = query).route
-                    }
-                    val taskLevel = effectiveRouting.thinkingDepth.thinkingLevelName
-                    val taskGround = effectiveRouting.needsSearchGrounding || !effectiveRouting.usedApi
-                    multitaskOrchestrator.enqueueTask(
-                        title = label,
-                        originalUtterance = query,
-                        lane = com.example.agent.TaskLane.AI,
-                    ) { _ ->
-                        try {
-                            val googleConnectorId = com.example.connectors.GoogleConnectorId.fromWireKey(decision.connectorId)
-                            val appConnectorId = com.example.connectors.AppConnectorId.fromWireKey(decision.connectorId)
-                            val connectorContext = when {
-                                googleConnectorId != null -> {
-                                    val item = _uiState.value.connectorsSnapshot.itemFor(googleConnectorId)
-                                    if (item != null) {
-                                        val outcome = com.example.connectors.GoogleConnectorExecutor.execute(
-                                            context = getApplication(),
-                                            plan = com.example.connectors.ConnectorPlanRequest(
-                                                connectorId = googleConnectorId,
-                                                operation = com.example.connectors.ConnectorOperation.fromWireKey(decision.connectorOperation),
-                                                query = decision.connectorQuery.ifBlank { query },
-                                            ),
-                                            connectorItem = item,
-                                            prefsStore = connectorsPrefs,
-                                        )
-                                        refreshConnectorsState()
-                                        if (!outcome.ok) {
-                                            speakLocalReply(outcome.userMessage, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                                            return@enqueueTask com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, outcome.summary)
-                                                .also { done.complete(it) }
-                                        }
-                                        "\n\n[Google ${item.definition.name} Connector Data]\n${outcome.groundedContext}"
-                                    } else ""
-                                }
-                                appConnectorId != null -> {
-                                    val item = _uiState.value.connectorsSnapshot.appItemFor(appConnectorId)
-                                    if (item != null) {
-                                        val outcome = com.example.connectors.AppConnectorApiClient.execute(
-                                            context = getApplication(),
-                                            plan = com.example.connectors.AppConnectorPlanRequest(
-                                                connectorId = appConnectorId,
-                                                operation = com.example.connectors.ConnectorOperation.fromWireKey(decision.connectorOperation),
-                                                query = decision.connectorQuery.ifBlank { query },
-                                            ),
-                                            item = item,
-                                            store = appConnectorsPrefs,
-                                        )
-                                        refreshConnectorsState()
-                                        if (!outcome.ok) {
-                                            speakLocalReply(outcome.userMessage, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                                            return@enqueueTask com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, outcome.summary)
-                                                .also { done.complete(it) }
-                                        }
-                                        "\n\n[${item.definition.name} Connector Data]\n${outcome.groundedContext}"
-                                    } else ""
-                                }
-                                decision.connectorId.equals("MCP", ignoreCase = true) ||
-                                    com.example.connectors.McpPreferenceStore.findMentionedServer(
-                                        decision.connectorQuery.ifBlank { query },
-                                        _uiState.value.connectorsSnapshot.mcpServers,
-                                    ) != null -> {
-                                    val match = com.example.connectors.McpPreferenceStore.findMentionedServer(
-                                        decision.connectorQuery.ifBlank { query },
-                                        _uiState.value.connectorsSnapshot.mcpServers,
-                                    )
-                                    val srv = match?.first
-                                    val tool = match?.second
-                                    if (srv != null && srv.enabled && tool != null) {
-                                        val token = mcpPrefs.getAuthToken(srv.id)
-                                        val mcpRes = com.example.connectors.McpClientEngine.callTool(
-                                            config = srv,
-                                            authToken = token,
-                                            tool = tool,
-                                            userPrompt = decision.connectorQuery.ifBlank { query },
-                                        )
-                                        if (!mcpRes.ok) {
-                                            val errText = mcpRes.errorMessage ?: "MCP tool ${tool.name} failed."
-                                            speakLocalReply(errText, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                                            return@enqueueTask com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, errText)
-                                                .also { done.complete(it) }
-                                        }
-                                        "\n\n[MCP ${srv.name} · ${tool.name} Data]\n${mcpRes.outputText}"
-                                    } else ""
-                                }
-                                else -> ""
-                            }
-                            val res = assistantRepo.streamReply(
-                                userMessage = query + connectorContext,
-                                history = conversationHistory.toList(),
-                                context = currentRuntimeContext(query),
-                                decision = buildRoutingDecision(rawPrompt = query).copy(
-                                    route = taskRoute,
-                                    useSearchGrounding = if (connectorContext.isNotBlank()) false else taskGround,
-                                    reason = "Thinking Brain: ${effectiveRouting.thinkingDepth.badgeLabel}",
-                                    thinkingLevelOverride = taskLevel,
-                                ),
-                                onAttemptReset = {},
-                                onChunk = { _, _ -> },
-                            )
-                            val reply = SpeechTextChunker.cleanForSpeech(res.text.trim())
-                            if (reply.isNotBlank()) {
-                                speakLocalReply(reply, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                            }
-                            com.example.agent.MultitaskOrchestrator.TaskExecutionResult(true, reply.take(100).ifBlank { "Done" })
-                                .also { done.complete(it) }
-                        } catch (e: CancellationException) {
-                            done.complete(com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, "Cancelled"))
-                            throw e
-                        } catch (e: Exception) {
-                            com.example.agent.MultitaskOrchestrator.TaskExecutionResult(false, e.localizedMessage ?: "Browsing failed.")
-                                .also { done.complete(it) }
-                        }
-                    }
-                }
-            }
-        }
-        if (stepDeferreds.isNotEmpty()) {
-            viewModelScope.launch {
-                val outcomes = stepDeferreds.map { (label, deferred) ->
-                    val res = kotlinx.coroutines.withTimeoutOrNull(60_000L) {
-                        deferred.await()
-                    } ?: com.example.agent.MultitaskOrchestrator.TaskExecutionResult(
-                        ok = false,
-                        summary = "Timed out or cancelled before completing.",
-                    )
-                    label to res
-                }
-                val summary = com.example.agent.VyomApiIntentRouter.buildVerificationSummary(
-                    outcomes = outcomes,
-                    verifyGoal = effectiveRouting.verifyGoal,
-                )
-                _uiState.update { cur ->
-                    cur.copy(
-                        lastRouteBadge = "AGENT · VERIFY",
-                        lastPipelineTrace = cur.lastPipelineTrace?.copy(
-                            outputSummary = summary,
-                        ),
-                    )
-                }
-                appendLiveMessage(sender = LiveMessageSender.SYSTEM, text = summary)
-            }
-        }
-        rearmMicIfContinuous()
-    }
-
-    private suspend fun runPcDecisionSuspend(
-        decision: com.example.agent.ApiRouteDecision,
-        rawUtterance: String,
-    ): com.example.agent.MultitaskOrchestrator.TaskExecutionResult {
-        val bridge = vyomHubBridge
-        if (bridge == null || !bridge.isConfigured()) {
-            return com.example.agent.MultitaskOrchestrator.TaskExecutionResult(
-                false,
-                "To control your PC, add VYOM_SECRET in Settings under VYOM Cloud Hub.",
-            )
-        }
-        if (!bridge.isPcOnline()) {
-            return com.example.agent.MultitaskOrchestrator.TaskExecutionResult(
-                false,
-                "PC is offline. Connect PC VYOM to control your computer.",
-            )
-        }
-        val effectiveIntent = decision.intent.ifBlank { rawUtterance }
-        if (decision.pcAction.isNotBlank() && decision.pcAction != "ask_vyom") {
-            val paramsObj = runCatching { org.json.JSONObject(decision.pcParamsJson) }.getOrDefault(org.json.JSONObject())
-            val (ok, summary) = bridge.sendDirectPcCommand(decision.pcAction, paramsObj)
-            return com.example.agent.MultitaskOrchestrator.TaskExecutionResult(ok, summary.ifBlank { "Executed ${decision.pcAction}" })
-        }
-        val direct = com.example.hub.VyomCommandRegistry.parseDirectPcAction(effectiveIntent)
-        if (direct != null) {
-            val (ok, summary) = bridge.sendDirectPcCommand(direct.action, direct.params)
-            return com.example.agent.MultitaskOrchestrator.TaskExecutionResult(ok, summary.ifBlank { direct.summary })
-        }
-        val (ok, summary) = bridge.sendAgentPcCommand(
-            "ask_vyom",
-            org.json.JSONObject().put("prompt", effectiveIntent).toString(),
-        )
-        return com.example.agent.MultitaskOrchestrator.TaskExecutionResult(ok, summary)
-    }
-
-    private fun executeApiPcDecision(
-        decision: com.example.agent.ApiRouteDecision,
-        rawUtterance: String,
-        isVoice: Boolean,
-        inputKind: ConsoleEntryKind,
-        alreadyLoggedUser: Boolean,
-    ) {
-        if (!alreadyLoggedUser) {
-            appendTranscriptLine("You: $rawUtterance")
-            recordConsoleEntry(inputKind, rawUtterance)
-            appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-        }
-        val bridge = vyomHubBridge
-        if (bridge == null || !bridge.isConfigured()) {
-            speakLocalReply(
-                "To control your PC, add VYOM_SECRET in Settings under VYOM Cloud Hub.",
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            return
-        }
-        if (!bridge.isPcOnline()) {
-            speakLocalReply(
-                "PC is offline. Connect PC VYOM to control your computer.",
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            return
-        }
-
-        val effectiveIntent = decision.intent.ifBlank { rawUtterance }
-        val directAction = if (decision.pcAction.isNotBlank() && decision.pcAction != "ask_vyom") {
-            null
-        } else {
-            com.example.hub.VyomCommandRegistry.parseDirectPcAction(effectiveIntent)
-        }
-        if ((decision.pcAction.isNotBlank() && decision.pcAction != "ask_vyom") || directAction != null) {
-            val actionName = if (directAction != null) directAction.action else decision.pcAction
-            val paramsObj = if (directAction != null) {
-                directAction.params
-            } else {
-                runCatching { org.json.JSONObject(decision.pcParamsJson) }.getOrDefault(org.json.JSONObject())
-            }
-            val badge = directAction?.badge ?: "PC · ${actionName.uppercase(Locale.US)}"
-            val okSummary = directAction?.summary ?: "Executed $actionName on your PC."
-            com.example.accessibility.AgentCursorController.showTransientAction(badge)
-            viewModelScope.launch {
-                val (ok, summary) = bridge.sendDirectPcCommand(actionName, paramsObj)
-                if (ok) {
-                    speakLocalReply(summary.ifBlank { okSummary }, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                } else {
-                    speakLocalReply("Failed to execute on PC: $summary", resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-                }
-            }
-            return
-        }
-
-        sendQueryToAi(
-            transcriptDisplay = rawUtterance,
-            aiPrompt = effectiveIntent,
-            routeBadgeOverride = "API · PC",
-            skipUserLog = alreadyLoggedUser,
-        )
-    }
-
-    private fun executeApiAndroidDecision(
-        decision: com.example.agent.ApiRouteDecision,
-        rawUtterance: String,
-        isVoice: Boolean,
-        inputKind: ConsoleEntryKind,
-        alreadyLoggedUser: Boolean,
-    ) {
-        val effectiveIntent = decision.intent.ifBlank { rawUtterance }
-        if (_uiState.value.settings.routinesEnabled) {
-            val matchedRoutine = JarvisRoutinesCodec.findMatchingRoutine(effectiveIntent, _uiState.value.routines)
-            if (matchedRoutine != null) {
-                if (!alreadyLoggedUser) {
-                    appendTranscriptLine("You: $rawUtterance")
-                    recordConsoleEntry(inputKind, rawUtterance)
-                }
-                executeRoutine(matchedRoutine)
-                return
-            }
-            if (_uiState.value.settings.screenControlEnabled) {
-                val customMacro = CustomAppMacrosCodec.findMatchingMacro(effectiveIntent, _uiState.value.settings.customAppMacros)
-                if (customMacro != null) {
-                    if (!alreadyLoggedUser) {
-                        appendTranscriptLine("You: $rawUtterance")
-                        recordConsoleEntry(inputKind, rawUtterance)
-                        if (_uiState.value.liveState.active) {
-                            appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-                        }
-                    }
-                    executeAppMacro(customMacro)
-                    return
-                }
-            }
-        }
-
-        // If the API router identified a multi-step visual cursor goal (e.g., "open YouTube and search ..."), launch cursor mission.
-        if (decision.androidGoal.isNotBlank() || com.example.agent.AgenticTaskPlanner.shouldRouteToMultitaskPlanner(effectiveIntent)) {
-            if (!alreadyLoggedUser) {
-                appendTranscriptLine("You: $rawUtterance")
-                recordConsoleEntry(inputKind, rawUtterance)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-            }
-            val fastPlan = com.example.agent.AgenticTaskPlanner.parseFastCompoundPlan(effectiveIntent)
-            val firstSub = fastPlan?.subtasks?.firstOrNull()
-            if (fastPlan != null && fastPlan.subtasks.size > 1) {
-                startMultitaskCommand(rawUtterance = effectiveIntent, isVoice = isVoice)
-            } else {
-                val goal = firstSub?.instruction ?: decision.androidGoal.ifBlank { effectiveIntent }
-                speakLocalReply(
-                    fastPlan?.acknowledgment ?: "Starting live cursor: ${goal.take(40)}",
-                    resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-                )
-                startAgentMission(
-                    goal = goal,
-                    isPcInitiated = false,
-                    queueTitle = firstSub?.title ?: goal.take(30),
-                    fallbackAppName = firstSub?.targetApp?.ifBlank { null },
-                    fallbackSearchQuery = firstSub?.searchQuery?.ifBlank { null },
-                )
-            }
-            return
-        }
-
-        val sNow = _uiState.value.settings
-        val localCmd = VoiceDeviceCommandHandler.parse(
-            rawUtterance = effectiveIntent,
-            whatsappMacroEnabled = sNow.whatsappMacroEnabled,
-            youtubeMacroEnabled = sNow.youtubeMacroEnabled,
-            genericSearchMacroEnabled = sNow.genericAppSearchMacroEnabled,
-        )
-        if (localCmd != null && isSkillEnabledForCommand(localCmd)) {
-            if (!alreadyLoggedUser) {
-                appendTranscriptLine("You: $rawUtterance")
-                recordConsoleEntry(inputKind, rawUtterance)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-            }
-            executeLocalDeviceCommand(localCmd)
-            return
-        }
-
-        sendQueryToAi(
-            transcriptDisplay = rawUtterance,
-            aiPrompt = effectiveIntent,
-            routeBadgeOverride = "API · ANDROID",
-            skipUserLog = alreadyLoggedUser,
-        )
-    }
-
-    private fun executeApiMemoryDecision(
-        decision: com.example.agent.ApiRouteDecision,
-        rawUtterance: String,
-        isVoice: Boolean,
-        inputKind: ConsoleEntryKind,
-        alreadyLoggedUser: Boolean,
-        routeBadge: String,
-    ) {
-        val title = RespectEtiquetteEngine.effectiveHonorific(_uiState.value.settings.etiquette)
-        if (decision.memoryAction == "SAVE") {
-            if (!alreadyLoggedUser) {
-                appendTranscriptLine("You: $rawUtterance")
-                recordConsoleEntry(inputKind, rawUtterance)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-            }
-            val fact = decision.memoryContent.ifBlank { decision.intent.ifBlank { rawUtterance } }
-            val savedOk = addManualEpisodicMemory(fact, category = EpisodicCategory.FACT)
-            if (savedOk) {
-                vyomHubBridge?.saveSharedMemory(fact)
-            }
-            val confirm = if (savedOk) {
-                "Got it, $title. I'll remember that $fact."
-            } else {
-                "For your security, I won't store sensitive credentials or secrets, $title."
-            }
-            speakLocalReply(confirm, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-            return
-        }
-
-        // RECALL: refresh Cloudflare vyom-hub context first so memories saved on PC yesterday are included.
-        if (_uiState.value.isEffectivelyOffline || !com.example.agent.VyomApiIntentRouter.isFirebaseReady()) {
-            if (!alreadyLoggedUser) {
-                appendTranscriptLine("You: $rawUtterance")
-                recordConsoleEntry(inputKind, rawUtterance)
-                appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = isVoice)
-            }
-            val notes = buildMergedMemoryList()
-            val msg = if (notes.isEmpty()) {
-                "Your personal memory bank is currently empty."
-            } else {
-                "You asked me to remember ${notes.size} " +
-                    (if (notes.size == 1) "item: " else "items: ") +
-                    notes.joinToString(". ")
-            }
-            speakLocalReply(msg, resumeListeningAfter = _uiState.value.settings.autoListenAfterReply)
-            return
-        }
-
-        viewModelScope.launch {
-            vyomHubBridge?.takeIf { it.isConfigured() }?.refreshContextBeforeOutput()
-            val merged = buildMergedMemoryList()
-            val memoryBlock = if (merged.isEmpty()) {
-                "No saved memories found yet on mobile or PC."
-            } else {
-                "Merged mobile + PC synced memories:\n" + merged.joinToString("\n") { "- $it" }
-            }
-            sendQueryToAi(
-                transcriptDisplay = rawUtterance,
-                aiPrompt = decision.memoryContent.ifBlank { rawUtterance },
-                forceSearchGrounding = false,
-                routeBadgeOverride = routeBadge,
-                extraContextNote = memoryBlock,
-                skipUserLog = alreadyLoggedUser,
-            )
-        }
-    }
-
-    private fun buildMergedMemoryList(): List<String> {
-        val localNotes = _uiState.value.savedNotes
-        val episodic = _uiState.value.episodicMemories.map { it.fact }
-        val hubMemories = vyomHubBridge?.takeIf { it.isConfigured() }?.getSharedMemories().orEmpty()
-        return (hubMemories + localNotes + episodic).map { it.trim() }.filter { it.isNotBlank() }.distinct()
-    }
 
     private fun sendLiveMultimodalTurn(
         displayText: String,
@@ -7822,10 +6539,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             is LocalDeviceCommand.OpenApp -> {
+                val cleanAppName = com.example.hub.VyomCommandRegistry.cleanAppQuery(command.appQuery)
+                    .ifBlank { command.appQuery.trim() }
                 if (com.example.hub.VyomHubViewModel.isPcTargetQuery(_uiState.value.lastUserCommand)) {
-                    Log.w(TAG, "Blocked local OpenApp(${command.appQuery}) because active command targets PC")
+                    Log.w(TAG, "Blocked local OpenApp($cleanAppName) because active command targets PC")
                     speakLocalReply(
-                        "I won't open ${command.appQuery} on your phone for a PC command. Make sure PC VYOM is online and VYOM_SECRET is saved in Settings.",
+                        "I won't open $cleanAppName on your phone for a PC command. Make sure PC VYOM is online and VYOM_SECRET is saved in Settings.",
                         resumeListeningAfter = false,
                     )
                     return
@@ -7834,41 +6553,45 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 val visualEnabled = _uiState.value.settings.screenControlEnabled &&
                     _uiState.value.settings.agentCursorVisualAppLaunch
                 if (service != null && visualEnabled) {
-                    val resolvedLabel = capabilities.resolveAppLabel(command.appQuery)
-                    if (resolvedLabel == null) {
-                        speakLocalReply(
-                            "I could not find an installed app matching ${command.appQuery}.",
-                            resumeListeningAfter = false,
-                        )
-                        return
-                    }
+                    val resolvedLabel = capabilities.resolveAppLabel(cleanAppName)
                     viewModelScope.launch {
                         val result = VisualAppLauncher.launchAppVisually(
                             service = service,
-                            rawQuery = command.appQuery,
-                            resolvedLabel = resolvedLabel,
+                            rawQuery = cleanAppName,
+                            resolvedLabel = resolvedLabel ?: cleanAppName,
                         )
                         _uiState.update { it.copy(screenAutomationStepBanner = result.stepTag) }
-                        val spoken = if (result.success) {
-                            "Opening ${result.appLabel}."
+                        if (result.success) {
+                            speakLocalReply("Opening ${result.appLabel}.", resumeListeningAfter = false)
                         } else {
-                            result.message
+                            // Safety net: try PackageManager directly before offering Play Store
+                            val directFallback = capabilities.findAndLaunchApp(cleanAppName)
+                            if (directFallback.isSuccess) {
+                                val appLabel = directFallback.getOrDefault(resolvedLabel ?: cleanAppName)
+                                AgentCursorController.showTransientAction(
+                                    badge = "OPENING $appLabel",
+                                    clickRipple = true,
+                                )
+                                speakLocalReply("Opening $appLabel.", resumeListeningAfter = false)
+                            } else {
+                                offerPlayStoreDownload(resolvedLabel ?: cleanAppName)
+                            }
                         }
-                        speakLocalReply(spoken, resumeListeningAfter = false)
                     }
                 } else {
-                    val launched = capabilities.findAndLaunchApp(command.appQuery)
-                    val msg = launched.fold(
+                    val launched = capabilities.findAndLaunchApp(cleanAppName)
+                    launched.fold(
                         onSuccess = { appLabel ->
                             AgentCursorController.showTransientAction(
                                 badge = "OPENING $appLabel",
                                 clickRipple = true,
                             )
-                            "Opening $appLabel."
+                            speakLocalReply("Opening $appLabel.", resumeListeningAfter = false)
                         },
-                        onFailure = { "I could not find an installed app matching ${command.appQuery}." },
+                        onFailure = {
+                            offerPlayStoreDownload(cleanAppName)
+                        },
                     )
-                    speakLocalReply(msg, resumeListeningAfter = false)
                 }
             }
 
@@ -9133,6 +7856,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     },
                     onRequestConfirmation = { prompt ->
                         _uiState.update { it.copy(pendingSendConfirmationPrompt = prompt) }
+                        missionCoordinator.syncCursorPermissionPrompt()
                         speakLocalReply(prompt, resumeListeningAfter = true)
                     },
                 )
@@ -9158,6 +7882,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         pendingSendConfirmationPrompt = null,
                     )
                 }
+                missionCoordinator.syncCursorPermissionPrompt()
                 macroBannerClearJob = viewModelScope.launch {
                     delay(5000L)
                     _uiState.update { if (!it.macroRunning) it.copy(macroProgressBanner = "") else it }
@@ -9281,6 +8006,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         screenAutomationStepBanner = res.stepBanner,
                     )
                 }
+                missionCoordinator.syncCursorPermissionPrompt()
                 speakLocalReply(res.spokenMessage, resumeListeningAfter = true)
             } else {
                 pendingSendConfirmAction = null
@@ -9290,6 +8016,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         screenAutomationStepBanner = res.stepBanner.ifBlank { it.screenAutomationStepBanner },
                     )
                 }
+                missionCoordinator.syncCursorPermissionPrompt()
                 speakLocalReply(res.spokenMessage, resumeListeningAfter = autoResume)
             }
         }
@@ -10613,7 +9340,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         restartJob?.cancel()
         stopSpeechRecognizer()
         stopAudioRecordCapture()
-        autoResumeAfterSpeech = resumeListeningAfter
+        val effectiveResume = resumeListeningAfter || isAwaitingAnyPermission()
+        autoResumeAfterSpeech = effectiveResume
+        if (effectiveResume && isAwaitingAnyPermission() &&
+            hasRecordAudioPermission() &&
+            !_uiState.value.liveState.micMuted &&
+            !_uiState.value.liveState.paused
+        ) {
+            LiveSessionController.setMicSessionActive(true)
+            WakeWordBus.isActiveListeningInApp = true
+        }
         active = true
         simulating = false
         thinkingNow = false
@@ -10674,10 +9410,38 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private fun shouldAutoResumeMic(): Boolean {
-        if (!LiveSessionController.isMicAllowed()) return false
+    internal fun isAwaitingAnyPermission(): Boolean = missionCoordinator.isAwaitingAnyPermission()
+
+    private fun ensureListeningForPermission() {
         val st = _uiState.value
+        if (st.liveState.micMuted || st.liveState.paused) return
+        if (!hasRecordAudioPermission() || !SpeechRecognizer.isRecognitionAvailable(getApplication())) return
+        autoResumeAfterSpeech = true
+        LiveSessionController.setMicSessionActive(true)
+        WakeWordBus.isActiveListeningInApp = true
+        active = true
+        simulating = false
+        ensureLiveVoiceWatchdog()
+        if (!thinkingNow && !speakingNow && speechRecognizer == null) {
+            _uiState.update {
+                it.copy(
+                    isListening = true,
+                    status = VoiceEngineStatus.LISTENING,
+                    interim = "",
+                )
+            }
+            startSpeechRecognizer()
+        }
+    }
+
+    private fun shouldAutoResumeMic(): Boolean {
+        val st = _uiState.value
+        val awaitingPermission = isAwaitingAnyPermission()
         val micReady = hasRecordAudioPermission() && SpeechRecognizer.isRecognitionAvailable(getApplication())
+        if (awaitingPermission) {
+            return !st.liveState.micMuted && !st.liveState.paused && micReady
+        }
+        if (!LiveSessionController.isMicAllowed()) return false
         return if (st.liveState.active) {
             !st.liveState.micMuted && !st.liveState.paused && micReady
         } else {
@@ -10732,9 +9496,19 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private fun finishTurnWithoutTts() {
         speakingNow = false
         thinkingNow = false
+        val awaitingPermission = isAwaitingAnyPermission()
+        if (awaitingPermission &&
+            hasRecordAudioPermission() &&
+            !_uiState.value.liveState.micMuted &&
+            !_uiState.value.liveState.paused
+        ) {
+            LiveSessionController.setMicSessionActive(true)
+            WakeWordBus.isActiveListeningInApp = true
+            active = true
+        }
         val resumeListening = LiveSessionController.isMicAllowed() &&
             shouldAutoResumeMic() &&
-            (_uiState.value.liveState.active || _uiState.value.settings.autoListenAfterReply)
+            (awaitingPermission || _uiState.value.liveState.active || _uiState.value.settings.autoListenAfterReply)
 
         if (resumeListening) {
             restartJob?.cancel()
@@ -11827,7 +10601,22 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 consecutiveSpeechErrors += 1
                 when {
                     LiveVoiceRecoveryPolicy.isHardUnavailableError(error) -> {
-                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || error == SpeechRecognizer.ERROR_AUDIO) {
+                        if (error == SpeechRecognizer.ERROR_AUDIO &&
+                            isAwaitingAnyPermission() &&
+                            consecutiveSpeechErrors <= 3
+                        ) {
+                            // Brief audio-focus handoff during multitasking/TTS; retry instead of dropping mic.
+                            restartJob?.cancel()
+                            restartJob = viewModelScope.launch {
+                                delay(220L)
+                                if (LiveSessionController.isMicAllowed() &&
+                                    active && !simulating && !thinkingNow && !speakingNow &&
+                                    !_uiState.value.liveState.micMuted && !_uiState.value.liveState.paused
+                                ) {
+                                    startSpeechRecognizer(resetErrorCounter = false)
+                                }
+                            }
+                        } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS || error == SpeechRecognizer.ERROR_AUDIO) {
                             fallbackToSimulated(markMicUnavailable = true)
                         } else {
                             stopSpeechRecognizer()
@@ -11924,7 +10713,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun rearmMicIfContinuous(delayMs: Long = 160L) {
-        val wantContinuous = _uiState.value.liveState.active || _uiState.value.settings.autoListenAfterReply
+        val wantContinuous = _uiState.value.liveState.active ||
+            _uiState.value.settings.autoListenAfterReply ||
+            isAwaitingAnyPermission()
         if (!wantContinuous || !LiveSessionController.isMicAllowed() || !active || simulating ||
             _uiState.value.liveState.micMuted || _uiState.value.liveState.paused
         ) {
@@ -11953,7 +10744,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     speakingNow = false
                 }
                 if (LiveVoiceRecoveryPolicy.shouldWatchdogRearm(
-                        liveActive = live.active || _uiState.value.settings.autoListenAfterReply,
+                        liveActive = live.active || _uiState.value.settings.autoListenAfterReply || isAwaitingAnyPermission(),
                         micAllowed = LiveSessionController.isMicAllowed(),
                         simulating = simulating,
                         micMuted = live.micMuted,
@@ -12001,13 +10792,20 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun createRecognizerIntent(): Intent {
+        val awaitingPermission = isAwaitingAnyPermission()
         return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 450L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 350L)
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                if (awaitingPermission) 1100L else 450L,
+            )
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                if (awaitingPermission) 850L else 350L,
+            )
         }
     }
 
@@ -12248,80 +11046,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         setConnectorStatusMessage("Disconnected ${def.name}.", null)
     }
 
-    private fun executeAppConnectorAndReply(
-        connectorId: com.example.connectors.AppConnectorId,
-        operation: com.example.connectors.ConnectorOperation,
-        connectorQuery: String,
-        rawUtterance: String,
-        aiPrompt: String,
-        effectiveRouting: com.example.agent.ApiRoutingResult,
-        alreadyLoggedUser: Boolean,
-    ) {
-        val item = _uiState.value.connectorsSnapshot.appItemFor(connectorId)
-            ?: com.example.connectors.AppConnectorUiItem(
-                definition = com.example.connectors.AppConnectorRegistry.definitionFor(connectorId),
-            )
-        val badge = "CONNECTOR · ${connectorId.badgeCode}"
-        if (!alreadyLoggedUser) {
-            appendTranscriptLine("You: $rawUtterance")
-            recordConsoleEntry(
-                kind = if (lastTurnWasVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT,
-                text = rawUtterance,
-            )
-            appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = lastTurnWasVoice)
-        }
-        thinkingNow = true
-        _uiState.update {
-            it.copy(
-                status = VoiceEngineStatus.THINKING,
-                lastRouteBadge = badge,
-            )
-        }
-        viewModelScope.launch {
-            val outcome = com.example.connectors.AppConnectorApiClient.execute(
-                context = getApplication(),
-                plan = com.example.connectors.AppConnectorPlanRequest(
-                    connectorId = connectorId,
-                    operation = operation,
-                    query = connectorQuery,
-                ),
-                item = item,
-                store = appConnectorsPrefs,
-            )
-            refreshConnectorsState()
-            if (!outcome.ok) {
-                _uiState.update { cur ->
-                    cur.copy(
-                        lastRouteBadge = badge,
-                        lastPipelineTrace = cur.lastPipelineTrace?.copy(
-                            engineLabel = "Connector (${item.definition.name})",
-                            outputSummary = outcome.userMessage,
-                        ),
-                    )
-                }
-                speakLocalReply(
-                    outcome.userMessage,
-                    resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-                )
-                return@launch
-            }
-            val deepOverride = if (effectiveRouting.thinkingDepth == com.example.agent.ThinkingDepth.DEEP) {
-                QueryRoute.COMPLEX
-            } else {
-                null
-            }
-            sendQueryToAi(
-                transcriptDisplay = rawUtterance,
-                aiPrompt = aiPrompt,
-                forceSearchGrounding = false,
-                routeBadgeOverride = badge,
-                extraContextNote = "${item.definition.name} Connector Live Data:\n${outcome.groundedContext}",
-                skipUserLog = true,
-                routeTierOverride = deepOverride,
-                thinkingLevelOverride = effectiveRouting.thinkingDepth.thinkingLevelName,
-            )
-        }
-    }
 
     fun setConnectorEnabled(id: com.example.connectors.GoogleConnectorId, enabled: Boolean) {
         connectorsPrefs.setEnabled(id, enabled)
@@ -12363,98 +11087,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         setConnectorStatusMessage("Revoked Google Workspace connector permissions.", null)
     }
 
-    private fun executeGoogleConnectorAndReply(
-        connectorId: com.example.connectors.GoogleConnectorId,
-        operation: com.example.connectors.ConnectorOperation,
-        connectorQuery: String,
-        rawUtterance: String,
-        aiPrompt: String,
-        effectiveRouting: com.example.agent.ApiRoutingResult,
-        alreadyLoggedUser: Boolean,
-    ) {
-        val item = _uiState.value.connectorsSnapshot.itemFor(connectorId)
-            ?: com.example.connectors.GoogleConnectorUiItem(
-                definition = com.example.connectors.GoogleConnectorRegistry.definitionFor(connectorId),
-                enabled = true,
-                oauthAuthorized = false,
-            )
-        val badge = "CONNECTOR · ${connectorId.badgeCode}"
-        if (!alreadyLoggedUser) {
-            appendTranscriptLine("You: $rawUtterance")
-            recordConsoleEntry(
-                kind = if (lastTurnWasVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT,
-                text = rawUtterance,
-            )
-            appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = lastTurnWasVoice)
-        }
-        thinkingNow = true
-        _uiState.update {
-            it.copy(
-                status = VoiceEngineStatus.THINKING,
-                lastRouteBadge = badge,
-            )
-        }
-        viewModelScope.launch {
-            val outcome = com.example.connectors.GoogleConnectorExecutor.execute(
-                context = getApplication(),
-                plan = com.example.connectors.ConnectorPlanRequest(
-                    connectorId = connectorId,
-                    operation = operation,
-                    query = connectorQuery,
-                ),
-                connectorItem = item,
-                prefsStore = connectorsPrefs,
-            )
-            refreshConnectorsState()
-            if (!outcome.ok) {
-                _uiState.update { cur ->
-                    cur.copy(
-                        lastRouteBadge = badge,
-                        lastPipelineTrace = cur.lastPipelineTrace?.copy(
-                            engineLabel = "Connector (${item.definition.name})",
-                            outputSummary = outcome.userMessage,
-                        ),
-                    )
-                }
-                speakLocalReply(
-                    outcome.userMessage,
-                    resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-                )
-                return@launch
-            }
-            if (operation == com.example.connectors.ConnectorOperation.SEND) {
-                _uiState.update { cur ->
-                    cur.copy(
-                        lastRouteBadge = badge,
-                        lastPipelineTrace = cur.lastPipelineTrace?.copy(
-                            engineLabel = "Connector (${item.definition.name})",
-                            outputSummary = outcome.groundedContext,
-                        ),
-                    )
-                }
-                speakLocalReply(
-                    outcome.groundedContext,
-                    resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-                )
-                return@launch
-            }
-            val deepOverride = if (effectiveRouting.thinkingDepth == com.example.agent.ThinkingDepth.DEEP) {
-                QueryRoute.COMPLEX
-            } else {
-                null
-            }
-            sendQueryToAi(
-                transcriptDisplay = rawUtterance,
-                aiPrompt = aiPrompt,
-                forceSearchGrounding = false,
-                routeBadgeOverride = badge,
-                extraContextNote = "Google ${item.definition.name} Connector Live Data:\n${outcome.groundedContext}",
-                skipUserLog = true,
-                routeTierOverride = deepOverride,
-                thinkingLevelOverride = effectiveRouting.thinkingDepth.thinkingLevelName,
-            )
-        }
-    }
 
     suspend fun addAndTestMcpServer(
         name: String,
@@ -12532,101 +11164,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         setConnectorStatusMessage("Removed MCP \"${existing?.name ?: serverId}\".", null)
     }
 
-    private fun executeMcpConnectorAndReply(
-        connectorQuery: String,
-        rawUtterance: String,
-        aiPrompt: String,
-        effectiveRouting: com.example.agent.ApiRoutingResult,
-        alreadyLoggedUser: Boolean,
-    ) {
-        val servers = _uiState.value.connectorsSnapshot.mcpServers
-        val match = com.example.connectors.McpPreferenceStore.findMentionedServer(connectorQuery, servers)
-            ?: com.example.connectors.McpPreferenceStore.findMentionedServer(rawUtterance, servers)
-            ?: servers.firstOrNull { it.isActiveForAi }?.let { srv ->
-                srv to com.example.connectors.McpPreferenceStore.bestToolInServer(connectorQuery, srv)
-            }
-        val badge = "CONNECTOR · MCP"
-        if (!alreadyLoggedUser) {
-            appendTranscriptLine("You: $rawUtterance")
-            recordConsoleEntry(
-                kind = if (lastTurnWasVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT,
-                text = rawUtterance,
-            )
-            appendLiveMessage(sender = LiveMessageSender.USER, text = rawUtterance, viaVoice = lastTurnWasVoice)
-        }
-        val server = match?.first
-        val tool = match?.second
-        if (server == null) {
-            speakLocalReply(
-                "No Custom MCP Plug server is connected yet. Add one under Connectors > MCP Plugs.",
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            return
-        }
-        if (!server.enabled) {
-            speakLocalReply(
-                "MCP server ${server.name} is paused. Enable it in Connectors first.",
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            return
-        }
-        if (tool == null) {
-            speakLocalReply(
-                "MCP server ${server.name} has no discovered tools yet. Tap Retest in Connectors.",
-                resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-            )
-            return
-        }
-
-        thinkingNow = true
-        _uiState.update {
-            it.copy(
-                status = VoiceEngineStatus.THINKING,
-                lastRouteBadge = "MCP · ${server.name.take(12).uppercase(java.util.Locale.US)}",
-            )
-        }
-        viewModelScope.launch {
-            val token = mcpPrefs.getAuthToken(server.id)
-            val mcpRes = com.example.connectors.McpClientEngine.callTool(
-                config = server,
-                authToken = token,
-                tool = tool,
-                userPrompt = connectorQuery.ifBlank { rawUtterance },
-            )
-            if (!mcpRes.ok) {
-                val errMsg = mcpRes.errorMessage ?: "MCP tool ${tool.name} failed."
-                _uiState.update { cur ->
-                    cur.copy(
-                        lastRouteBadge = badge,
-                        lastPipelineTrace = cur.lastPipelineTrace?.copy(
-                            engineLabel = "MCP (${server.name} · ${tool.name})",
-                            outputSummary = errMsg,
-                        ),
-                    )
-                }
-                speakLocalReply(
-                    errMsg,
-                    resumeListeningAfter = _uiState.value.settings.autoListenAfterReply,
-                )
-                return@launch
-            }
-            val deepOverride = if (effectiveRouting.thinkingDepth == com.example.agent.ThinkingDepth.DEEP) {
-                QueryRoute.COMPLEX
-            } else {
-                null
-            }
-            sendQueryToAi(
-                transcriptDisplay = rawUtterance,
-                aiPrompt = aiPrompt,
-                forceSearchGrounding = false,
-                routeBadgeOverride = "MCP · ${server.name.take(12).uppercase(java.util.Locale.US)}",
-                extraContextNote = "Custom MCP Plug Live Output (${server.name} -> ${tool.name}):\n${mcpRes.outputText}",
-                skipUserLog = true,
-                routeTierOverride = deepOverride,
-                thinkingLevelOverride = effectiveRouting.thinkingDepth.thinkingLevelName,
-            )
-        }
-    }
 
     override fun onCleared() {
         LiveSessionController.onForceStopMicRequested = null

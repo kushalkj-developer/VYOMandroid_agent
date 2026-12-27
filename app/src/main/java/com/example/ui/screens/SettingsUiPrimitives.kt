@@ -20,7 +20,16 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,13 +101,36 @@ fun HudSelectChip(
 ) {
     val palette = LocalOrbPalette.current
     val shape = RoundedCornerShape(10.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "chip_scale",
+    )
+
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(shape)
-            .background(if (selected) palette.container else MutedDark)
-            .border(1.dp, if (selected) palette.accent else BorderSubtle, shape)
-            .clickable(onClick = onClick)
+            .background(if (selected) palette.container else if (isPressed) palette.container.copy(alpha = 0.25f) else MutedDark)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) palette.accent else if (isPressed) palette.borderSoft else BorderSubtle,
+                shape = shape,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(),
+                onClick = onClick,
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag(tag),
         contentAlignment = Alignment.Center,
@@ -174,14 +206,37 @@ fun SubBranchNavRow(
 ) {
     val palette = LocalOrbPalette.current
     val shape = RoundedCornerShape(10.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.98f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "nav_row_scale",
+    )
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 58.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(shape)
-            .background(MutedDark)
-            .border(1.dp, BorderSubtle, shape)
-            .clickable(onClick = onClick)
+            .background(if (isPressed) palette.container.copy(alpha = 0.35f) else MutedDark)
+            .border(
+                width = if (isPressed) 1.5.dp else 1.dp,
+                color = if (isPressed) palette.accent else BorderSubtle,
+                shape = shape,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(),
+                onClick = onClick,
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
@@ -190,14 +245,14 @@ fun SubBranchNavRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = palette.accent,
+            tint = if (isPressed) palette.accent else palette.primary,
             modifier = Modifier.size(22.dp),
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = TextBody,
+                color = if (isPressed) palette.accent else TextBody,
             )
             Text(
                 text = subtitle,
@@ -209,7 +264,7 @@ fun SubBranchNavRow(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
                 .background(palette.container)
-                .border(1.dp, palette.borderSoft, RoundedCornerShape(6.dp))
+                .border(1.dp, if (isPressed) palette.accent else palette.borderSoft, RoundedCornerShape(6.dp))
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
             Text(
@@ -221,7 +276,7 @@ fun SubBranchNavRow(
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
-            tint = TextDim,
+            tint = if (isPressed) palette.accent else TextDim,
             modifier = Modifier.size(20.dp),
         )
     }

@@ -101,6 +101,8 @@ enum class SettingsSubBranch {
     PERSONA_MEMORY,
     ROUTINES,
     SKILLS_CONTROLS,
+    AGENT_VISION_AUTOMATION,
+    AGENT_DIAGNOSTICS,
     VISION_MULTIMODAL,
     WEATHER_NAVIGATION,
     NOTIFICATIONS,
@@ -1226,69 +1228,29 @@ fun SkillsControlsSubBranch(
             }
         }
 
-        HudSectionLabel("UNIVERSAL VISION AGENT")
+        HudSectionLabel("AGENT AUTOMATION & TELEMETRY")
         HudGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                HudSettingToggleRow(
-                    title = "Universal Vision Agent",
-                    subtitle = "Allow Gemini Vision to operate any Android app using screen observations",
-                    checked = s.universalVisionAgentEnabled,
-                    onCheckedChange = viewModel::setUniversalVisionAgentEnabled,
-                    tag = "universal_vision_agent_switch",
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Max Steps per Goal",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = TextBody,
-                        )
-                        Text(
-                            text = "${s.universalVisionAgentMaxSteps} steps",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.accent,
-                        )
-                    }
-                    Slider(
-                        value = s.universalVisionAgentMaxSteps.toFloat(),
-                        onValueChange = { viewModel.setUniversalVisionAgentMaxSteps(it.toInt()) },
-                        valueRange = 3f..10f,
-                        steps = 6,
-                        colors = SliderDefaults.colors(thumbColor = palette.accent, activeTrackColor = palette.primary),
-                        modifier = Modifier.fillMaxWidth().testTag("vision_agent_max_steps_slider"),
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Autonomous Agent Hub",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextBody,
                     )
                 }
-                HudSettingToggleRow(
-                    title = "Confirm High-Risk Actions",
-                    subtitle = "Pause and require confirmation before pay, buy, send, delete, or transfer actions",
-                    checked = s.universalVisionAgentConfirmHighRisk,
-                    onCheckedChange = viewModel::setUniversalVisionAgentConfirmHighRisk,
-                    tag = "universal_vision_agent_confirm_switch",
-                )
                 Text(
-                    text = "Blocked Sensitive Apps: ${s.universalVisionAgentBlockedPackages.size} protected packages (Banking, UPI, Authenticators)",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "Screen Automation controls, Cursor Trackpad, and Benchmark Diagnostics are organized into dedicated sub-branches in the Controls section.",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                     color = TextMuted,
-                )
-                val agentState = state.agentMissionState
-                val statusText = if (agentState.status == com.example.agent.AgentMissionStatus.IDLE) {
-                    stringResource(R.string.agent_settings_status_idle)
-                } else {
-                    stringResource(
-                        R.string.agent_settings_status_fmt,
-                        agentState.status.label,
-                        agentState.currentStep,
-                        agentState.maxSteps,
-                    )
-                }
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.accent,
-                    modifier = Modifier.testTag("vision_agent_live_status"),
                 )
             }
         }
