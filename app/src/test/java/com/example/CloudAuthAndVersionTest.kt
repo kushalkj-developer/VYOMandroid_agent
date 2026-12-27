@@ -41,7 +41,7 @@ class CloudAuthAndVersionTest {
     }
 
     @Test
-    fun cloudAuthScreen_showsTopDeveloperAndGoogleButtons_andVersionFooter() {
+    fun cloudAuthScreen_showsGoogleSignInButton_andVersionFooter() {
         composeRule.setContent {
             VoiceOrbTheme {
                 CloudAuthScreen(
@@ -52,9 +52,9 @@ class CloudAuthAndVersionTest {
             }
         }
 
-        // Top dual bar sits outside the scrollable body
+        // Top bar displays Google Sign-In only (Developer Login removed)
         composeRule.onNodeWithTag("auth_top_button_bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("developer_login_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("developer_login_button").assertDoesNotExist()
         composeRule.onNodeWithTag("google_sign_in_button").assertIsDisplayed()
         composeRule.onNodeWithTag("auth_version_footer")
             .performScrollTo()
@@ -66,16 +66,6 @@ class CloudAuthAndVersionTest {
         composeRule.onNodeWithTag("auth_password_input").assertDoesNotExist()
         composeRule.onNodeWithTag("email_auth_submit_button").assertDoesNotExist()
         composeRule.onNodeWithTag("auth_forgot_password_button").assertDoesNotExist()
-
-        // Developer Login dialog opens with both Google (Firebase) and Backend Login tabs empty
-        composeRule.onNodeWithTag("developer_login_button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("dev_login_tab_google").assertIsDisplayed()
-        composeRule.onNodeWithTag("dev_login_tab_backend").assertIsDisplayed().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("dev_login_username_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("dev_login_password_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("dev_login_submit_button").assertExists()
     }
 
     @Test

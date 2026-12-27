@@ -254,23 +254,6 @@
     <string name="auth_continue_offline_btn">Continue Offline</string>
     <string name="auth_firebase_unavailable">Firebase Auth is unavailable or failed to initialize on this device. You can continue offline.</string>
     <string name="auth_method_badge">Google Sign-In</string>
-    <string name="dev_login_button">Developer Login</string>
-    <string name="dev_login_modal_title">Developer Access</string>
-    <string name="dev_login_modal_subtitle">Verified strictly on the backend. No developer credentials are stored in this app.</string>
-    <string name="dev_login_tab_google">Google (Firebase)</string>
-    <string name="dev_login_tab_backend">Backend Login</string>
-    <string name="dev_login_google_desc">Sign in with your Google account and verify it against the server-managed developer allowlist.</string>
-    <string name="dev_login_verify_google_btn">Verify with Google</string>
-    <string name="dev_login_verifying">Verifying…</string>
-    <string name="dev_login_username_label">Developer Username</string>
-    <string name="dev_login_password_label">Password</string>
-    <string name="dev_login_endpoint_label">HTTPS Backend Endpoint</string>
-    <string name="dev_login_endpoint_hint">https://your-worker.workers.dev/api/dev-login</string>
-    <string name="dev_login_endpoint_toggle">Configure backend URL</string>
-    <string name="dev_login_submit_btn">Verify &amp; Sign In</string>
-    <string name="dev_login_show_password">Show password</string>
-    <string name="dev_login_hide_password">Hide password</string>
-    <string name="dev_login_close">Close</string>
     <string name="app_version_footer">Version %1$s (Build %2$d)</string>
 
     <string name="cloud_account_title">Connected Account</string>

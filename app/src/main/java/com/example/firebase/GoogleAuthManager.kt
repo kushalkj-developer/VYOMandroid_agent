@@ -294,7 +294,6 @@ fun signOutFromCloud(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
-                DeveloperSessionStore.clear()
                 Firebase.auth.signOut()
                 onSignOutComplete()
             }

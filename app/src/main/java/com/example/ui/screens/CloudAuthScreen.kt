@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -32,9 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.width
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,14 +65,10 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
 import java.util.Locale
 
-import com.example.firebase.DeveloperSession
-
 @Composable
 fun CloudAuthScreen(
     onAuthSuccess: () -> Unit,
     firebaseReady: Boolean = true,
-    defaultHubBaseUrl: String = "",
-    onDeveloperAuthSuccess: (DeveloperSession) -> Unit = {},
     onContinueOffline: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -85,7 +77,6 @@ fun CloudAuthScreen(
     val palette = LocalOrbPalette.current
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var showDeveloperDialog by remember { mutableStateOf(false) }
     var checkingSession by remember { mutableStateOf(firebaseReady) }
     var errorMessage by remember {
         mutableStateOf<String?>(
@@ -129,49 +120,15 @@ fun CloudAuthScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                // Top dual sign-in bar: Developer Login right next to Google Sign-In
+                // Top Google Sign-In bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 520.dp)
+                        .widthIn(max = 420.dp)
                         .testTag("auth_top_button_bar"),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            errorMessage = null
-                            showDeveloperDialog = true
-                        },
-                        shape = CircleShape,
-                        border = BorderStroke(1.2.dp, palette.primary.copy(alpha = 0.72f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = CardDark.copy(alpha = 0.9f),
-                            contentColor = palette.accent,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 52.dp)
-                            .testTag("developer_login_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Code,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.dev_login_button).uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.6.sp,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
                     GoogleSignInButton(
                         onAuthSuccess = {
                             errorMessage = null
@@ -181,7 +138,7 @@ fun CloudAuthScreen(
                             errorMessage = msg
                         },
                         enabled = firebaseReady,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
 
@@ -359,18 +316,5 @@ fun CloudAuthScreen(
             }
             }
         }
-    }
-
-    if (showDeveloperDialog) {
-        DeveloperLoginDialog(
-            firebaseReady = firebaseReady,
-            defaultHubBaseUrl = defaultHubBaseUrl,
-            onDeveloperVerified = { session ->
-                showDeveloperDialog = false
-                errorMessage = null
-                onDeveloperAuthSuccess(session)
-            },
-            onDismiss = { showDeveloperDialog = false },
-        )
     }
 }

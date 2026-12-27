@@ -123,9 +123,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val developerSession by com.example.firebase.DeveloperSessionStore.activeSession.collectAsStateWithLifecycle()
             val vyomHubViewModel: VyomHubViewModel = viewModel()
-            val vyomHubBaseUrl = vyomHubViewModel.uiState.collectAsStateWithLifecycle().value.baseUrl
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner, vyomHubViewModel) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -137,9 +135,7 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            val validDeveloperSession = com.example.firebase.DeveloperSessionStore.currentValidSession()
-                ?.takeIf { developerSession != null }
-            if (currentUser == null && validDeveloperSession == null && !allowOfflineBypass) {
+            if (currentUser == null && !allowOfflineBypass) {
                 VoiceOrbTheme {
                     CloudAuthScreen(
                         onAuthSuccess = {
@@ -151,15 +147,6 @@ class MainActivity : ComponentActivity() {
                             allowOfflineBypass = false
                         },
                         firebaseReady = firebaseReady,
-                        defaultHubBaseUrl = vyomHubBaseUrl,
-                        onDeveloperAuthSuccess = {
-                            currentUser = try {
-                                if (firebaseReady) Firebase.auth.currentUser else null
-                            } catch (_: Exception) {
-                                null
-                            }
-                            allowOfflineBypass = false
-                        },
                         onContinueOffline = {
                             if (!firebaseReady) {
                                 allowOfflineBypass = true
@@ -168,9 +155,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             } else {
-                val sessionKey = currentUser?.uid
-                    ?: validDeveloperSession?.let { "dev_${it.method}" }
-                    ?: "offline_local"
+                val sessionKey = currentUser?.uid ?: "offline_local"
                 key(sessionKey) {
                     val voiceViewModel: VoiceEngineViewModel = viewModel(key = "voice_vm_$sessionKey")
                     LaunchedEffect(currentUser?.uid) {
