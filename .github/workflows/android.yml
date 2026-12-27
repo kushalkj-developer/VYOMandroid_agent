@@ -24,24 +24,59 @@ jobs:
         run: chmod +x gradlew
 
       - name: Verify or restore Firebase config (google-services.json)
+        id: firebase_config
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
-            echo "Restored app/google-services.json from GitHub Secret."
-          elif [ ! -s app/google-services.json ]; then
-            echo "::error::Missing app/google-services.json! Push app/google-services.json to this private repo or add the GOOGLE_SERVICES_JSON_BASE64 repository secret."
-            exit 1
-          else
-            echo "Using tracked app/google-services.json."
-          fi
+          python3 - <<'PY'
+          import base64, json, os, re, sys
+          from pathlib import Path
 
-          # Ensure required fields exist before running Gradle
-          python3 -c '
-          import json, re, sys
-          with open("app/google-services.json", encoding="utf-8") as f:
-              data = json.load(f)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          def note(line: str) -> None:
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(line + "\n")
+
+          gs_path = Path("app/google-services.json")
+          secret_val = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "").strip()
+          source = ""
+
+          if secret_val:
+              # Accept either raw pasted JSON or whitespace-tolerant Base64 JSON
+              if secret_val.startswith("{"):
+                  raw_bytes = secret_val.encode("utf-8")
+                  source = "GitHub Secret (raw JSON)"
+              else:
+                  compact = "".join(secret_val.split())
+                  try:
+                      raw_bytes = base64.b64decode(compact, validate=True)
+                  except Exception:
+                      print("::error::GOOGLE_SERVICES_JSON_BASE64 is neither valid JSON nor valid Base64.")
+                      note("- Firebase config: **FAILED** (`GOOGLE_SERVICES_JSON_BASE64` could not be decoded)")
+                      sys.exit(1)
+                  source = "GitHub Secret (Base64)"
+              gs_path.parent.mkdir(parents=True, exist_ok=True)
+              gs_path.write_bytes(raw_bytes)
+          elif gs_path.is_file() and gs_path.stat().st_size > 0:
+              source = "Repository file (`app/google-services.json`)"
+          else:
+              msg = (
+                  "Missing app/google-services.json! Add the GOOGLE_SERVICES_JSON_BASE64 "
+                  "repository secret (raw JSON or Base64) or commit app/google-services.json "
+                  "to this private repository."
+              )
+              print(f"::error::{msg}")
+              note("- Firebase config: **FAILED** (missing `app/google-services.json` and `GOOGLE_SERVICES_JSON_BASE64` secret)")
+              sys.exit(1)
+
+          try:
+              data = json.loads(gs_path.read_text(encoding="utf-8"))
+          except Exception:
+              print("::error::app/google-services.json is not valid JSON.")
+              note("- Firebase config: **FAILED** (invalid JSON)")
+              sys.exit(1)
+
           pid = data.get("project_info", {}).get("project_id", "")
           clients = data.get("client", [])
           web_clients = [
@@ -49,35 +84,73 @@ jobs:
               if c.get("client_type") == 3
           ]
           if not pid or pid == "remixed-project-id" or not web_clients:
-              print("::error::app/google-services.json is incomplete or missing a Web OAuth client (client_type 3).", file=sys.stderr)
+              print("::error::app/google-services.json is incomplete or missing a Web OAuth client (client_type 3).")
+              note("- Firebase config: **FAILED** (incomplete config or missing Web OAuth client)")
               sys.exit(1)
-          gradle_text = open("app/build.gradle.kts", encoding="utf-8").read()
-          m = re.search(r"applicationId\s*=\s*\"([^\"]+)\"", gradle_text)
+
+          gradle_text = Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          m = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_text)
           app_id = m.group(1) if m else ""
           pkgs = [
               cl.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
               for cl in clients
           ]
           if app_id and app_id not in pkgs:
-              print("::error::app/google-services.json package name does not match applicationId in app/build.gradle.kts.", file=sys.stderr)
+              print("::error::app/google-services.json package name does not match applicationId in app/build.gradle.kts.")
+              note("- Firebase config: **FAILED** (package name mismatch)")
               sys.exit(1)
-          print(f"Verified Firebase config with {len(web_clients)} Web OAuth client(s).")
-          '
+
+          print(f"Verified Firebase config from {source} ({len(web_clients)} Web OAuth client(s)).")
+          note(f"- Firebase config: **OK** ({source}, {len(web_clients)} Web OAuth client)")
+          PY
 
       - name: Restore registered debug keystore
+        id: debug_keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
-            echo "Restored debug.keystore from GitHub Secret."
-          elif [ -s debug.keystore.base64 ]; then
-            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
-            echo "Restored debug.keystore from debug.keystore.base64."
-          else
-            echo "::error::Missing debug.keystore.base64 (or DEBUG_KEYSTORE_BASE64 secret). Push debug.keystore.base64 to this private repo or add the DEBUG_KEYSTORE_BASE64 Actions secret. Refusing to generate a random keystore that would break Google Sign-In."
-            exit 1
-          fi
+          python3 - <<'PY'
+          import base64, os, sys
+          from pathlib import Path
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          def note(line: str) -> None:
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(line + "\n")
+
+          ks_path = Path("debug.keystore")
+          ks_b64_path = Path("debug.keystore.base64")
+          secret_val = os.environ.get("DEBUG_KEYSTORE_BASE64", "").strip()
+
+          if secret_val:
+              compact = "".join(secret_val.split())
+              source = "GitHub Secret (`DEBUG_KEYSTORE_BASE64`)"
+          elif ks_b64_path.is_file() and ks_b64_path.stat().st_size > 0:
+              compact = "".join(ks_b64_path.read_text(encoding="utf-8").split())
+              source = "Repository file (`debug.keystore.base64`)"
+          else:
+              msg = (
+                  "Missing debug.keystore.base64 (or DEBUG_KEYSTORE_BASE64 secret). "
+                  "Add the DEBUG_KEYSTORE_BASE64 repository secret under Settings -> Secrets "
+                  "and variables -> Actions, or push debug.keystore.base64 to this private repo. "
+                  "Refusing to generate a random keystore that would break Google Sign-In."
+              )
+              print(f"::error::{msg}")
+              note("- Debug keystore: **FAILED** (missing `debug.keystore.base64` and `DEBUG_KEYSTORE_BASE64` secret)")
+              sys.exit(1)
+
+          try:
+              decoded = base64.b64decode(compact, validate=True)
+          except Exception:
+              print("::error::Debug keystore Base64 data could not be decoded. Re-copy the full Base64 string without truncation.")
+              note("- Debug keystore: **FAILED** (invalid Base64)")
+              sys.exit(1)
+
+          ks_path.write_bytes(decoded)
+          print(f"Restored debug.keystore from {source} ({len(decoded)} bytes).")
+          note(f"- Debug keystore: **OK** ({source})")
+          PY
 
       - name: Verify signing SHA-1 matches google-services.json
         run: |
@@ -85,13 +158,23 @@ jobs:
           SHA1_CLEAN=$(echo "$SHA1_COLON" | tr -d ':' | tr 'A-F' 'a-f')
           if [ -z "$SHA1_CLEAN" ]; then
             echo "::error::Could not extract SHA-1 from debug.keystore."
+            if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+              echo "- SHA-1 match: **FAILED** (could not read keystore SHA-1)" >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 1
           fi
-          SHA1_CLEAN="$SHA1_CLEAN" python3 -c '
+          SHA1_CLEAN="$SHA1_CLEAN" python3 - <<'PY'
           import json, os, sys
+          from pathlib import Path
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          def note(line: str) -> None:
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(line + "\n")
+
           sha1 = os.environ["SHA1_CLEAN"].strip().lower()
-          with open("app/google-services.json", encoding="utf-8") as f:
-              data = json.load(f)
+          data = json.loads(Path("app/google-services.json").read_text(encoding="utf-8"))
           registered = {
               o.get("android_info", {}).get("certificate_hash", "").replace(":", "").lower()
               for cl in data.get("client", [])
@@ -99,10 +182,12 @@ jobs:
               if o.get("client_type") == 1
           }
           if sha1 not in registered:
-              print("::error::debug.keystore SHA-1 does NOT match any certificate_hash in app/google-services.json! Google Sign-In would fail.", file=sys.stderr)
+              print("::error::debug.keystore SHA-1 does NOT match any certificate_hash in app/google-services.json! Google Sign-In would fail.")
+              note("- SHA-1 match: **FAILED** (keystore does not match Firebase config)")
               sys.exit(1)
           print("Verified debug.keystore SHA-1 matches app/google-services.json.")
-          '
+          note("- SHA-1 match: **OK** (Google Sign-In signature verified)")
+          PY
 
       - name: Build debug APK
         run: ./gradlew assembleDebug
@@ -112,3 +197,17 @@ jobs:
         with:
           name: VoiceOrb-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+
+      - name: Write build summary
+        if: always()
+        run: |
+          if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+            {
+              echo ""
+              echo "### Next steps if a check failed"
+              echo "1. Open **Settings -> Secrets and variables -> Actions -> New repository secret**."
+              echo "2. Add \`GOOGLE_SERVICES_JSON_BASE64\` (raw JSON or Base64 of \`app/google-services.json\`)."
+              echo "3. Add \`DEBUG_KEYSTORE_BASE64\` (contents of \`debug.keystore.base64\`)."
+              echo "4. Re-run **Build ZIO Debug APK** from the **Actions** tab."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
