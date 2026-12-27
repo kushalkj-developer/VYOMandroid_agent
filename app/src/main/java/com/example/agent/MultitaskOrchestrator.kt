@@ -157,6 +157,9 @@ class MultitaskOrchestrator(
     fun hasActiveScreenTask(): Boolean =
         _snapshot.value.activeTasks.any { it.lane == TaskLane.SCREEN_AGENT && it.isActive }
 
+    fun hasQueuedScreenTask(): Boolean =
+        _snapshot.value.queuedTasks.any { it.lane == TaskLane.SCREEN_AGENT && it.status == TaskItemStatus.QUEUED }
+
     fun activeTaskTitles(): List<String> =
         (_snapshot.value.activeTasks + _snapshot.value.queuedTasks).map { "${it.lane.badgeLabel}: ${it.title}" }
 
@@ -259,11 +262,13 @@ class MultitaskOrchestrator(
             )
             val remainingActive = cur.activeTasks.filterNot { it.id == taskId }
             val stillRunningScreen = remainingActive.any { it.lane == TaskLane.SCREEN_AGENT }
+            val hasMoreQueuedScreen = cur.queuedTasks.any { it.lane == TaskLane.SCREEN_AGENT }
+            val keepPinned = stillRunningScreen || hasMoreQueuedScreen
             cur.copy(
                 activeTasks = remainingActive,
                 recentCompleted = (listOf(done) + cur.recentCompleted).take(maxRecentCompleted),
-                isCursorPinned = stillRunningScreen,
-                activeScreenBadge = if (stillRunningScreen) cur.activeScreenBadge else "",
+                isCursorPinned = keepPinned,
+                activeScreenBadge = if (keepPinned) cur.activeScreenBadge else "",
             )
         }
     }

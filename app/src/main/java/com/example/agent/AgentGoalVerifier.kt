@@ -138,8 +138,35 @@ object AgentGoalVerifier {
         obs: AgentObservationSnapshot,
         logs: List<AgentStepLogEntry>,
         executedUiActions: Int,
+        requirePermissionBeforeSubmit: Boolean = false,
+        sendApprovedByUser: Boolean = true,
+        sendActionExecuted: Boolean = false,
+        draftText: String = "",
+        draftPrepared: Boolean = true,
     ): GoalVerificationResult {
         val cleanGoal = goal.trim()
+
+        // 0. Enforce draft-first + permission-before-send invariant before EVER accepting DONE.
+        if (draftText.isNotBlank() && !draftPrepared) {
+            return GoalVerificationResult(
+                approved = false,
+                reason = "Draft content \"$draftText\" has not been typed/prepared in the target field yet.",
+            )
+        }
+        if (requirePermissionBeforeSubmit) {
+            if (!sendApprovedByUser) {
+                return GoalVerificationResult(
+                    approved = false,
+                    reason = "User permission has not been granted yet before sending/submitting.",
+                )
+            }
+            if (!sendActionExecuted) {
+                return GoalVerificationResult(
+                    approved = false,
+                    reason = "Permission was granted, but the Send/Submit action has not been executed yet.",
+                )
+            }
+        }
 
         // 1. Never accept DONE while blocked on loading splash, permission prompt, or unexpected login wall.
         when (obs.screenKind) {

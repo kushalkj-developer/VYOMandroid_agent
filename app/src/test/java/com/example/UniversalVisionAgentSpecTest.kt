@@ -363,5 +363,69 @@ class UniversalVisionAgentSpecTest {
         assertEquals(1, adapter.executedActions.size)
         assertEquals("Cart", adapter.executedActions[0].targetLabel)
     }
+
+    @Test
+    fun cursorRemainsPinnedOnExitWhenMoreScreenTasksQueued() = runBlocking {
+        val pinCalls = mutableListOf<Boolean>()
+        val adapter = object : AgentEnvironmentAdapter {
+            override suspend fun observe(): AgentObservationSnapshot =
+                screen("com.google.android.youtube", "Search", id = "s1")
+
+            override suspend fun executeAction(step: AgentPlannedStep, obs: AgentObservationSnapshot) =
+                AgentActionExecResult(true, "ok")
+
+            override suspend fun planNextStep(prompt: String, obs: AgentObservationSnapshot): String =
+                """{"action":"done","message":"Task 1 done."}"""
+
+            override suspend fun delegateToPc(pcAction: String, pcParamsJson: String) =
+                AgentPcDelegateResult(false, "unused")
+
+            override fun isAbortRequested(): Boolean = false
+            override fun resetAbort() = Unit
+            override fun onCursorPinChanged(pinned: Boolean, badge: String) {
+                pinCalls += pinned
+            }
+
+            override fun shouldKeepCursorPinnedOnExit(): Boolean = true
+        }
+        val result = UniversalVisionAgentEngine.runMission(
+            goal = "Check YouTube",
+            config = AgentRunConfig(maxSteps = 4, stepDelayMs = 0L, dynamicSettle = false),
+            adapter = adapter,
+        )
+        assertEquals(AgentMissionStatus.COMPLETED, result.status)
+        assertTrue(pinCalls.contains(true))
+        assertFalse(pinCalls.contains(false))
+    }
+
+    @Test
+    fun plannerRetriesUpToThreeInvalidRepliesBeforeFailing() = runBlocking {
+        var calls = 0
+        val adapter = object : AgentEnvironmentAdapter {
+            override suspend fun observe(): AgentObservationSnapshot =
+                screen("com.google.android.youtube", "Search", id = "s1")
+
+            override suspend fun executeAction(step: AgentPlannedStep, obs: AgentObservationSnapshot) =
+                AgentActionExecResult(true, "ok")
+
+            override suspend fun planNextStep(prompt: String, obs: AgentObservationSnapshot): String {
+                calls++
+                return if (calls <= 2) "thinking..." else """{"action":"done","message":"Recovered on attempt 3."}"""
+            }
+
+            override suspend fun delegateToPc(pcAction: String, pcParamsJson: String) =
+                AgentPcDelegateResult(false, "unused")
+
+            override fun isAbortRequested(): Boolean = false
+            override fun resetAbort() = Unit
+        }
+        val result = UniversalVisionAgentEngine.runMission(
+            goal = "Check YouTube",
+            config = AgentRunConfig(maxSteps = 5, stepDelayMs = 0L, dynamicSettle = false),
+            adapter = adapter,
+        )
+        assertEquals(AgentMissionStatus.COMPLETED, result.status)
+        assertEquals(3, calls)
+    }
 }
 

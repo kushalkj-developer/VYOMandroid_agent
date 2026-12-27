@@ -91,7 +91,19 @@ data class AgentPlannedStep(
     val badge: String = "",
     val messageToUser: String = "",
     val declaredRisk: AgentRiskLevel = AgentRiskLevel.LOW,
+    val expectedNodeHash: String = "",
 )
+
+data class AgentDraftSpec(
+    val actionType: String = "",
+    val appName: String = "",
+    val expectedTarget: String = "",
+    val draftText: String = "",
+    val requirePermissionBeforeSubmit: Boolean = false,
+) {
+    val hasDraftProtocol: Boolean
+        get() = expectedTarget.isNotBlank() || draftText.isNotBlank() || requirePermissionBeforeSubmit
+}
 
 data class AgentStepLogEntry(
     val stepNumber: Int,
@@ -120,6 +132,9 @@ data class AgentMissionState(
     val activePackage: String = "",
     val stepLog: List<AgentStepLogEntry> = emptyList(),
     val pendingConfirmationPrompt: String? = null,
+    val pendingPermissionApp: String = "",
+    val pendingPermissionTarget: String = "",
+    val pendingPermissionContent: String = "",
     val pendingUserQuestion: String? = null,
     val lastSummary: String = "",
     val lastError: String = "",
@@ -183,6 +198,7 @@ data class AgentObservationNode(
     val focused: Boolean = false,
     val inViewport: Boolean = true,
     val nearSearchIcon: Boolean = false,
+    val nodeHash: String = "",
 )
 
 data class AgentObservationSnapshot(
@@ -195,9 +211,20 @@ data class AgentObservationSnapshot(
     val screenKind: AgentScreenKind = AgentScreenKind.APP,
     val popupDismissLabel: String = "",
     val screenshotThrottled: Boolean = false,
+    val snapshotHash: String = "",
 ) {
     val uiSignature: String
         get() = AgentSafetyGuard.buildUiSignature(packageName, nodes)
+
+    val effectiveSnapshotHash: String
+        get() = if (snapshotHash.isNotBlank()) snapshotHash else {
+            val key = "$packageName:${screenWidth}x$screenHeight:${nodes.joinToString(";") { it.nodeHash }}"
+            var h = 1125899906842597L
+            for (ch in key) {
+                h = 31L * h + ch.code
+            }
+            (h and 0xFFFFFFFFFFFFL).toString(16)
+        }
 }
 
 data class AgentActionExecResult(

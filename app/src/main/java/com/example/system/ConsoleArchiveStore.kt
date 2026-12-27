@@ -82,7 +82,7 @@ object ConsoleTextMetrics {
     }
 
     fun buildPreview(text: String, maxChars: Int = PREVIEW_MAX_CHARS): String {
-        val compact = text.trim()
+        val compact = text.trim('\r', '\n')
         if (compact.length <= maxChars) return compact
         return compact.take(maxChars).trimEnd() + "…"
     }

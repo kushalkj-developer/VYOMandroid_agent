@@ -213,6 +213,7 @@ class GoogleConnectorsSpecTest {
                     initialSection = HubSection.CONNECTORS,
                     onOpenDeskDock = {},
                     onBack = {},
+                    isOwnerAccessEnabled = true,
                 )
             }
         }
@@ -261,6 +262,7 @@ class GoogleConnectorsSpecTest {
                     onOpenLiveMode = {},
                     onOpenConsole = {},
                     onOpenConnectors = { opened = true },
+                    isOwnerAccessEnabled = true,
                 )
             }
         }

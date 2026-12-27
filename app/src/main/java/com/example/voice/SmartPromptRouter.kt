@@ -22,13 +22,11 @@ data class RoutingDecision(
 )
 
 /**
- * Lightweight, zero-dependency complexity classifier that routes simple voice commands
- * to a fast Flash-Lite model and complex coding/research/analysis tasks to the reasoning model
- * with optional Google Search grounding.
+ * Lightweight complexity & grounding classifier that assigns the prompt's [QueryRoute]
+ * (and optional web search grounding) while strictly preserving the user's selected
+ * API model for [ModelWorkSlot.TEXT] (with zero hardcoded model names).
  */
 object SmartPromptRouter {
-    const val FAST_MODEL = "gemini-3.5-flash-lite"
-    const val COMPLEX_MODEL = "gemini-3.8-flash"
 
     private val DEEP_PREFIX_REGEX = Regex(
         """^\s*(?:deep\s+think|think\s+deeply|deep\s+reasoning|pro\s+mode|research\s+mode|use\s+pro)\s*(?:[:,.\-]\s*|\s+)""",
@@ -79,17 +77,11 @@ object SmartPromptRouter {
         rawPrompt: String,
         proModeEnabled: Boolean = false,
         hasMultimodal: Boolean = false,
-        fastModelName: String = FAST_MODEL,
-        complexModelName: String = COMPLEX_MODEL,
+        textSlotModelName: String = "",
         historyCharCount: Int = 0,
         hasFileAttachment: Boolean = false,
     ): RoutingDecision {
-        val resolvedFast = fastModelName.trim()
-            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
-            ?: FAST_MODEL
-        val resolvedHigh = complexModelName.trim()
-            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
-            ?: COMPLEX_MODEL
+        val resolvedTextModel = GeminiModelSelector.normalizeModelId(textSlotModelName)
         val trimmed = rawPrompt.trim()
         val prefixMatch = DEEP_PREFIX_REGEX.find(trimmed)
         val hasDeepPrefix = prefixMatch != null
@@ -107,7 +99,7 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = resolvedHigh,
+                modelName = resolvedTextModel,
                 useSearchGrounding = needsSearch || !SIMPLE_GREETINGS_REGEX.matches(cleaned),
                 forcedByUser = true,
                 reason = "Pro Mode enabled",
@@ -118,7 +110,7 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = resolvedHigh,
+                modelName = resolvedTextModel,
                 useSearchGrounding = true,
                 forcedByUser = true,
                 reason = "Deep Think voice prefix",
@@ -129,7 +121,7 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.FAST,
                 cleanedPrompt = cleaned,
-                modelName = resolvedFast,
+                modelName = resolvedTextModel,
                 useSearchGrounding = needsSearch,
                 forcedByUser = true,
                 reason = "User requested quick/non-deep answer",
@@ -140,7 +132,7 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = resolvedHigh,
+                modelName = resolvedTextModel,
                 useSearchGrounding = needsSearch,
                 forcedByUser = false,
                 reason = if (hasFileAttachment) "File/document analysis" else "Multimodal input analysis",
@@ -151,7 +143,7 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.FAST,
                 cleanedPrompt = cleaned,
-                modelName = resolvedFast,
+                modelName = resolvedTextModel,
                 useSearchGrounding = false,
                 forcedByUser = false,
                 reason = "Simple greeting or acknowledgement",
@@ -163,7 +155,7 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = resolvedHigh,
+                modelName = resolvedTextModel,
                 useSearchGrounding = true,
                 forcedByUser = false,
                 reason = "Complex task keyword: $matchedKeyword",
@@ -177,7 +169,7 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = QueryRoute.COMPLEX,
                 cleanedPrompt = cleaned,
-                modelName = resolvedHigh,
+                modelName = resolvedTextModel,
                 useSearchGrounding = true,
                 forcedByUser = false,
                 reason = if (historyCharCount >= 4500) "Long conversation context" else "Multi-part or long-form prompt",
@@ -189,7 +181,7 @@ object SmartPromptRouter {
             return RoutingDecision(
                 route = if (isDeepLiveQuery) QueryRoute.COMPLEX else QueryRoute.FAST,
                 cleanedPrompt = cleaned,
-                modelName = if (isDeepLiveQuery) resolvedHigh else resolvedFast,
+                modelName = resolvedTextModel,
                 useSearchGrounding = true,
                 forcedByUser = false,
                 reason = if (isDeepLiveQuery) "Up-to-date market/research query" else "Quick live info query",
@@ -199,7 +191,7 @@ object SmartPromptRouter {
         return RoutingDecision(
             route = QueryRoute.FAST,
             cleanedPrompt = cleaned,
-            modelName = resolvedFast,
+            modelName = resolvedTextModel,
             useSearchGrounding = false,
             forcedByUser = false,
             reason = "Quick conversational query",

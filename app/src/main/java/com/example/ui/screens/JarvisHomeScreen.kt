@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -114,6 +115,7 @@ import com.example.hub.VyomHubUiState
 import com.example.ui.a2ui.ZioDynamicHudCard
 import com.example.ui.components.ActivityManagerBar
 import com.example.ui.components.AiErrorRecoveryCard
+import com.example.ui.components.FormattedReplyContent
 import com.example.ui.components.GroundingSourcesRow
 import com.example.ui.components.HudAtmosphere
 import com.example.ui.components.HudTelemetry
@@ -157,6 +159,7 @@ fun JarvisHomeScreen(
     onOpenVyomHub: (VyomHubTab) -> Unit = {},
     onDismissVyomToast: () -> Unit = {},
     onOpenConnectors: () -> Unit = {},
+    isOwnerAccessEnabled: Boolean = com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser(),
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -522,16 +525,16 @@ fun JarvisHomeScreen(
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
-                                text = if (activeConnCount > 0) {
-                                    "CONNECTORS · $activeConnCount/$totalConnCount"
-                                } else {
-                                    "CONNECTORS"
+                                text = when {
+                                    !isOwnerAccessEnabled -> "CONNECTORS · SOON"
+                                    activeConnCount > 0 -> "CONNECTORS · $activeConnCount/$totalConnCount"
+                                    else -> "CONNECTORS"
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.sp,
                                     letterSpacing = 1.1.sp,
                                 ),
-                                color = palette.accent,
+                                color = if (isOwnerAccessEnabled) palette.accent else TextMuted,
                                 maxLines = 1,
                             )
                         }
@@ -539,16 +542,18 @@ fun JarvisHomeScreen(
                     if (vyomHubState != null) {
                         val pcOnline = vyomHubState.deviceStatus.pcOnline
                         val hubPillColor = when {
+                            !isOwnerAccessEnabled -> TextMuted
                             !vyomHubState.hasSecret -> palette.accent
                             pcOnline -> SuccessGreen
                             else -> DestructiveRed
                         }
                         val hubPillText = when {
+                            !isOwnerAccessEnabled -> "VYOM HUB · SOON"
                             !vyomHubState.hasSecret -> "VYOM HUB"
                             pcOnline -> stringResource(R.string.vyom_hub_pc_online)
                             else -> stringResource(R.string.vyom_hub_pc_offline)
                         }.let { baseLabel ->
-                            if (vyomHubState.pendingSyncCount > 0) {
+                            if (isOwnerAccessEnabled && vyomHubState.pendingSyncCount > 0) {
                                 "$baseLabel · ${vyomHubState.pendingSyncCount}Q"
                             } else {
                                 baseLabel
@@ -593,22 +598,22 @@ fun JarvisHomeScreen(
                                 )
                             }
                         }
-                        val pcCtrlEnabled = state.pcControlModeEnabled
-                        val pcCtrlCanToggleOn = vyomHubState.hasSecret && pcOnline
+                        val pcCtrlEnabled = isOwnerAccessEnabled && state.pcControlModeEnabled
+                        val pcCtrlCanToggleOn = isOwnerAccessEnabled && vyomHubState.hasSecret && pcOnline
                         val pcCtrlColor = when {
                             pcCtrlEnabled -> palette.primary
                             pcCtrlCanToggleOn -> TextMuted
                             else -> TextDim
                         }
-                        val pcCtrlText = if (pcCtrlEnabled) {
-                            stringResource(R.string.pc_control_pill_on)
-                        } else {
-                            stringResource(R.string.pc_control_pill_off)
+                        val pcCtrlText = when {
+                            !isOwnerAccessEnabled -> "PC CTRL · SOON"
+                            pcCtrlEnabled -> stringResource(R.string.pc_control_pill_on)
+                            else -> stringResource(R.string.pc_control_pill_off)
                         }
-                        val pcCtrlCd = if (pcCtrlEnabled) {
-                            stringResource(R.string.pc_control_cd_toggle_on)
-                        } else {
-                            stringResource(R.string.pc_control_cd_toggle_off)
+                        val pcCtrlCd = when {
+                            !isOwnerAccessEnabled -> stringResource(R.string.feature_coming_soon_badge)
+                            pcCtrlEnabled -> stringResource(R.string.pc_control_cd_toggle_on)
+                            else -> stringResource(R.string.pc_control_cd_toggle_off)
                         }
                         Box(
                             contentAlignment = Alignment.Center,
@@ -616,7 +621,7 @@ fun JarvisHomeScreen(
                                 .heightIn(min = 48.dp)
                                 .clip(CircleShape)
                                 .semantics { contentDescription = pcCtrlCd }
-                                .clickable { viewModel.togglePcControlMode() }
+                                .clickable(enabled = isOwnerAccessEnabled) { viewModel.togglePcControlMode() }
                                 .testTag("home_pc_control_toggle"),
                         ) {
                             Row(
@@ -970,18 +975,37 @@ fun JarvisHomeScreen(
                         }
                         if (!captionText.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = captionText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.accent.copy(alpha = if (isDeepThinking) 0.96f else 0.88f),
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp)
-                                    .testTag("live_caption_text"),
-                            )
+                            if (!isDeepThinking && state.assistantReply.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 220.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 12.dp)
+                                        .testTag("live_caption_text"),
+                                ) {
+                                    FormattedReplyContent(
+                                        text = captionText,
+                                        textColor = palette.accent.copy(alpha = 0.92f),
+                                        textStyle = MaterialTheme.typography.bodyMedium,
+                                        textAlign = TextAlign.Start,
+                                        testTagPrefix = "home_reply",
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = captionText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.accent.copy(alpha = if (isDeepThinking) 0.96f else 0.88f),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .testTag("live_caption_text"),
+                                )
+                            }
                             if (!isDeepThinking && state.lastRouteBadge.isNotBlank()) {
                                 val isUpgraded = state.lastRouteBadge.contains("upgraded", ignoreCase = true)
                                 val modelSuffix = state.lastModelUsed.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
@@ -1142,6 +1166,32 @@ fun JarvisHomeScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
+                                if (awaitingConfirm &&
+                                    (agentMission.pendingPermissionTarget.isNotBlank() ||
+                                        agentMission.pendingPermissionContent.isNotBlank())
+                                ) {
+                                    val previewSummary = buildString {
+                                        if (agentMission.pendingPermissionApp.isNotBlank()) {
+                                            append(agentMission.pendingPermissionApp)
+                                        }
+                                        if (agentMission.pendingPermissionTarget.isNotBlank()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("Target: ${agentMission.pendingPermissionTarget}")
+                                        }
+                                        if (agentMission.pendingPermissionContent.isNotBlank()) {
+                                            if (isNotEmpty()) append("\n")
+                                            append("\"${agentMission.pendingPermissionContent}\"")
+                                        }
+                                    }
+                                    Text(
+                                        text = previewSummary,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                        color = TextBody,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("home_agent_permission_preview"),
+                                    )
+                                }
                                 if (agentMission.stepLog.isNotEmpty()) {
                                     val latest = agentMission.stepLog.last()
                                     Text(
@@ -1152,7 +1202,9 @@ fun JarvisHomeScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (awaitingConfirm) {
+                                val showInAppConfirmButtons = awaitingConfirm &&
+                                    (state.isAppInForeground || !state.accessibilityServiceEnabled)
+                                if (showInAppConfirmButtons) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1342,7 +1394,10 @@ fun JarvisHomeScreen(
                     }
 
                     val confirmSendPrompt = state.pendingSendConfirmationPrompt
-                    if (confirmSendPrompt != null) {
+                    val agentAwaitingConfirm = agentMission.isRunning &&
+                        agentMission.status == com.example.agent.AgentMissionStatus.AWAITING_CONFIRMATION
+                    val canShowInAppPermissionCard = state.isAppInForeground || !state.accessibilityServiceEnabled
+                    if (confirmSendPrompt != null && !agentAwaitingConfirm && canShowInAppPermissionCard) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -1404,7 +1459,7 @@ fun JarvisHomeScreen(
                     }
 
                     val playStoreApp = state.pendingPlayStoreApp
-                    if (playStoreApp != null) {
+                    if (playStoreApp != null && !agentAwaitingConfirm && canShowInAppPermissionCard) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -1479,7 +1534,14 @@ fun JarvisHomeScreen(
                     }
 
                     val a2uiCard = state.latestA2uiCard
-                    if (settings.generativeHudCardsEnabled && a2uiCard != null) {
+                    val latestLiveHud = (state.liveMessages.lastOrNull {
+                        it.sender == com.example.live.LiveMessageSender.JARVIS
+                    }?.card as? com.example.live.LiveVisualCard.DynamicHudCard)?.document
+                    val isDuplicateLiveCard = a2uiCard != null &&
+                        latestLiveHud != null &&
+                        latestLiveHud.title == a2uiCard.title &&
+                        latestLiveHud.blocks.size == a2uiCard.blocks.size
+                    if (settings.generativeHudCardsEnabled && a2uiCard != null && !isDuplicateLiveCard) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
                             ZioDynamicHudCard(

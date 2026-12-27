@@ -101,9 +101,11 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.OutlinedButton
+import com.example.firebase.OwnerFeatureAccess
 import com.example.firebase.findActivity
 import com.example.hub.VyomHubTab
 import com.example.hub.VyomHubViewModel
+import com.example.ui.components.FeatureComingSoonCard
 import com.example.voice.GeminiApiKeyHelper
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.WakeWordMatcher
@@ -118,6 +120,7 @@ fun JarvisSettingsScreen(
     modifier: Modifier = Modifier,
     vyomHubViewModel: VyomHubViewModel? = null,
     onOpenVyomHub: (VyomHubTab) -> Unit = {},
+    isOwnerAccessEnabled: Boolean = OwnerFeatureAccess.isOwnerCurrentUser(),
 ) {
     var activeSection by rememberSaveable(initialSection) { mutableStateOf(initialSection) }
     var activeBranch by rememberSaveable { mutableStateOf(SettingsSubBranch.ROOT) }
@@ -434,29 +437,37 @@ fun JarvisSettingsScreen(
                             }
 
                             "root_${HubSection.CONNECTORS}" -> {
-                                ConnectorsScreenContent(
-                                    snapshot = state.connectorsSnapshot,
-                                    onRefresh = { viewModel.refreshConnectorsState() },
-                                    onToggleEnabled = { id, enabled -> viewModel.setConnectorEnabled(id, enabled) },
-                                    onConsentSuccess = { ids -> viewModel.markConnectorsAuthorized(ids) },
-                                    onAuthorizationMessage = { msg, err -> viewModel.setConnectorStatusMessage(msg, err) },
-                                    onRevokeAll = { viewModel.revokeAllConnectors(context.findActivity()) },
-                                    onToggleAppEnabled = { id, enabled -> viewModel.setAppConnectorEnabled(id, enabled) },
-                                    onVerifyAndConnectAppToken = { id, token -> viewModel.verifyAndConnectAppToken(id, token) },
-                                    onStartSpotifyPkce = { cid -> viewModel.startSpotifyOAuthPkce(cid, context) },
-                                    onConnectWhatsAppBridge = { viewModel.connectWhatsAppBridge() },
-                                    onDisconnectApp = { id -> viewModel.disconnectAppConnector(id) },
-                                    onAddMcpServer = { name, url, header, token ->
-                                        viewModel.addAndTestMcpServer(name, url, header, token)
-                                    },
-                                    onTestMcpServer = { id -> viewModel.testMcpServer(id) },
-                                    onToggleMcpEnabled = { id, enabled -> viewModel.toggleMcpServer(id, enabled) },
-                                    onRemoveMcpServer = { id -> viewModel.removeMcpServer(id) },
-                                    onTryPrompt = { prompt ->
-                                        onBack()
-                                        viewModel.submitTextQuery(prompt)
-                                    },
-                                )
+                                if (!isOwnerAccessEnabled) {
+                                    FeatureComingSoonCard(
+                                        title = stringResource(R.string.connectors_coming_soon_title),
+                                        description = stringResource(R.string.connectors_coming_soon_desc),
+                                        tag = "connectors_coming_soon_card",
+                                    )
+                                } else {
+                                    ConnectorsScreenContent(
+                                        snapshot = state.connectorsSnapshot,
+                                        onRefresh = { viewModel.refreshConnectorsState() },
+                                        onToggleEnabled = { id, enabled -> viewModel.setConnectorEnabled(id, enabled) },
+                                        onConsentSuccess = { ids -> viewModel.markConnectorsAuthorized(ids) },
+                                        onAuthorizationMessage = { msg, err -> viewModel.setConnectorStatusMessage(msg, err) },
+                                        onRevokeAll = { viewModel.revokeAllConnectors(context.findActivity()) },
+                                        onToggleAppEnabled = { id, enabled -> viewModel.setAppConnectorEnabled(id, enabled) },
+                                        onVerifyAndConnectAppToken = { id, token -> viewModel.verifyAndConnectAppToken(id, token) },
+                                        onStartSpotifyPkce = { cid -> viewModel.startSpotifyOAuthPkce(cid, context) },
+                                        onConnectWhatsAppBridge = { viewModel.connectWhatsAppBridge() },
+                                        onDisconnectApp = { id -> viewModel.disconnectAppConnector(id) },
+                                        onAddMcpServer = { name, url, header, token ->
+                                            viewModel.addAndTestMcpServer(name, url, header, token)
+                                        },
+                                        onTestMcpServer = { id -> viewModel.testMcpServer(id) },
+                                        onToggleMcpEnabled = { id, enabled -> viewModel.toggleMcpServer(id, enabled) },
+                                        onRemoveMcpServer = { id -> viewModel.removeMcpServer(id) },
+                                        onTryPrompt = { prompt ->
+                                            onBack()
+                                            viewModel.submitTextQuery(prompt)
+                                        },
+                                    )
+                                }
                             }
 
                             "root_${HubSection.ACCESSIBILITY}" -> {
@@ -654,8 +665,16 @@ fun JarvisSettingsScreen(
                                             SubBranchNavRow(
                                                 icon = Icons.Rounded.Extension,
                                                 title = stringResource(R.string.branch_connectors_title),
-                                                subtitle = stringResource(R.string.branch_connectors_desc),
-                                                badge = "${state.connectorsSnapshot.activeCount}/${state.connectorsSnapshot.totalCount} LIVE",
+                                                subtitle = if (isOwnerAccessEnabled) {
+                                                    stringResource(R.string.branch_connectors_desc)
+                                                } else {
+                                                    stringResource(R.string.feature_coming_soon_badge)
+                                                },
+                                                badge = if (isOwnerAccessEnabled) {
+                                                    "${state.connectorsSnapshot.activeCount}/${state.connectorsSnapshot.totalCount} LIVE"
+                                                } else {
+                                                    stringResource(R.string.feature_coming_soon_short)
+                                                },
                                                 onClick = { activeBranch = SettingsSubBranch.CONNECTORS },
                                                 tag = "branch_connectors_button",
                                             )
@@ -712,29 +731,42 @@ fun JarvisSettingsScreen(
                                                 SubBranchNavRow(
                                                     icon = Icons.Rounded.CloudSync,
                                                     title = stringResource(R.string.branch_vyom_hub_title),
-                                                    subtitle = stringResource(R.string.branch_vyom_hub_desc),
-                                                    badge = when {
-                                                        !hubState.hasSecret && hubState.pendingSyncCount > 0 -> "SETUP · ${hubState.pendingSyncCount}Q"
-                                                        !hubState.hasSecret -> "SETUP"
-                                                        hubState.pendingSyncCount > 0 -> "${hubState.pendingSyncCount}Q"
-                                                        hubState.deviceStatus.pcOnline -> stringResource(R.string.vyom_hub_pc_online)
-                                                        else -> stringResource(R.string.vyom_hub_pc_offline)
+                                                    subtitle = if (isOwnerAccessEnabled) {
+                                                        stringResource(R.string.branch_vyom_hub_desc)
+                                                    } else {
+                                                        stringResource(R.string.feature_coming_soon_badge)
+                                                    },
+                                                    badge = if (!isOwnerAccessEnabled) {
+                                                        stringResource(R.string.feature_coming_soon_short)
+                                                    } else {
+                                                        when {
+                                                            !hubState.hasSecret && hubState.pendingSyncCount > 0 -> "SETUP · ${hubState.pendingSyncCount}Q"
+                                                            !hubState.hasSecret -> "SETUP"
+                                                            hubState.pendingSyncCount > 0 -> "${hubState.pendingSyncCount}Q"
+                                                            hubState.deviceStatus.pcOnline -> stringResource(R.string.vyom_hub_pc_online)
+                                                            else -> stringResource(R.string.vyom_hub_pc_offline)
+                                                        }
                                                     },
                                                     onClick = { activeBranch = SettingsSubBranch.VYOM_HUB },
                                                     tag = "branch_vyom_hub_button",
                                                 )
                                                 val pcOnline = hubState.deviceStatus.pcOnline
-                                                val pcCtrlSubtitle = when {
-                                                    !hubState.hasSecret -> stringResource(R.string.pc_control_settings_setup)
-                                                    !pcOnline -> stringResource(R.string.pc_control_settings_offline)
-                                                    state.pcControlModeEnabled -> stringResource(R.string.pc_control_settings_on)
-                                                    else -> stringResource(R.string.pc_control_settings_off)
+                                                val pcCtrlSubtitle = if (!isOwnerAccessEnabled) {
+                                                    stringResource(R.string.feature_coming_soon_badge)
+                                                } else {
+                                                    when {
+                                                        !hubState.hasSecret -> stringResource(R.string.pc_control_settings_setup)
+                                                        !pcOnline -> stringResource(R.string.pc_control_settings_offline)
+                                                        state.pcControlModeEnabled -> stringResource(R.string.pc_control_settings_on)
+                                                        else -> stringResource(R.string.pc_control_settings_off)
+                                                    }
                                                 }
                                                 HorizontalDivider(color = BorderSubtle.copy(alpha = 0.45f))
                                                 HudSettingToggleRow(
                                                     title = stringResource(R.string.pc_control_settings_title),
                                                     subtitle = pcCtrlSubtitle,
-                                                    checked = state.pcControlModeEnabled,
+                                                    checked = isOwnerAccessEnabled && state.pcControlModeEnabled,
+                                                    enabled = isOwnerAccessEnabled,
                                                     onCheckedChange = { enable ->
                                                         viewModel.setPcControlMode(enable, speakNotice = true)
                                                     },
@@ -811,29 +843,37 @@ fun JarvisSettingsScreen(
 
                             SettingsSubBranch.CONNECTORS.name -> {
                                 BackHandler(onBack = backToRoot)
-                                ConnectorsScreenContent(
-                                    snapshot = state.connectorsSnapshot,
-                                    onRefresh = { viewModel.refreshConnectorsState() },
-                                    onToggleEnabled = { id, enabled -> viewModel.setConnectorEnabled(id, enabled) },
-                                    onConsentSuccess = { ids -> viewModel.markConnectorsAuthorized(ids) },
-                                    onAuthorizationMessage = { msg, err -> viewModel.setConnectorStatusMessage(msg, err) },
-                                    onRevokeAll = { viewModel.revokeAllConnectors(context.findActivity()) },
-                                    onToggleAppEnabled = { id, enabled -> viewModel.setAppConnectorEnabled(id, enabled) },
-                                    onVerifyAndConnectAppToken = { id, token -> viewModel.verifyAndConnectAppToken(id, token) },
-                                    onStartSpotifyPkce = { cid -> viewModel.startSpotifyOAuthPkce(cid, context) },
-                                    onConnectWhatsAppBridge = { viewModel.connectWhatsAppBridge() },
-                                    onDisconnectApp = { id -> viewModel.disconnectAppConnector(id) },
-                                    onAddMcpServer = { name, url, header, token ->
-                                        viewModel.addAndTestMcpServer(name, url, header, token)
-                                    },
-                                    onTestMcpServer = { id -> viewModel.testMcpServer(id) },
-                                    onToggleMcpEnabled = { id, enabled -> viewModel.toggleMcpServer(id, enabled) },
-                                    onRemoveMcpServer = { id -> viewModel.removeMcpServer(id) },
-                                    onTryPrompt = { prompt ->
-                                        onBack()
-                                        viewModel.submitTextQuery(prompt)
-                                    },
-                                )
+                                if (!isOwnerAccessEnabled) {
+                                    FeatureComingSoonCard(
+                                        title = stringResource(R.string.connectors_coming_soon_title),
+                                        description = stringResource(R.string.connectors_coming_soon_desc),
+                                        tag = "connectors_coming_soon_card",
+                                    )
+                                } else {
+                                    ConnectorsScreenContent(
+                                        snapshot = state.connectorsSnapshot,
+                                        onRefresh = { viewModel.refreshConnectorsState() },
+                                        onToggleEnabled = { id, enabled -> viewModel.setConnectorEnabled(id, enabled) },
+                                        onConsentSuccess = { ids -> viewModel.markConnectorsAuthorized(ids) },
+                                        onAuthorizationMessage = { msg, err -> viewModel.setConnectorStatusMessage(msg, err) },
+                                        onRevokeAll = { viewModel.revokeAllConnectors(context.findActivity()) },
+                                        onToggleAppEnabled = { id, enabled -> viewModel.setAppConnectorEnabled(id, enabled) },
+                                        onVerifyAndConnectAppToken = { id, token -> viewModel.verifyAndConnectAppToken(id, token) },
+                                        onStartSpotifyPkce = { cid -> viewModel.startSpotifyOAuthPkce(cid, context) },
+                                        onConnectWhatsAppBridge = { viewModel.connectWhatsAppBridge() },
+                                        onDisconnectApp = { id -> viewModel.disconnectAppConnector(id) },
+                                        onAddMcpServer = { name, url, header, token ->
+                                            viewModel.addAndTestMcpServer(name, url, header, token)
+                                        },
+                                        onTestMcpServer = { id -> viewModel.testMcpServer(id) },
+                                        onToggleMcpEnabled = { id, enabled -> viewModel.toggleMcpServer(id, enabled) },
+                                        onRemoveMcpServer = { id -> viewModel.removeMcpServer(id) },
+                                        onTryPrompt = { prompt ->
+                                            onBack()
+                                            viewModel.submitTextQuery(prompt)
+                                        },
+                                    )
+                                }
                             }
                             SettingsSubBranch.VOICE_OUTPUT.name -> VoiceOutputSubBranch(
                                 state = state,
@@ -880,7 +920,13 @@ fun JarvisSettingsScreen(
                             SettingsSubBranch.CLOUD_SYNC.name -> CloudSyncSettingsSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.VYOM_HUB.name -> {
                                 BackHandler(onBack = backToRoot)
-                                if (vyomHubViewModel != null) {
+                                if (!isOwnerAccessEnabled) {
+                                    FeatureComingSoonCard(
+                                        title = stringResource(R.string.vyom_hub_coming_soon_title),
+                                        description = stringResource(R.string.vyom_hub_coming_soon_desc),
+                                        tag = "vyom_hub_coming_soon_card",
+                                    )
+                                } else if (vyomHubViewModel != null) {
                                     val hubState by vyomHubViewModel.uiState.collectAsStateWithLifecycle()
                                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                         HudGlassCard {

@@ -10,14 +10,16 @@ import com.example.voice.GeminiDirectRestClient
 import com.example.voice.GeminiModelSelector
 import com.example.voice.JarvisAssistantRepository
 import com.example.voice.ModelEscalationPolicy
+import com.example.voice.ModelWorkSlot
 import com.example.voice.QueryRoute
-import com.example.voice.ResolvedCustomModelPlan
 import com.example.voice.RoutingDecision
+import com.example.voice.SlotExecutionPlan
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.WakeWordContract
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,51 +31,62 @@ import org.robolectric.annotation.Config
 class ModelFallbackAndRoutingFixTest {
 
     @Test
-    fun `models list parser and cache decoder block argon, 1_5, 1_0, 2_0, and legacy markers`() {
+    fun `models list parser deduplicates API models, strips utility or deprecated entries, and categorizes strictly by slot`() {
         val sampleJson = """
             {
               "models": [
                 {
-                  "name": "models/gemini-4-argon",
-                  "displayName": "Gemini 4 Argon",
-                  "description": "No longer available to new users",
+                  "name": "models/text-embedding-004",
+                  "displayName": "Text Embedding",
+                  "supportedGenerationMethods": ["embedContent"]
+                },
+                {
+                  "name": "models/legacy-model-001",
+                  "displayName": "Retired Model",
+                  "description": "This deprecated model is no longer available",
                   "supportedGenerationMethods": ["generateContent"]
                 },
                 {
-                  "name": "models/gemini-1.5-flash",
-                  "displayName": "Gemini 1.5 Flash",
-                  "supportedGenerationMethods": ["generateContent"]
+                  "name": "models/chat-primary",
+                  "displayName": "Chat Primary",
+                  "supportedGenerationMethods": ["generateContent"],
+                  "inputModalities": ["TEXT"],
+                  "outputModalities": ["TEXT"]
                 },
                 {
-                  "name": "models/gemini-1.0-pro",
-                  "displayName": "Gemini 1.0 Pro",
-                  "supportedGenerationMethods": ["generateContent"]
+                  "name": "models/chat-primary",
+                  "displayName": "Chat Primary",
+                  "supportedGenerationMethods": ["generateContent"],
+                  "inputModalities": ["TEXT", "IMAGE"],
+                  "outputModalities": ["TEXT"]
                 },
                 {
-                  "name": "models/gemini-2.0-flash",
-                  "displayName": "Gemini 2.0 Flash",
-                  "supportedGenerationMethods": ["generateContent"]
+                  "name": "models/imagen-studio",
+                  "displayName": "Imagen Studio",
+                  "supportedGenerationMethods": ["predict"],
+                  "inputModalities": ["TEXT"],
+                  "outputModalities": ["IMAGE"]
                 },
                 {
-                  "name": "models/gemini-custom-preview",
-                  "displayName": "Deprecated Experimental",
-                  "description": "This legacy model is retired",
-                  "supportedGenerationMethods": ["generateContent"]
+                  "name": "models/veo-cinema",
+                  "displayName": "Veo Cinema",
+                  "supportedGenerationMethods": ["predictLongRunning"],
+                  "inputModalities": ["TEXT"],
+                  "outputModalities": ["VIDEO"]
                 },
                 {
-                  "name": "models/gemini-4-hydrogen",
-                  "displayName": "Gemini 4 Hydrogen",
-                  "supportedGenerationMethods": ["generateContent"]
+                  "name": "models/voice-tts-pro",
+                  "displayName": "Voice TTS Pro",
+                  "supportedGenerationMethods": ["generateContent"],
+                  "inputModalities": ["TEXT"],
+                  "outputModalities": ["AUDIO"]
                 },
                 {
-                  "name": "models/gemini-3.8-flash",
-                  "displayName": "Gemini 3.8 Flash",
-                  "supportedGenerationMethods": ["generateContent"]
-                },
-                {
-                  "name": "models/gemini-3.5-flash-lite",
-                  "displayName": "Gemini 3.5 Flash Lite",
-                  "supportedGenerationMethods": ["generateContent"]
+                  "name": "models/asr-transcribe",
+                  "displayName": "ASR Transcribe",
+                  "supportedGenerationMethods": ["generateContent"],
+                  "inputModalities": ["AUDIO"],
+                  "outputModalities": ["TEXT"]
                 }
               ]
             }
@@ -81,140 +94,144 @@ class ModelFallbackAndRoutingFixTest {
 
         val parsed = GeminiDirectRestClient.parseAvailableModelsJson(sampleJson)
         val ids = parsed.map { it.id }
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"), ids)
-        assertFalse(ids.contains("gemini-4-argon"))
-        assertFalse(ids.contains("gemini-2.0-flash"))
-        assertFalse(ids.contains("gemini-1.5-flash"))
+        assertEquals(
+            listOf("chat-primary", "imagen-studio", "veo-cinema", "voice-tts-pro", "asr-transcribe"),
+            ids,
+        )
 
-        // Even if an older app version cached gemini-4-argon in SharedPreferences JSON, decodeModelsJson strips it.
-        val staleCacheJson = """
-            [
-              {"id":"gemini-4-argon","displayName":"Gemini 4 Argon"},
-              {"id":"gemini-2.0-flash","displayName":"Gemini 2.0 Flash"},
-              {"id":"gemini-4-hydrogen","displayName":"Gemini 4 Hydrogen"}
-            ]
-        """.trimIndent()
-        val decoded = GeminiModelSelector.decodeModelsJson(staleCacheJson)
-        assertEquals(listOf("gemini-4-hydrogen"), decoded.map { it.id })
+        val textSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.TEXT).map { it.id }
+        val imageSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.IMAGE_GENERATION).map { it.id }
+        val videoSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.VIDEO_GENERATION).map { it.id }
+        val audioSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.AUDIO).map { it.id }
+        val transcriptionSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.TRANSCRIPTION).map { it.id }
+
+        assertTrue(textSlot.contains("chat-primary"))
+        assertFalse(textSlot.contains("imagen-studio"))
+        assertFalse(textSlot.contains("veo-cinema"))
+        assertFalse(textSlot.contains("voice-tts-pro"))
+        assertFalse(textSlot.contains("asr-transcribe"))
+
+        assertEquals(listOf("imagen-studio"), imageSlot)
+        assertEquals(listOf("veo-cinema"), videoSlot)
+        assertEquals(listOf("voice-tts-pro"), audioSlot)
+        assertEquals(listOf("asr-transcribe"), transcriptionSlot)
     }
 
     @Test
-    fun `fallback chain uses active free tier order and skips 404 fallback without masking primary error`() = runBlocking {
+    fun `fallback chain uses only same-slot models and never crosses into image or video models`() = runBlocking {
         val available = listOf(
-            GeminiAvailableModel("gemini-4-argon", "Gemini 4 Argon"), // blocked even if passed in memory
-            GeminiAvailableModel("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
-            GeminiAvailableModel("gemini-3.8-flash", "Gemini 3.8 Flash"),
-            GeminiAvailableModel("gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite"),
+            GeminiAvailableModel(
+                id = "text-alpha",
+                displayName = "Text Alpha",
+                supportedMethods = listOf("generateContent"),
+                inputModalities = listOf("TEXT"),
+                outputModalities = listOf("TEXT"),
+            ),
+            GeminiAvailableModel(
+                id = "text-beta",
+                displayName = "Text Beta",
+                supportedMethods = listOf("generateContent"),
+                inputModalities = listOf("TEXT"),
+                outputModalities = listOf("TEXT"),
+            ),
+            GeminiAvailableModel(
+                id = "imagen-studio",
+                displayName = "Imagen Studio",
+                supportedMethods = listOf("predict"),
+                inputModalities = listOf("TEXT"),
+                outputModalities = listOf("IMAGE"),
+            ),
+            GeminiAvailableModel(
+                id = "veo-cinema",
+                displayName = "Veo Cinema",
+                supportedMethods = listOf("predictLongRunning"),
+                inputModalities = listOf("TEXT"),
+                outputModalities = listOf("VIDEO"),
+            ),
         )
-        val plan = ModelEscalationPolicy.resolveCustomModels(
-            configuredFast = "gemini-4-hydrogen",
-            configuredHigh = "gemini-3.8-flash",
+        val slotPlan = ModelEscalationPolicy.resolveSlotPlan(
+            slot = ModelWorkSlot.TEXT,
+            configuredModelId = "text-alpha",
             available = available,
         )!!
-        assertEquals("gemini-4-hydrogen", plan.fastModel)
-        assertEquals("gemini-3.8-flash", plan.highModel)
-        assertEquals(listOf("gemini-3.5-flash-lite"), plan.fallbackModels)
+        assertEquals("text-alpha", slotPlan.primaryModelId)
+        assertEquals(listOf("text-beta"), slotPlan.sameSlotFallbackIds)
+        assertFalse(slotPlan.sameSlotFallbackIds.contains("imagen-studio"))
+        assertFalse(slotPlan.sameSlotFallbackIds.contains("veo-cinema"))
+
+        val customPlan = ModelEscalationPolicy.resolveCustomModels(
+            configuredText = "text-alpha",
+            available = available,
+        )!!
 
         val repo = JarvisAssistantRepository()
-        val tried = mutableListOf<String>()
-        val decision = RoutingDecision(
-            route = QueryRoute.FAST,
-            cleanedPrompt = "Check quick status",
-            modelName = "gemini-4-hydrogen",
-            useSearchGrounding = false,
-            forcedByUser = false,
-            reason = "Quick conversational query",
-        )
-
-        var thrown: GeminiDirectApiException? = null
-        try {
-            repo.executeCustomModelChain(
-                plan = plan,
-                decision = decision,
-                fastSystemInstruction = "Fast",
-                complexSystemInstruction = "Complex",
-            ) { attempt ->
-                tried.add(attempt.modelName)
-                when (attempt.modelName) {
-                    "gemini-4-hydrogen" -> throw GeminiDirectApiException(429, "Rate limit or quota reached for this Gemini API key (HTTP 429).")
-                    "gemini-3.8-flash" -> throw GeminiDirectApiException(503, "Gemini service is temporarily busy (HTTP 503). Please retry.")
-                    "gemini-3.5-flash-lite" -> throw GeminiDirectApiException(404, "This model is no longer available to new users.")
-                    else -> DirectStreamResult("Unexpected model")
-                }
-            }
-        } catch (e: GeminiDirectApiException) {
-            thrown = e
-        }
-
-        // Fast -> High -> active free-tier fallback; never called gemini-4-argon
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"), tried)
-        val errMsg = thrown?.message.orEmpty()
-        assertTrue(errMsg.contains("gemini-4-hydrogen"))
-        assertTrue(errMsg.contains("HTTP 429"))
-        assertTrue(errMsg.contains("gemini-3.8-flash"))
-        assertTrue(errMsg.contains("HTTP 503"))
-        assertFalse(errMsg.contains("no longer available"))
-        assertFalse(errMsg.contains("gemini-4-argon"))
-    }
-
-    @Test
-    fun `complex route tries selected high then selected fast before free tier fallback`() = runBlocking {
-        val repo = JarvisAssistantRepository()
-        val plan = ResolvedCustomModelPlan(
-            fastModel = "gemini-4-hydrogen",
-            highModel = "gemini-3.8-flash",
-            otherAvailableModel = "gemini-3.5-flash-lite",
-            fallbackModels = listOf("gemini-3.5-flash-lite"),
-        )
         val tried = mutableListOf<String>()
         val res = repo.executeCustomModelChain(
-            plan = plan,
+            plan = customPlan,
             decision = RoutingDecision(
-                route = QueryRoute.COMPLEX,
-                cleanedPrompt = "Explain Kotlin Flow cleanly",
-                modelName = "gemini-3.8-flash",
+                route = QueryRoute.FAST,
+                cleanedPrompt = "Explain Kotlin channels",
+                modelName = "text-alpha",
                 useSearchGrounding = false,
                 forcedByUser = false,
-                reason = "Complex task",
+                reason = "Text slot",
             ),
-            fastSystemInstruction = "Fast",
-            complexSystemInstruction = "Complex",
+            fastSystemInstruction = "Helpful assistant fast",
+            complexSystemInstruction = "Helpful assistant complex",
         ) { attempt ->
             tried.add(attempt.modelName)
-            if (attempt.modelName == "gemini-3.8-flash") {
+            if (attempt.modelName == "text-alpha") {
                 throw GeminiDirectApiException(429, "Quota exceeded")
             }
-            DirectStreamResult("Answered by ${attempt.modelName}")
+            DirectStreamResult("Answered cleanly by ${attempt.modelName}")
         }
 
-        assertEquals(listOf("gemini-3.8-flash", "gemini-4-hydrogen"), tried)
-        assertEquals("gemini-4-hydrogen", res.modelName)
+        assertEquals(listOf("text-alpha", "text-beta"), tried)
+        assertEquals("text-beta", res.modelName)
     }
 
     @Test
-    fun `viewModel rejects blocked legacy model IDs in settings and clears stale prefs on load`() {
+    fun `stale or missing saved selection is cleared and returns prompt instead of silent replacement`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val prefs = app.getSharedPreferences(WakeWordContract.PREFS_NAME, Context.MODE_PRIVATE)
+        val initialApiModels = listOf(
+            GeminiAvailableModel(
+                id = "text-old",
+                displayName = "Text Old",
+                supportedMethods = listOf("generateContent"),
+                inputModalities = listOf("TEXT"),
+                outputModalities = listOf("TEXT"),
+            ),
+            GeminiAvailableModel(
+                id = "text-new",
+                displayName = "Text New",
+                supportedMethods = listOf("generateContent"),
+                inputModalities = listOf("TEXT"),
+                outputModalities = listOf("TEXT"),
+            ),
+        )
         prefs.edit()
-            .putString("ai_custom_fast_model", "gemini-4-argon")
-            .putString("ai_custom_high_model", "gemini-1.5-pro")
+            .putString("ai_available_gemini_models_json", GeminiModelSelector.encodeModelsJson(initialApiModels))
+            .putString(ModelWorkSlot.TEXT.storageKey, "removed-api-model")
+            .putString(ModelWorkSlot.IMAGE_GENERATION.storageKey, "text-new") // wrong slot capability
             .apply()
 
         val vm = VoiceEngineViewModel(app)
-        assertEquals("", vm.uiState.value.settings.selectedFastModelId)
-        assertEquals("", vm.uiState.value.settings.selectedHighModelId)
+        assertEquals("", vm.uiState.value.settings.selectedTextModelId)
+        assertEquals("", vm.uiState.value.settings.selectedImageModelId)
+        assertTrue(vm.uiState.value.slotSelectionNotices.containsKey(ModelWorkSlot.TEXT))
+        assertTrue(vm.uiState.value.slotSelectionNotices[ModelWorkSlot.TEXT].orEmpty().contains("pick another model", ignoreCase = true))
 
-        vm.setSelectedFastModelId("gemini-4-argon")
-        vm.setSelectedHighModelId("gemini-2.0-flash")
-        assertEquals("", vm.uiState.value.settings.selectedFastModelId)
-        assertEquals("", vm.uiState.value.settings.selectedHighModelId)
+        // Attempting to assign an incompatible model to TEXT must be rejected.
+        vm.setSelectedModelForSlot(ModelWorkSlot.TEXT, "missing-fake-model")
+        assertEquals("", vm.uiState.value.settings.selectedTextModelId)
 
-        vm.setSelectedFastModelId("gemini-4-hydrogen")
-        vm.setSelectedHighModelId("gemini-3.8-flash")
-        assertEquals("gemini-4-hydrogen", vm.uiState.value.settings.selectedFastModelId)
-        assertEquals("gemini-3.8-flash", vm.uiState.value.settings.selectedHighModelId)
+        // Assigning an API-valid model clears only that slot's notice and stores independently.
+        vm.setSelectedModelForSlot(ModelWorkSlot.TEXT, "text-new")
+        assertEquals("text-new", vm.uiState.value.settings.selectedTextModelId)
+        assertNull(vm.uiState.value.slotSelectionNotices[ModelWorkSlot.TEXT])
 
-        vm.setSelectedFastModelId("")
-        vm.setSelectedHighModelId("")
+        vm.setSelectedModelForSlot(ModelWorkSlot.TEXT, "")
+        prefs.edit().remove("ai_available_gemini_models_json").apply()
     }
 }

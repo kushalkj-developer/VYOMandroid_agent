@@ -175,6 +175,7 @@ object AgentGroundingPolicy {
                     focused = n.focused,
                     inViewport = meta.first,
                     nearSearchIcon = n.nearSearchIcon,
+                    nodeHash = n.effectiveHash,
                 )
             }
     }

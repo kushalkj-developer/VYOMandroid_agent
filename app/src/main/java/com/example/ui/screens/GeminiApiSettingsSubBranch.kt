@@ -23,15 +23,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WifiTethering
@@ -40,6 +43,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -79,6 +84,8 @@ import com.example.voice.ApiEngineMode
 import com.example.voice.ApiKeyTestStatus
 import com.example.voice.GeminiApiKeyHelper
 import com.example.voice.GeminiAvailableModel
+import com.example.voice.GeminiModelSelector
+import com.example.voice.ModelWorkSlot
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VoiceUiState
 import java.util.Locale
@@ -452,8 +459,8 @@ fun GeminiApiSettingsSubBranch(
             state = state,
             keyDraft = keyDraft,
             onRefreshModels = { viewModel.refreshGeminiModels(keyDraft.takeIf { it.isNotBlank() }) },
-            onSelectFastModel = viewModel::setSelectedFastModelId,
-            onSelectHighModel = viewModel::setSelectedHighModelId,
+            onSelectModelForSlot = viewModel::setSelectedModelForSlot,
+            onDismissSlotNotice = viewModel::clearSlotSelectionNotice,
         )
 
         HudGlassCard {
@@ -506,17 +513,15 @@ private fun LiveModelSelectionCard(
     state: VoiceUiState,
     keyDraft: String,
     onRefreshModels: () -> Unit,
-    onSelectFastModel: (String) -> Unit,
-    onSelectHighModel: (String) -> Unit,
+    onSelectModelForSlot: (ModelWorkSlot, String) -> Unit,
+    onDismissSlotNotice: (ModelWorkSlot) -> Unit,
 ) {
     val palette = LocalOrbPalette.current
     val models = state.availableGeminiModels
-    val fastId = state.settings.selectedFastModelId
-    val highId = state.settings.selectedHighModelId
     val canRefresh = !state.modelsRefreshLoading && (state.hasCustomApiKey || keyDraft.isNotBlank())
 
     HudGlassCard {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -530,7 +535,7 @@ private fun LiveModelSelectionCard(
                     )
                     Text(
                         text = if (models.isNotEmpty()) {
-                            "${models.size} generateContent models loaded"
+                            "${models.size} API models loaded"
                         } else {
                             "No live models fetched yet"
                         },
@@ -603,124 +608,127 @@ private fun LiveModelSelectionCard(
                 )
             }
 
-            // Active selection summary badges displayed on the settings card
-            if (fastId.isNotBlank() || highId.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(VoidBlack.copy(alpha = 0.55f))
-                        .border(1.dp, BorderSubtle.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ACTIVE FAST",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.sp,
-                                letterSpacing = 1.1.sp,
-                            ),
-                            color = TextMuted,
-                        )
-                        Text(
-                            text = fastId.ifBlank { "Auto" },
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = palette.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("active_fast_model_label"),
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ACTIVE HIGH",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.sp,
-                                letterSpacing = 1.1.sp,
-                            ),
-                            color = TextMuted,
-                        )
-                        Text(
-                            text = highId.ifBlank { "Auto" },
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = palette.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("active_high_model_label"),
-                        )
-                    }
+            ModelWorkSlot.entries.forEachIndexed { index, slot ->
+                if (index > 0) {
+                    HorizontalDivider(color = BorderSubtle.copy(alpha = 0.45f))
                 }
+                val slotModels = remember(models, slot) {
+                    GeminiModelSelector.modelsForSlot(models, slot)
+                }
+                val selectedId = state.settings.selectedModelForSlot(slot)
+                val notice = state.slotSelectionNotices[slot]
+                val (slotLabel, slotDesc, slotIcon, slotAccent) = when (slot) {
+                    ModelWorkSlot.TEXT -> SlotPresentation(
+                        label = stringResource(R.string.api_engine_slot_text_label),
+                        desc = stringResource(R.string.api_engine_slot_text_desc),
+                        icon = Icons.Rounded.AutoAwesome,
+                        accent = palette.accent,
+                    )
+                    ModelWorkSlot.IMAGE_GENERATION -> SlotPresentation(
+                        label = stringResource(R.string.api_engine_slot_image_label),
+                        desc = stringResource(R.string.api_engine_slot_image_desc),
+                        icon = Icons.Rounded.Image,
+                        accent = palette.primary,
+                    )
+                    ModelWorkSlot.VIDEO_GENERATION -> SlotPresentation(
+                        label = stringResource(R.string.api_engine_slot_video_label),
+                        desc = stringResource(R.string.api_engine_slot_video_desc),
+                        icon = Icons.Rounded.Videocam,
+                        accent = palette.accent,
+                    )
+                    ModelWorkSlot.AUDIO -> SlotPresentation(
+                        label = stringResource(R.string.api_engine_slot_audio_label),
+                        desc = stringResource(R.string.api_engine_slot_audio_desc),
+                        icon = Icons.Rounded.GraphicEq,
+                        accent = palette.primary,
+                    )
+                    ModelWorkSlot.TRANSCRIPTION -> SlotPresentation(
+                        label = stringResource(R.string.api_engine_slot_transcription_label),
+                        desc = stringResource(R.string.api_engine_slot_transcription_desc),
+                        icon = Icons.Rounded.Mic,
+                        accent = palette.accent,
+                    )
+                }
+                val slotKey = slot.name.lowercase(Locale.US)
+                ModelSlotDropdownSelector(
+                    slot = slot,
+                    label = slotLabel,
+                    description = slotDesc,
+                    icon = slotIcon,
+                    selectedModelId = selectedId,
+                    models = slotModels,
+                    hasAnyApiModels = models.isNotEmpty(),
+                    staleNotice = notice,
+                    accentColor = slotAccent,
+                    dropdownTag = "slot_dropdown_$slotKey",
+                    optionTagPrefix = "slot_option_${slotKey}_",
+                    onSelectModel = { modelId -> onSelectModelForSlot(slot, modelId) },
+                    onDismissNotice = { onDismissSlotNotice(slot) },
+                )
             }
-
-            ModelDropdownSelector(
-                label = stringResource(R.string.api_engine_fast_model_label),
-                description = stringResource(R.string.api_engine_fast_model_desc),
-                icon = Icons.Rounded.Bolt,
-                selectedModelId = fastId,
-                models = models,
-                accentColor = palette.accent,
-                dropdownTag = "fast_model_dropdown",
-                optionTagPrefix = "fast_model_option_",
-                onSelectModel = onSelectFastModel,
-            )
-
-            ModelDropdownSelector(
-                label = stringResource(R.string.api_engine_high_model_label),
-                description = stringResource(R.string.api_engine_high_model_desc),
-                icon = Icons.Rounded.AutoAwesome,
-                selectedModelId = highId,
-                models = models,
-                accentColor = palette.primary,
-                dropdownTag = "high_model_dropdown",
-                optionTagPrefix = "high_model_option_",
-                onSelectModel = onSelectHighModel,
-            )
         }
     }
 }
 
+private data class SlotPresentation(
+    val label: String,
+    val desc: String,
+    val icon: ImageVector,
+    val accent: Color,
+)
+
 @Composable
-private fun ModelDropdownSelector(
+private fun ModelSlotDropdownSelector(
+    slot: ModelWorkSlot,
     label: String,
     description: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     selectedModelId: String,
     models: List<GeminiAvailableModel>,
+    hasAnyApiModels: Boolean,
+    staleNotice: String?,
     accentColor: Color,
     dropdownTag: String,
     optionTagPrefix: String,
     onSelectModel: (String) -> Unit,
+    onDismissNotice: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val slotKey = slot.name.lowercase(Locale.US)
     val selectedObj = remember(models, selectedModelId) {
-        models.firstOrNull { it.id == selectedModelId }
+        models.firstOrNull { it.id.equals(selectedModelId, ignoreCase = true) }
     }
     val displayTitle = selectedObj?.displayName ?: selectedModelId.ifBlank {
         stringResource(R.string.api_engine_model_unselected)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(16.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                )
+            }
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
+                text = "${models.size} compatible",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = if (models.isNotEmpty()) accentColor.copy(alpha = 0.85f) else TextDim,
+                modifier = Modifier.testTag("slot_count_$slotKey"),
             )
         }
         Text(
@@ -728,6 +736,49 @@ private fun ModelDropdownSelector(
             style = MaterialTheme.typography.bodySmall,
             color = TextMuted,
         )
+
+        if (!staleNotice.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = DestructiveRed.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, DestructiveRed.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("slot_notice_$slotKey"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = DestructiveRed,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = staleNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onDismissNotice,
+                        modifier = Modifier.testTag("slot_notice_dismiss_$slotKey"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Dismiss notice",
+                            tint = TextMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
 
         Box(modifier = Modifier.fillMaxWidth()) {
             Surface(
@@ -741,7 +792,9 @@ private fun ModelDropdownSelector(
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = models.isNotEmpty()) { expanded = true }
+                    .clickable(enabled = models.isNotEmpty() || selectedModelId.isNotBlank()) {
+                        expanded = true
+                    }
                     .testTag(dropdownTag),
             ) {
                 Row(
@@ -758,12 +811,22 @@ private fun ModelDropdownSelector(
                             color = if (selectedModelId.isNotBlank()) TextBody else TextDim,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("slot_selected_title_$slotKey"),
                         )
                         if (selectedModelId.isNotBlank()) {
                             Text(
                                 text = selectedModelId,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                                 color = accentColor.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("slot_selected_id_$slotKey"),
+                            )
+                        } else if (hasAnyApiModels && models.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.api_engine_slot_no_capable_models, label),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextDim,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -782,8 +845,24 @@ private fun ModelDropdownSelector(
                 onDismissRequest = { expanded = false },
                 containerColor = CardDark,
             ) {
+                if (selectedModelId.isNotBlank()) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.api_engine_slot_clear_selection),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMuted,
+                            )
+                        },
+                        onClick = {
+                            expanded = false
+                            onSelectModel("")
+                        },
+                        modifier = Modifier.testTag("slot_clear_$slotKey"),
+                    )
+                }
                 models.forEach { model ->
-                    val isSelected = model.id == selectedModelId
+                    val isSelected = model.id.equals(selectedModelId, ignoreCase = true)
                     DropdownMenuItem(
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -829,3 +908,4 @@ private fun ModelDropdownSelector(
         }
     }
 }
+

@@ -19,20 +19,17 @@ import java.util.Locale
 
 /**
  * Hybrid intent analyzer and goal decomposer for VYOM.
- * 1) Fast deterministic splitter for compound statements like:
- *    - "open YouTube and search lo-fi beats"
- *    - "open Chrome and search weather and mute my PC"
- *    - "turn on flashlight and set timer for 5 minutes"
- * 2) Optional Gemini structured-JSON planner (gemini-4-hydrogen -> gemini-3.5-flash-lite failover)
- *    for nuanced or open-ended goals that require deeper reasoning and extra steps.
+ * 1) Fast deterministic splitter for compound statements.
+ * 2) Optional Gemini structured-JSON planner using only API-returned models from [ModelWorkSlot.TEXT].
  */
 object AgenticTaskPlanner {
 
     private const val TAG = "AgenticTaskPlanner"
-    private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-    private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
     private const val PRIMARY_TIMEOUT_MS = 7_000L
     private const val FALLBACK_TIMEOUT_MS = 8_000L
+
+    @Volatile
+    var textSlotPlanProvider: () -> com.example.voice.SlotExecutionPlan? = { null }
 
     private val COMPOUND_SPLIT_REGEX = Regex(
         """(?i)\s*(?:,\s*then\s+|\band\s+then\s+|\bthen\s+|\band\s+also\s+|\balso\s+|\band\s+|;\s*)\s*""",
@@ -40,6 +37,10 @@ object AgenticTaskPlanner {
 
     private val APP_AND_SEARCH_REGEX = Regex(
         """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)\s+(?:and\s+(?:then\s+)?)(search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+(.+)$""",
+    )
+
+    private val APP_AND_GENERAL_TASK_REGEX = Regex(
+        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)\s+(?:and\s+(?:then\s+)?|,\s*then\s+|,\s*)(.+)$""",
     )
 
     private val DIRECT_IN_APP_SEARCH_REGEX = Regex(
@@ -91,48 +92,32 @@ object AgenticTaskPlanner {
         )
     }
 
-    private val primaryPlannerModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = PRIMARY_MODEL,
+    private fun createPlannerModel(modelName: String, minimalThinking: Boolean): GenerativeModel {
+        val instruction = if (minimalThinking) {
+            "You are VYOM's task planner. Decompose the user command into 1-5 JSON subtasks across " +
+                "SYSTEM, AI, PC_HUB, and SCREEN_AGENT lanes. For app+search goals use SCREEN_AGENT with " +
+                "targetApp and searchQuery."
+        } else {
+            "You are VYOM's autonomous task planner. Analyze the user's request deeply, " +
+                "decompose compound commands into clear parallel or sequential subtasks, and " +
+                "infer sensible extra steps when the goal is high-level (e.g. 'open YouTube and search X' " +
+                "becomes a single SCREEN_AGENT mission with targetApp='YouTube' and searchQuery='X' so " +
+                "the live cursor opens YouTube, taps search, types X, and submits). " +
+                "If the user mentions PC/computer/laptop/desktop, assign that subtask to PC_HUB. " +
+                "Always keep acknowledgments crisp and natural."
+        }
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = planResponseSchema
                 maxOutputTokens = 2048
                 thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
+                    thinkingLevel = if (minimalThinking) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
                 }
             },
             systemInstruction = content {
-                text(
-                    "You are VYOM's autonomous task planner. Analyze the user's request deeply, " +
-                        "decompose compound commands into clear parallel or sequential subtasks, and " +
-                        "infer sensible extra steps when the goal is high-level (e.g. 'open YouTube and search X' " +
-                        "becomes a single SCREEN_AGENT mission with targetApp='YouTube' and searchQuery='X' so " +
-                        "the live cursor opens YouTube, taps search, types X, and submits). " +
-                        "If the user mentions PC/computer/laptop/desktop, assign that subtask to PC_HUB. " +
-                        "Always keep acknowledgments crisp and natural.",
-                )
-            },
-        )
-    }
-
-    private val fallbackPlannerModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = FALLBACK_MODEL,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = planResponseSchema
-                maxOutputTokens = 2048
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.MINIMAL
-                }
-            },
-            systemInstruction = content {
-                text(
-                    "You are VYOM's task planner. Decompose the user command into 1-5 JSON subtasks across " +
-                        "SYSTEM, AI, PC_HUB, and SCREEN_AGENT lanes. For app+search goals use SCREEN_AGENT with " +
-                        "targetApp and searchQuery.",
-                )
+                text(instruction)
             },
         )
     }
@@ -217,6 +202,42 @@ object AgenticTaskPlanner {
                     ),
                 ),
             )
+        }
+
+        // Pattern 1b: General single app + follow-up task ("open Instagram and scroll reels", "open WhatsApp and call Rahul")
+        // Keeps launch + follow-up inside ONE continuous cursor mission instead of splitting into bare open + disconnected task.
+        if (splitCompoundClauses(clean).size == 2) {
+            APP_AND_GENERAL_TASK_REGEX.find(clean)?.let { m ->
+                val rawApp = VyomCommandRegistry.cleanAppQuery(m.groupValues[1]).ifBlank { m.groupValues[1].trim() }
+                val followUp = m.groupValues[2].trim().trimEnd('.', ';', ',')
+                val followUpTarget = VyomCommandRegistry.parseCommandTarget(followUp)
+                val isSeparateSystemToggle = SYSTEM_CLAUSE_REGEX.containsMatchIn(followUp) &&
+                    !rawApp.equals("settings", ignoreCase = true)
+                val isSeparateAppOpen = APP_LAUNCH_CLAUSE_REGEX.matches(followUp)
+                if (rawApp.length >= 2 &&
+                    followUp.length >= 2 &&
+                    followUpTarget != VyomCommandTarget.PC &&
+                    followUpTarget != VyomCommandTarget.BOTH &&
+                    target != VyomCommandTarget.PC &&
+                    !isSeparateSystemToggle &&
+                    !isSeparateAppOpen
+                ) {
+                    val displayApp = rawApp.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+                    return AgenticTaskPlan(
+                        acknowledgment = "On it — opening $displayApp to $followUp.",
+                        reasoning = "Kept app launch and follow-up action in one continuous SCREEN_AGENT mission so the cursor never stops after opening $displayApp.",
+                        subtasks = listOf(
+                            PlannedSubtask(
+                                title = "$displayApp: ${followUp.take(24)}",
+                                instruction = "Open $displayApp, wait for it to load, then $followUp and verify the result on screen.",
+                                lane = TaskLane.SCREEN_AGENT,
+                                targetApp = displayApp,
+                                needsDeepAgent = true,
+                            ),
+                        ),
+                    )
+                }
+            }
         }
 
         // Pattern 2: "search lo-fi beats on YouTube"
@@ -323,19 +344,28 @@ object AgenticTaskPlanner {
             appendLine("Analyze the goal, include any necessary intermediate steps, and output the structured JSON plan.")
         }
 
-        val jsonText = try {
-            invokePlannerModel(primaryPlannerModel, prompt, PRIMARY_TIMEOUT_MS)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Primary planner failed (${e.message}), trying fallback model")
-            try {
-                invokePlannerModel(fallbackPlannerModel, prompt, FALLBACK_TIMEOUT_MS)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (fe: Exception) {
-                Log.w(TAG, "Fallback planner also failed (${fe.message}); using local decomposition")
+        val plan = textSlotPlanProvider()
+        val candidateIds = if (plan != null) {
+            listOf(plan.primaryModelId) + plan.sameSlotFallbackIds
+        } else {
+            emptyList()
+        }
+
+        var jsonText: String? = null
+        for ((index, modelId) in candidateIds.withIndex()) {
+            val isFallback = index > 0
+            val timeoutMs = if (isFallback) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+            val attempt = try {
+                invokePlannerModel(createPlannerModel(modelId, minimalThinking = isFallback), prompt, timeoutMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Planner model '$modelId' failed (${e.message})", e)
                 null
+            }
+            if (!attempt.isNullOrBlank()) {
+                jsonText = attempt
+                break
             }
         }
 

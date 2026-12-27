@@ -33,7 +33,11 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     private val secretStore = VyomSecretStore(application)
     private val pendingQueue = VyomPendingQueueStore(application)
     private val queueFlushMutex = Mutex()
-    private val aiEngine = VyomHubAssistantEngine()
+    @Volatile
+    var textSlotPlanProvider: (() -> com.example.voice.SlotExecutionPlan?)? = null
+    private val aiEngine = VyomHubAssistantEngine(
+        textSlotPlanProvider = { textSlotPlanProvider?.invoke() },
+    )
     private val client = VyomHubClient(
         scope = viewModelScope,
         baseUrlProvider = { _uiState.value.baseUrl },
@@ -770,6 +774,7 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun shouldHandleViaHub(query: String): Boolean {
+        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) return false
         if (!secretStore.hasSecret()) return false
         return isHubRouteQuery(query)
     }
@@ -1165,6 +1170,7 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
      * Cloudflare Worker /health reports mobileOnline strictly based on an active /ws socket.
      */
     fun ensureSocketConnected() {
+        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) return
         if (!secretStore.hasSecret() || _uiState.value.isUnauthorized) return
         if (!client.isSocketActive() && _uiState.value.socketState != VyomSocketState.CONNECTING) {
             client.connectWebSocket()
@@ -1172,6 +1178,7 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveSettings(secretInput: String, baseUrlInput: String) {
+        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) return
         val savedUrl = secretStore.saveBaseUrl(baseUrlInput)
         val cleanSecret = secretInput.trim()
         val attemptedNewSecret = cleanSecret.isNotEmpty()

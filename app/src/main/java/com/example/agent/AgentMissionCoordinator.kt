@@ -3,6 +3,7 @@ package com.example.agent
 import android.app.Application
 import com.example.accessibility.AgentCursorController
 import com.example.accessibility.ScreenControlBus
+import com.example.accessibility.VyomForegroundTracker
 import com.example.hub.VyomCommandRegistry
 import com.example.voice.AssistantRuntimeContext
 import com.example.voice.JarvisAssistantRepository
@@ -143,6 +144,7 @@ class AgentMissionCoordinator(
         fallbackAppName: String? = null,
         fallbackSearchQuery: String? = null,
         verifyGoal: String = "",
+        draftSpec: AgentDraftSpec? = null,
         onCompleted: ((MultitaskOrchestrator.TaskExecutionResult) -> Unit)? = null,
     ) {
         val cleanGoal = goal.trim()
@@ -159,15 +161,22 @@ class AgentMissionCoordinator(
         }
         val alreadyRunningScreen = orchestrator.hasActiveScreenTask() ||
             UniversalVisionAgentEngine.state.value.isRunning
+        val isCompoundGoal = cleanGoal.contains(" and ", ignoreCase = true) ||
+            cleanGoal.contains(" then ", ignoreCase = true)
+        val effectiveMaxSteps = (maxStepsOverride ?: if (isCompoundGoal) {
+            maxOf(settings.universalVisionAgentMaxSteps, 10)
+        } else {
+            settings.universalVisionAgentMaxSteps
+        }).coerceIn(1, 12)
         val label = queueTitle?.trim()?.takeIf { it.isNotEmpty() } ?: cleanGoal.take(36)
         orchestrator.enqueueTask(
             title = label,
             originalUtterance = cleanGoal,
             lane = TaskLane.SCREEN_AGENT,
-            maxSteps = (maxStepsOverride ?: settings.universalVisionAgentMaxSteps).coerceIn(1, 12),
+            maxSteps = effectiveMaxSteps,
         ) { onStep ->
             val result = if (ScreenControlBus.currentService() == null) {
-                val cleanFallbackApp = fallbackAppName?.let {
+                val cleanFallbackApp = (fallbackAppName ?: draftSpec?.appName)?.let {
                     VyomCommandRegistry.cleanAppQuery(it).ifBlank { it.trim() }
                 }
                 if (!cleanFallbackApp.isNullOrBlank()) {
@@ -190,14 +199,15 @@ class AgentMissionCoordinator(
                     )
                 }
             } else {
-                onStep(0, (maxStepsOverride ?: settings.universalVisionAgentMaxSteps).coerceIn(1, 12), "STARTING CURSOR", cleanGoal)
+                onStep(0, effectiveMaxSteps, "STARTING CURSOR", cleanGoal)
                 val finalState = runMissionBlocking(
                     goal = cleanGoal,
-                    maxStepsOverride = maxStepsOverride,
+                    maxStepsOverride = maxStepsOverride ?: effectiveMaxSteps,
                     confirmHighRiskOverride = confirmHighRiskOverride,
                     isPcInitiated = isPcInitiated,
-                    initialTargetApp = fallbackAppName,
+                    initialTargetApp = fallbackAppName ?: draftSpec?.appName?.takeIf { it.isNotBlank() },
                     verifyGoal = verifyGoal,
+                    draftSpec = draftSpec,
                     onStepUpdate = onStep,
                 )
                 val ok = finalState.status == AgentMissionStatus.COMPLETED
@@ -224,20 +234,24 @@ class AgentMissionCoordinator(
         isPcInitiated: Boolean = false,
         initialTargetApp: String? = null,
         verifyGoal: String = "",
+        draftSpec: AgentDraftSpec? = null,
         onStepUpdate: ((step: Int, maxSteps: Int, badge: String, thought: String) -> Unit)? = null,
     ): AgentMissionState {
         val s = host.currentSettings()
+        val effectiveTargetApp = initialTargetApp?.takeIf { it.isNotBlank() }
+            ?: draftSpec?.appName?.takeIf { it.isNotBlank() }
         val config = AgentRunConfig(
             enabled = s.universalVisionAgentEnabled,
             maxSteps = (maxStepsOverride ?: s.universalVisionAgentMaxSteps).coerceIn(1, 12),
             confirmHighRisk = confirmHighRiskOverride ?: s.universalVisionAgentConfirmHighRisk,
             blockedPackages = s.universalVisionAgentBlockedPackages,
-            stepDelayMs = 360L,
+            stepDelayMs = 0L,
             dynamicSettle = true,
-            settlePollMs = 60L,
-            maxOpenAppWaitMs = 2_800L,
-            fastLaunchTargetApp = initialTargetApp,
+            settlePollMs = 0L,
+            maxOpenAppWaitMs = 2_200L,
+            fastLaunchTargetApp = effectiveTargetApp,
             verifyGoal = verifyGoal,
+            draftSpec = draftSpec,
             pcAvailable = host.isHubConfigured(),
         )
         val adapter = AndroidAgentEnvironmentAdapter(
@@ -247,6 +261,7 @@ class AgentMissionCoordinator(
             showTapHighlight = s.showTapHighlight,
             visualAppLaunchEnabled = s.agentCursorVisualAppLaunch,
             fastDirectAppLaunch = true,
+            keepCursorPinnedOnExit = { orchestrator.hasQueuedScreenTask() },
             onPcDelegate = { action, paramsJson ->
                 if (!host.isHubConfigured()) {
                     AgentPcDelegateResult(false, "PC VYOM Hub is not connected.")
@@ -316,15 +331,28 @@ class AgentMissionCoordinator(
         val st = host.currentUiState()
         val mission = UniversalVisionAgentEngine.state.value
         val activeCursorId = AgentCursorController.state.value.permissionPrompt?.id
+        val showFloatingOnlyOutsideVyom =
+            !VyomForegroundTracker.isInForeground.value && ScreenControlBus.currentService() != null
+        if (!showFloatingOnlyOutsideVyom) {
+            AgentCursorController.clearPermissionPrompt()
+            return
+        }
         when {
             mission.isRunning && mission.status == AgentMissionStatus.AWAITING_CONFIRMATION -> {
                 val id = "agent_${mission.missionId}_${mission.currentStep}"
                 if (activeCursorId != id) {
+                    val title = if (mission.pendingPermissionApp.isNotBlank()) {
+                        "ALLOW · ${mission.pendingPermissionApp.uppercase(Locale.US)}"
+                    } else {
+                        "PERMIT?"
+                    }
                     AgentCursorController.showPermissionPrompt(
                         id = id,
-                        title = "PERMIT?",
-                        allowLabel = "YES",
-                        denyLabel = "NO",
+                        title = title,
+                        allowLabel = "ALLOW",
+                        denyLabel = "CANCEL",
+                        targetLabel = mission.pendingPermissionTarget,
+                        contentPreview = mission.pendingPermissionContent,
                         onAllow = { confirmHighRiskAction() },
                         onDeny = { rejectHighRiskAction() },
                     )
@@ -335,9 +363,11 @@ class AgentMissionCoordinator(
                 if (activeCursorId != id) {
                     AgentCursorController.showPermissionPrompt(
                         id = id,
-                        title = "SEND?",
-                        allowLabel = "YES",
-                        denyLabel = "NO",
+                        title = "ALLOW SEND?",
+                        allowLabel = "ALLOW",
+                        denyLabel = "CANCEL",
+                        targetLabel = "",
+                        contentPreview = st.pendingSendConfirmationPrompt,
                         onAllow = { host.confirmPendingSendAction() },
                         onDeny = { host.dismissPendingSendConfirmation(true) },
                     )
@@ -350,8 +380,10 @@ class AgentMissionCoordinator(
                     AgentCursorController.showPermissionPrompt(
                         id = id,
                         title = "PLAY STORE?",
-                        allowLabel = "YES",
-                        denyLabel = "NO",
+                        allowLabel = "ALLOW",
+                        denyLabel = "CANCEL",
+                        targetLabel = app,
+                        contentPreview = "",
                         onAllow = { host.confirmPendingPlayStoreDownload() },
                         onDeny = { host.dismissPendingPlayStoreDownload(true) },
                     )

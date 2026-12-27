@@ -74,19 +74,45 @@ data class A2uiExtractionResult(
     val document: A2uiDocument?,
 )
 
+data class A2uiSanitizedResult(
+    val cleanText: String,
+    val document: A2uiDocument?,
+    val permissionFallbackNeeded: Boolean = false,
+)
+
 /**
  * Strict whitelisted A2UI (Agent-to-UI) parser and extractor.
- * Safely strips fenced ` ```a2ui ... ``` ` or `<a2ui>...</a2ui>` JSON payloads from
- * Gemini responses, ignoring unknown component types, oversized inputs, or unsafe commands.
+ * Safely strips fenced ` ```a2ui ... ``` `, `<a2ui>...</a2ui>`, and any malformed/truncated
+ * JSON/code payloads from Gemini responses so raw A2UI or JSON never leaks into chat or TTS.
  */
 object ZioA2uiSchema {
 
-    private val FENCED_A2UI_REGEX = Regex(
-        """```(?:a2ui|json_hud)\s*\n?(\{[\s\S]*?\})\s*```""",
+    private val FENCED_A2UI_EXPLICIT_REGEX = Regex(
+        """```(?:a2ui|json_hud)\s*\n?([\s\S]*?)\s*```""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val FENCED_JSON_CANDIDATE_REGEX = Regex(
+        """```json\s*\n?(\{[\s\S]*?\})\s*```""",
         RegexOption.IGNORE_CASE,
     )
     private val TAG_A2UI_REGEX = Regex(
         """<a2ui>\s*(\{[\s\S]*?\})\s*</a2ui>""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val UNCLOSED_A2UI_FENCE_REGEX = Regex(
+        """```(?:a2ui|json_hud)\b[\s\S]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val UNCLOSED_INTERNAL_JSON_FENCE_REGEX = Regex(
+        """```json\b[\s\S]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val UNCLOSED_A2UI_TAG_REGEX = Regex(
+        """<a2ui>[\s\S]*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val INTERNAL_JSON_KEYS_REGEX = Regex(
+        """\"(?:a2ui|blocks|components|action|actionType|action_type|node_id|target_label|permissionNeeded|permission_needed|confirm|requires_permission|send_message|draft)\"\s*:""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -127,25 +153,188 @@ object ZioA2uiSchema {
         return ALLOWED_ACTION_PREFIXES.any { lower.startsWith(it) }
     }
 
-    fun extractFromResponse(rawResponse: String): A2uiExtractionResult {
-        if (rawResponse.isBlank()) return A2uiExtractionResult("", null)
+    private fun isInternalJsonBlock(inner: String): Boolean =
+        INTERNAL_JSON_KEYS_REGEX.containsMatchIn(inner) ||
+            parseDocumentJson(inner) != null ||
+            looksLikePermissionPayload(inner)
 
-        val fencedMatch = FENCED_A2UI_REGEX.find(rawResponse)
-        val tagMatch = if (fencedMatch == null) TAG_A2UI_REGEX.find(rawResponse) else null
-        val match = fencedMatch ?: tagMatch
-            ?: return A2uiExtractionResult(rawResponse.trim(), null)
+    /**
+     * Strips complete, truncated, or unclosed A2UI/internal JSON payloads from streaming or
+     * partial output while preserving normal user-facing code blocks, line breaks, and indentation.
+     */
+    fun sanitizeStreamingPreview(raw: String): String {
+        if (raw.isBlank()) return ""
+        var cleaned = raw
+            .replace(FENCED_A2UI_EXPLICIT_REGEX, "")
+            .replace(TAG_A2UI_REGEX, "")
+            .replace(UNCLOSED_A2UI_TAG_REGEX, "")
+            .replace(UNCLOSED_A2UI_FENCE_REGEX, "")
 
-        val jsonStr = match.groupValues.getOrNull(1)?.trim().orEmpty()
-        val parsed = parseDocumentJson(jsonStr)
-        val stripped = rawResponse.removeRange(match.range)
+        cleaned = FENCED_JSON_CANDIDATE_REGEX.replace(cleaned) { match ->
+            val inner = match.groupValues.getOrNull(1).orEmpty()
+            if (isInternalJsonBlock(inner)) "" else match.value
+        }
+
+        val unclosedJson = UNCLOSED_INTERNAL_JSON_FENCE_REGEX.find(cleaned)
+        if (unclosedJson != null && isInternalJsonBlock(unclosedJson.value)) {
+            cleaned = cleaned.substring(0, unclosedJson.range.first)
+        }
+
+        cleaned = stripInternalJsonFragmentsOutsideCodeFences(cleaned)
+        return cleaned
+            .replace("</a2ui>", "", ignoreCase = true)
             .replace(Regex("""\n{3,}"""), "\n\n")
-            .trim()
-            .ifBlank { parsed?.title ?: "" }
+            .trim('\r', '\n')
+    }
 
-        return A2uiExtractionResult(
-            spokenText = stripped,
-            document = parsed,
+    fun extractAndSanitize(
+        rawResponse: String,
+        allowCard: Boolean = true,
+    ): A2uiSanitizedResult {
+        if (rawResponse.isBlank()) return A2uiSanitizedResult("", null, false)
+
+        val internalJsonMatch = FENCED_JSON_CANDIDATE_REGEX.findAll(rawResponse).firstOrNull { match ->
+            isInternalJsonBlock(match.groupValues.getOrNull(1).orEmpty())
+        }
+        val match = FENCED_A2UI_EXPLICIT_REGEX.find(rawResponse)
+            ?: TAG_A2UI_REGEX.find(rawResponse)
+            ?: internalJsonMatch
+        var parsedDoc: A2uiDocument? = null
+        var permissionFallbackNeeded = false
+
+        val workingText = if (match != null) {
+            val jsonStr = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            parsedDoc = parseDocumentJson(jsonStr)
+            if (parsedDoc == null && looksLikePermissionPayload(jsonStr)) {
+                permissionFallbackNeeded = true
+            }
+            rawResponse.removeRange(match.range)
+        } else {
+            rawResponse
+        }
+
+        if (parsedDoc == null && !permissionFallbackNeeded) {
+            val strippedPayloadCandidate = extractRemovedJsonSnippet(workingText)
+            if (strippedPayloadCandidate.isNotBlank() && looksLikePermissionPayload(strippedPayloadCandidate)) {
+                permissionFallbackNeeded = true
+            }
+        }
+
+        val sanitizedText = sanitizeStreamingPreview(workingText)
+            .ifBlank {
+                if (allowCard && parsedDoc != null) parsedDoc.title else ""
+            }
+        return A2uiSanitizedResult(
+            cleanText = sanitizedText,
+            document = if (allowCard) parsedDoc else null,
+            permissionFallbackNeeded = permissionFallbackNeeded && parsedDoc == null,
         )
+    }
+
+    fun extractFromResponse(rawResponse: String): A2uiExtractionResult {
+        val sanitized = extractAndSanitize(rawResponse, allowCard = true)
+        return A2uiExtractionResult(
+            spokenText = sanitized.cleanText,
+            document = sanitized.document,
+        )
+    }
+
+    private fun looksLikePermissionPayload(rawSnippet: String): Boolean {
+        val lower = rawSnippet.lowercase(Locale.US)
+        if (!lower.contains("{") && !lower.contains("a2ui")) return false
+        return lower.contains("permission") ||
+            lower.contains("allow") ||
+            lower.contains("confirm") ||
+            lower.contains("approve") ||
+            lower.contains("\"send") ||
+            lower.contains("submit")
+    }
+
+    private fun extractRemovedJsonSnippet(text: String): String {
+        val idx = text.indexOf('{')
+        if (idx < 0) return ""
+        val tail = text.substring(idx)
+        return if (INTERNAL_JSON_KEYS_REGEX.containsMatchIn(tail) ||
+            tail.contains("a2ui", ignoreCase = true)
+        ) {
+            tail
+        } else {
+            ""
+        }
+    }
+
+    private fun stripInternalJsonFragmentsOutsideCodeFences(text: String): String {
+        val fenceRegex = Regex("""```[\s\S]*?```""")
+        val out = StringBuilder()
+        var cursor = 0
+        for (fence in fenceRegex.findAll(text)) {
+            if (fence.range.first > cursor) {
+                out.append(stripInternalJsonFragments(text.substring(cursor, fence.range.first)))
+            }
+            out.append(fence.value)
+            cursor = fence.range.last + 1
+        }
+        if (cursor < text.length) {
+            out.append(stripInternalJsonFragments(text.substring(cursor)))
+        }
+        return out.toString()
+    }
+
+    private fun stripInternalJsonFragments(text: String): String {
+        var current = text
+        var searchFrom = 0
+        while (searchFrom < current.length) {
+            val openIdx = current.indexOf('{', searchFrom)
+            if (openIdx < 0) break
+            var depth = 0
+            var inString = false
+            var escaped = false
+            var closeIdx = -1
+            for (i in openIdx until current.length) {
+                val ch = current[i]
+                if (escaped) {
+                    escaped = false
+                    continue
+                }
+                if (ch == '\\' && inString) {
+                    escaped = true
+                    continue
+                }
+                if (ch == '"') {
+                    inString = !inString
+                    continue
+                }
+                if (!inString) {
+                    if (ch == '{') depth++
+                    else if (ch == '}') {
+                        depth--
+                        if (depth == 0) {
+                            closeIdx = i
+                            break
+                        }
+                    }
+                }
+            }
+            val candidate = if (closeIdx >= 0) {
+                current.substring(openIdx, closeIdx + 1)
+            } else {
+                current.substring(openIdx)
+            }
+            val looksInternal = INTERNAL_JSON_KEYS_REGEX.containsMatchIn(candidate) ||
+                candidate.contains("\"title\"", ignoreCase = true) &&
+                (candidate.contains("\"type\"", ignoreCase = true) || candidate.contains("a2ui", ignoreCase = true))
+            if (looksInternal) {
+                current = if (closeIdx >= 0) {
+                    current.removeRange(openIdx, closeIdx + 1)
+                } else {
+                    current.substring(0, openIdx)
+                }
+                searchFrom = openIdx
+            } else {
+                searchFrom = openIdx + 1
+            }
+        }
+        return current
     }
 
     fun parseDocumentJson(rawJson: String): A2uiDocument? {
@@ -279,6 +468,6 @@ object ZioA2uiSchema {
     }
 
     fun systemPromptDirective(): String {
-        return "When presenting structured plans, comparisons, checklists, step-by-step workflows, or telemetry summaries, you may optionally append ONE compact fenced block ```a2ui { \"title\": \"...\", \"blocks\": [...] } ``` using ONLY whitelisted block types CHECKLIST, STAT_GRID, STEPPER, COMPARISON_TABLE, or ACTION_BAR, keeping your spoken text outside the block natural and concise."
+        return "For informational summaries (checklists, stats, steppers, tables), you may optionally append ONE compact fenced block ```a2ui { \"title\": \"...\", \"blocks\": [...] } ``` using ONLY whitelisted block types CHECKLIST, STAT_GRID, STEPPER, COMPARISON_TABLE, or ACTION_BAR. NEVER output raw a2ui/JSON blocks for sending messages, device actions, or permission confirmations (Android renders native Allow/Cancel permission cards)."
     }
 }

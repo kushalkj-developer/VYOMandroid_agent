@@ -22,6 +22,8 @@ data class CursorPermissionPrompt(
     val title: String = "PERMIT?",
     val allowLabel: String = "YES",
     val denyLabel: String = "NO",
+    val targetLabel: String = "",
+    val contentPreview: String = "",
 )
 
 data class CursorPermissionAnchor(
@@ -193,8 +195,12 @@ object AgentCursorController {
             }
             ScreenControlBus.currentService()?.refreshAgentCursor()
         } else {
+            var shouldLinger = false
             _state.update { st ->
-                val keepVisible = st.manualCursorEnabled || st.permissionPrompt != null
+                val pinnedStay = st.manualCursorEnabled || st.permissionPrompt != null
+                val lingerVisible = !pinnedStay && st.autoShowEnabled && st.isReticleVisible
+                shouldLinger = lingerVisible
+                val keepVisible = pinnedStay || lingerVisible
                 st.copy(
                     isPinnedByAgent = false,
                     isReticleVisible = keepVisible,
@@ -204,12 +210,15 @@ object AgentCursorController {
                     actionBadge = if (keepVisible) st.actionBadge else "",
                 )
             }
+            if (shouldLinger) {
+                scheduleAutoHide(AUTO_HIDE_DELAY_MS)
+            }
             ScreenControlBus.currentService()?.refreshAgentCursor()
         }
     }
 
     /**
-     * Shows a touchable YES/NO permission box physically connected above the MK.II Agent Cursor.
+     * Shows a touchable Allow/Cancel permission box physically connected above the MK.II Agent Cursor.
      * Auto-shows and pins the reticle until resolved or cleared.
      */
     fun showPermissionPrompt(
@@ -217,13 +226,17 @@ object AgentCursorController {
         title: String = "PERMIT?",
         allowLabel: String = "YES",
         denyLabel: String = "NO",
+        targetLabel: String = "",
+        contentPreview: String = "",
         onAllow: () -> Unit,
         onDeny: () -> Unit,
     ) {
         val cleanId = id.trim().ifBlank { "default_permission" }
-        val cleanTitle = title.trim().uppercase(Locale.US).take(22).ifBlank { "PERMIT?" }
+        val cleanTitle = title.trim().uppercase(Locale.US).take(26).ifBlank { "PERMIT?" }
         val cleanAllow = allowLabel.trim().uppercase(Locale.US).take(10).ifBlank { "YES" }
         val cleanDeny = denyLabel.trim().uppercase(Locale.US).take(10).ifBlank { "NO" }
+        val cleanTarget = targetLabel.trim().take(60)
+        val cleanContent = contentPreview.trim().take(120)
         activePermissionCallbacks.set(
             PermissionCallbacks(id = cleanId, onAllow = onAllow, onDeny = onDeny),
         )
@@ -249,6 +262,8 @@ object AgentCursorController {
                     title = cleanTitle,
                     allowLabel = cleanAllow,
                     denyLabel = cleanDeny,
+                    targetLabel = cleanTarget,
+                    contentPreview = cleanContent,
                 ),
             )
         }
@@ -370,7 +385,7 @@ object AgentCursorController {
         targetX: Float,
         targetY: Float,
         badge: String = "",
-        durationMs: Long = 240L,
+        durationMs: Long = 120L,
         clickRipple: Boolean = false,
         typing: Boolean = false,
         dragging: Boolean = false,
@@ -416,7 +431,7 @@ object AgentCursorController {
             targetX = startX,
             targetY = startY,
             badge = badge,
-            durationMs = 130L,
+            durationMs = 70L,
             dragging = true,
             autoHideMs = autoHideMs + durationMs,
         )
@@ -441,7 +456,7 @@ object AgentCursorController {
         autoHideMs: Long = AUTO_HIDE_DELAY_MS,
     ) {
         val st = _state.value
-        if (!st.autoShowEnabled && !st.manualCursorEnabled) return
+        if (!st.autoShowEnabled && !st.manualCursorEnabled && !st.isPinnedByAgent) return
         showTransientAction(
             badge = badge.ifBlank { st.actionBadge },
             targetX = x,

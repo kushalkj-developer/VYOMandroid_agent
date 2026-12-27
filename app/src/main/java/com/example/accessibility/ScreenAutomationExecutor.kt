@@ -225,6 +225,7 @@ class ScreenAutomationExecutor(
 
             is ScreenAutomationCommand.SearchAndSubmit -> {
                 ScreenControlBus.publishStep("TAPPING SEARCH")
+                val seqBeforeSearch = ScreenControlBus.currentEventSeq()
                 val focused = service.typeText(
                     text = command.query,
                     append = false,
@@ -244,7 +245,7 @@ class ScreenAutomationExecutor(
                     return AutomationExecutionResult(focused.message, focused.stepTag)
                 }
                 ScreenControlBus.publishStep("TAPPING SEARCH → TYPING")
-                delay(180L)
+                ScreenControlBus.awaitNextWindowEvent(sinceSeq = seqBeforeSearch, timeoutMs = 200L)
                 val submitted = service.submitOrSend(showHighlight = showHighlight)
                 val finalBanner = if (submitted.success) {
                     "TAPPING SEARCH → TYPING → SENT"
@@ -262,6 +263,7 @@ class ScreenAutomationExecutor(
 
             is ScreenAutomationCommand.TypeAndSend -> {
                 ScreenControlBus.publishStep("TYPING")
+                val seqBeforeType = ScreenControlBus.currentEventSeq()
                 val typed = service.typeText(command.text, append = command.append, showHighlight = showHighlight)
                 if (!typed.success) {
                     ScreenControlBus.publishStep(typed.stepTag)
@@ -285,7 +287,7 @@ class ScreenAutomationExecutor(
                     )
                 }
                 ScreenControlBus.publishStep("TYPING → SENDING")
-                delay(160L)
+                ScreenControlBus.awaitNextWindowEvent(sinceSeq = seqBeforeType, timeoutMs = 200L)
                 val sent = service.submitOrSend(showHighlight = showHighlight)
                 val banner = if (sent.success) "TYPING → SENT" else sent.stepTag
                 ScreenControlBus.publishStep(banner)

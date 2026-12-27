@@ -28,6 +28,16 @@ object GoogleConnectorExecutor {
         prefsStore: ConnectorsPreferenceStore,
     ): ConnectorExecutionOutcome {
         val def = connectorItem.definition
+        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) {
+            return ConnectorExecutionOutcome(
+                connectorId = def.id,
+                operation = plan.operation,
+                ok = false,
+                isDisabled = true,
+                userMessage = "${def.name} connector is coming soon.",
+                summary = "${def.name} coming soon",
+            )
+        }
         if (!connectorItem.enabled) {
             return ConnectorExecutionOutcome(
                 connectorId = def.id,

@@ -345,16 +345,18 @@ class LiveVoiceForegroundService : Service() {
                 com.example.voice.ApiEngineMode.entries.firstOrNull { it.name == raw }
                     ?: com.example.voice.ApiEngineMode.AUTO_PREFER_KEY
             },
-            fastModelProvider = { prefs.getString("ai_custom_fast_model", "").orEmpty() },
-            highModelProvider = { prefs.getString("ai_custom_high_model", "").orEmpty() },
+            slotModelProvider = { slot -> prefs.getString(slot.storageKey, "").orEmpty() },
             availableModelsProvider = {
-                com.example.voice.GeminiModelSelector.decodeModelsJson(
-                    prefs.getString("ai_available_gemini_models_json", null),
+                com.example.voice.GeminiModelSelector.deduplicateModels(
+                    com.example.voice.GeminiModelSelector.decodeModelsJson(
+                        prefs.getString("ai_available_gemini_models_json", null),
+                    ),
                 )
             },
             onModelsFetched = { fetched ->
+                val deduped = com.example.voice.GeminiModelSelector.deduplicateModels(fetched)
                 prefs.edit()
-                    .putString("ai_available_gemini_models_json", com.example.voice.GeminiModelSelector.encodeModelsJson(fetched))
+                    .putString("ai_available_gemini_models_json", com.example.voice.GeminiModelSelector.encodeModelsJson(deduped))
                     .putLong("ai_models_last_refreshed", System.currentTimeMillis())
                     .apply()
             },

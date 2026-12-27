@@ -154,12 +154,13 @@ fun HudSettingToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     tag: String,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable { onCheckedChange(!checked) },
+            .clickable(enabled = enabled) { onCheckedChange(!checked) },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -172,7 +173,7 @@ fun HudSettingToggleRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                color = TextBody,
+                color = if (enabled) TextBody else TextMuted,
             )
             Text(
                 text = subtitle,
@@ -183,6 +184,7 @@ fun HudSettingToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = VoidBlack,
                 checkedTrackColor = LocalOrbPalette.current.primary,

@@ -34,8 +34,6 @@ import kotlinx.serialization.json.longOrNull
 import org.json.JSONObject
 
 private const val TAG = "VyomHubAiEngine"
-private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 private const val MAX_TOOL_ROUNDS = 6
@@ -59,7 +57,9 @@ private val TRANSIENT_PHRASES = listOf(
  * Injects synced vyom-hub memories into systemInstruction, feeds synced mobile+PC chat history,
  * and exposes save_memory, delete_memory, and control_pc tools.
  */
-class VyomHubAssistantEngine {
+class VyomHubAssistantEngine(
+    private val textSlotPlanProvider: () -> com.example.voice.SlotExecutionPlan? = { null },
+) {
 
     private val saveMemoryTool = FunctionDeclaration(
         name = "save_memory",
@@ -216,49 +216,42 @@ class VyomHubAssistantEngine {
         val sys = buildSystemInstruction(memories, pcOnline)
         val (chatHistory, effectivePrompt) = normalizeHistoryAndPrompt(history, prompt)
 
-        return try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                runToolLoop(
-                    model = createModel(PRIMARY_MODEL, ThinkingLevel.LOW, sys),
-                    history = chatHistory,
-                    prompt = effectivePrompt,
-                    onSaveMemory = onSaveMemory,
-                    onDeleteMemory = onDeleteMemory,
-                    onControlPc = onControlPc,
-                    onToolStatus = onToolStatus,
-                )
-            }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; falling back to $FALLBACK_MODEL", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                runToolLoop(
-                    model = createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, sys),
-                    history = chatHistory,
-                    prompt = effectivePrompt,
-                    onSaveMemory = onSaveMemory,
-                    onDeleteMemory = onDeleteMemory,
-                    onControlPc = onControlPc,
-                    onToolStatus = onToolStatus,
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientFailure(e)) throw e
-            Log.w(TAG, "Primary model hit transient error; falling back to $FALLBACK_MODEL", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                runToolLoop(
-                    model = createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, sys),
-                    history = chatHistory,
-                    prompt = effectivePrompt,
-                    onSaveMemory = onSaveMemory,
-                    onDeleteMemory = onDeleteMemory,
-                    onControlPc = onControlPc,
-                    onToolStatus = onToolStatus,
-                )
+        val slotPlan = textSlotPlanProvider()
+            ?: throw IllegalStateException(
+                com.example.voice.GeminiModelSelector.missingSelectionPrompt(com.example.voice.ModelWorkSlot.TEXT),
+            )
+        val candidates = listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
+        var lastError: Throwable? = null
+
+        for ((index, modelId) in candidates.withIndex()) {
+            val isFallback = index > 0
+            val timeoutMs = if (isFallback) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+            val thinkingLevel = if (isFallback) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
+            try {
+                return withTimeout(timeoutMs) {
+                    runToolLoop(
+                        model = createModel(modelId, thinkingLevel, sys),
+                        history = chatHistory,
+                        prompt = effectivePrompt,
+                        onSaveMemory = onSaveMemory,
+                        onDeleteMemory = onDeleteMemory,
+                        onControlPc = onControlPc,
+                        onToolStatus = onToolStatus,
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                lastError = e
+                Log.w(TAG, "Hub Text model '$modelId' timed out; trying same-slot fallback", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (!isTransientFailure(e)) throw e
+                Log.w(TAG, "Hub Text model '$modelId' hit transient error; trying same-slot fallback", e)
             }
         }
+        throw lastError ?: IllegalStateException("All Text slot models failed in VYOM Hub.")
     }
 
     private suspend fun runToolLoop(

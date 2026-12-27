@@ -73,6 +73,7 @@ class VyomConnectorDispatcher(
         rawUtterance: String,
         skipSendConfirm: Boolean,
     ): String? {
+        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) return null
         if (skipSendConfirm) return null
         val servers = uiStateProvider().connectorsSnapshot.mcpServers
         val mcpMatch = McpPreferenceStore.findMentionedServer(
@@ -90,6 +91,7 @@ class VyomConnectorDispatcher(
         searchPrompt: String,
         effectiveRouting: ApiRoutingResult,
     ): Boolean {
+        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) return false
         val query = decision.connectorQuery.ifBlank { searchPrompt }
         val googleId = GoogleConnectorId.fromWireKey(decision.connectorId)
         val appId = AppConnectorId.fromWireKey(decision.connectorId)

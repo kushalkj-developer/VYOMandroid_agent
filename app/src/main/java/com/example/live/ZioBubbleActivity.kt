@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.MainActivity
+import com.example.ui.components.FormattedReplyContent
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.LocalOrbPalette
@@ -204,10 +205,11 @@ private fun BubbleCompactHud(
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = palette.accent,
                     )
-                    Text(
+                    FormattedReplyContent(
                         text = msg.text.ifBlank { "..." },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White,
+                        textColor = Color.White,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        testTagPrefix = "bubble_msg_${msg.id}",
                     )
                 }
             }

@@ -59,6 +59,7 @@ class ZioAccessibilityService : AccessibilityService() {
     private var focusOverlayAttached = false
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var focusObserveJob: Job? = null
+    private var foregroundObserveJob: Job? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -79,6 +80,12 @@ class ZioAccessibilityService : AccessibilityService() {
                 if (!st.active || st.blockedOverlayPackage == null) {
                     detachFocusGuardOverlay()
                 }
+            }
+        }
+        foregroundObserveJob?.cancel()
+        foregroundObserveJob = serviceScope.launch {
+            VyomForegroundTracker.isInForeground.collectLatest {
+                refreshAgentCursor()
             }
         }
     }
@@ -108,17 +115,28 @@ class ZioAccessibilityService : AccessibilityService() {
         } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val now = System.currentTimeMillis()
             val pkg = event.packageName?.toString().orEmpty()
-            if (now - lastContentEventMs >= 100L) {
-                lastContentEventMs = now
-                ScreenControlBus.emitWindowChange(
-                    WindowChangeSnapshot(
-                        packageName = pkg,
-                        className = event.className?.toString().orEmpty(),
-                        eventType = type,
-                    ),
-                )
-            }
+            lastContentEventMs = now
+            ScreenControlBus.emitWindowChange(
+                WindowChangeSnapshot(
+                    packageName = pkg,
+                    className = event.className?.toString().orEmpty(),
+                    eventType = type,
+                    timestampMillis = now,
+                ),
+            )
             maybeAutoSkipYouTubeAd(pkg, now)
+        } else if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            val now = System.currentTimeMillis()
+            val pkg = event.packageName?.toString().orEmpty()
+            lastContentEventMs = now
+            ScreenControlBus.emitWindowChange(
+                WindowChangeSnapshot(
+                    packageName = pkg,
+                    className = event.className?.toString().orEmpty(),
+                    eventType = type,
+                    timestampMillis = now,
+                ),
+            )
         }
     }
 
@@ -156,6 +174,7 @@ class ZioAccessibilityService : AccessibilityService() {
         permissionOverlayWindow?.hide()
         permissionOverlayWindow = null
         focusObserveJob?.cancel()
+        foregroundObserveJob?.cancel()
         serviceScope.cancel()
         detachOverlayView()
         ScreenControlBus.detachService(this)
@@ -203,7 +222,10 @@ class ZioAccessibilityService : AccessibilityService() {
     }
 
     private fun syncPermissionOverlay(cursorState: AgentCursorState) {
-        if (cursorState.permissionPrompt != null && !cursorState.airMouseOwnsReticle) {
+        if (cursorState.permissionPrompt != null &&
+            !cursorState.airMouseOwnsReticle &&
+            !VyomForegroundTracker.isInForeground.value
+        ) {
             val win = permissionOverlayWindow
                 ?: CursorPermissionOverlayWindow(this).also { permissionOverlayWindow = it }
             win.sync(cursorState)
@@ -455,6 +477,13 @@ class ZioAccessibilityService : AccessibilityService() {
                     focused = node.isFocused,
                     parentClickable = parentClickable,
                     nearSearchIcon = siblingSearchHint,
+                    nodeHash = UiNodeSnapshot.computeHash(
+                        id = idKey,
+                        res = viewId,
+                        bounds = "${rect.left},${rect.top},${rect.right},${rect.bottom}",
+                        flags = "${node.isClickable || parentClickable},${node.isEditable},${node.isScrollable},${node.isFocused}",
+                        label = text.ifEmpty { desc }.ifEmpty { hint }.trim(),
+                    ),
                 ),
             )
 

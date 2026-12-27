@@ -30,6 +30,7 @@ class AndroidAgentEnvironmentAdapter(
     private val showTapHighlight: Boolean,
     private val visualAppLaunchEnabled: Boolean,
     private val fastDirectAppLaunch: Boolean = true,
+    private val keepCursorPinnedOnExit: () -> Boolean = { false },
     private val onPcDelegate: suspend (action: String, paramsJson: String) -> AgentPcDelegateResult,
     private val onSpeak: (String) -> Unit,
 ) : AgentEnvironmentAdapter {
@@ -51,6 +52,48 @@ class AndroidAgentEnvironmentAdapter(
     override suspend fun observe(): AgentObservationSnapshot = observe(includeScreenshot = true)
 
     override suspend fun observeFast(): AgentObservationSnapshot = observe(includeScreenshot = false)
+
+    override suspend fun awaitScreenChange(
+        beforeObs: AgentObservationSnapshot,
+        planned: AgentPlannedStep,
+        maxWaitMs: Long,
+    ): AgentObservationSnapshot {
+        val deadlineMs = System.currentTimeMillis() + maxWaitMs.coerceAtLeast(150L)
+        var latest = observeFast()
+        fun isReady(snap: AgentObservationSnapshot): Boolean {
+            if (planned.action == AgentActionType.OPEN_APP) {
+                val pkgChanged = snap.packageName.isNotBlank() && snap.packageName != beforeObs.packageName
+                val matchesTarget = planned.appName.isNotBlank() &&
+                    UniversalVisionAgentEngine.packageRoughlyMatchesApp(snap.packageName, planned.appName)
+                val interactiveCount = snap.nodes.count { !it.isPassword && (it.clickable || it.editable) }
+                return (pkgChanged || matchesTarget) && interactiveCount >= 3
+            }
+            return snap.uiSignature != beforeObs.uiSignature
+        }
+        if (isReady(latest)) return latest
+
+        var seq = ScreenControlBus.currentEventSeq()
+        while (true) {
+            if (ScreenControlBus.abortAllRequested) return latest
+            val remaining = deadlineMs - System.currentTimeMillis()
+            if (remaining <= 0L) return latest
+            val ev = ScreenControlBus.awaitNextWindowEvent(sinceSeq = seq, timeoutMs = remaining) ?: return latest
+            seq = ev.seq
+            latest = observeFast()
+            if (isReady(latest)) return latest
+        }
+    }
+
+    override suspend fun clearStagedDraftInPlace(): Boolean {
+        val service = ScreenControlBus.currentService() ?: return false
+        return service.typeText(
+            text = "",
+            append = false,
+            clearOnly = true,
+            preferSearchBox = false,
+            showHighlight = false,
+        ).success
+    }
 
     override suspend fun observe(includeScreenshot: Boolean): AgentObservationSnapshot {
         val service = ScreenControlBus.currentService()
@@ -134,11 +177,12 @@ class AndroidAgentEnvironmentAdapter(
             return fastReply
         }
 
+        val strictJsonPrompt = "Reply ONLY with a single raw JSON action object (or {\"actions\":[...]}). No prose, no markdown.\n\n$prompt"
         val runtimeCtx = runtimeContextProvider()
         return if (bmp != null) {
             val res = assistantRepo.streamVisionReply(
                 bitmap = bmp,
-                prompt = prompt,
+                prompt = strictJsonPrompt,
                 context = runtimeCtx,
                 onAttemptReset = {},
                 onChunk = { _, _ -> },
@@ -146,7 +190,7 @@ class AndroidAgentEnvironmentAdapter(
             res.text
         } else {
             val res = assistantRepo.streamReply(
-                userMessage = prompt,
+                userMessage = strictJsonPrompt,
                 history = emptyList(),
                 context = runtimeCtx,
                 onAttemptReset = {},
@@ -175,8 +219,10 @@ class AndroidAgentEnvironmentAdapter(
             AgentActionType.WAIT -> {
                 val boundedWait = step.waitMs.coerceIn(120L, 1800L)
                 AgentCursorController.showTransientAction("WAIT", autoHideMs = boundedWait + 300L)
-                delay(boundedWait)
-                AgentActionExecResult(true, "Waited ${boundedWait}ms")
+                val seq = ScreenControlBus.currentEventSeq()
+                val event = ScreenControlBus.awaitNextWindowEvent(sinceSeq = seq, timeoutMs = boundedWait)
+                val msg = if (event != null) "Screen updated during wait (${event.packageName})" else "Waited ${boundedWait}ms"
+                AgentActionExecResult(true, msg)
             }
             AgentActionType.DELEGATE_PC,
             AgentActionType.ASK_USER,
@@ -209,8 +255,11 @@ class AndroidAgentEnvironmentAdapter(
     }
 
     override fun onCursorPinChanged(pinned: Boolean, badge: String) {
+        if (!pinned && keepCursorPinnedOnExit()) return
         AgentCursorController.setAgentCursorPinned(pinned, badge)
     }
+
+    override fun shouldKeepCursorPinnedOnExit(): Boolean = keepCursorPinnedOnExit()
 
     override fun onSpeakProgress(message: String) {
         if (message.isNotBlank()) onSpeak(message)
@@ -221,50 +270,53 @@ class AndroidAgentEnvironmentAdapter(
         step: AgentPlannedStep,
         obs: AgentObservationSnapshot,
     ): AgentActionExecResult {
-        val snapshot = latestNodes.firstOrNull { step.nodeId.isNotBlank() && it.id == step.nodeId }
+        val currentPkg = service.currentActivePackage()
+        val freshNodes = service.snapshotUiTree()
+        latestNodes = freshNodes
+
+        if (currentPkg.isNotBlank() && obs.packageName.isNotBlank() && currentPkg != obs.packageName) {
+            return AgentActionExecResult(
+                success = false,
+                outcomeSummary = "App switched ($currentPkg != ${obs.packageName}) before tap; stopping to re-read and re-plan. No blind clicks.",
+                usedFallback = false,
+            )
+        }
+
+        val targetNode = freshNodes.firstOrNull { step.nodeId.isNotBlank() && it.id == step.nodeId }
             ?: if (step.targetLabel.isNotBlank()) {
                 val needle = step.targetLabel.lowercase(Locale.US)
-                latestNodes.firstOrNull { it.primaryLabel.lowercase(Locale.US) == needle }
-                    ?: latestNodes.firstOrNull { it.primaryLabel.lowercase(Locale.US).contains(needle) }
+                freshNodes.firstOrNull { it.primaryLabel.lowercase(Locale.US) == needle }
+                    ?: freshNodes.firstOrNull { it.primaryLabel.lowercase(Locale.US).contains(needle) }
             } else {
                 null
             }
 
-        if (snapshot != null) {
-            AgentCursorController.glideTo(
-                targetX = snapshot.centerX.toFloat(),
-                targetY = snapshot.centerY.toFloat(),
-                badge = step.badge.ifBlank { "TAP" },
-                durationMs = 110L,
-                clickRipple = true,
+        // Before every click or action: verify target node is still the same node that was planned
+        if (targetNode == null) {
+            return AgentActionExecResult(
+                success = false,
+                outcomeSummary = "Target node '${step.targetLabel.ifBlank { step.nodeId }}' disappeared from screen; stopping to re-read and re-plan. No blind clicks.",
+                usedFallback = false,
             )
-            val outcome = service.tapSnapshotNode(snapshot, showHighlight = showTapHighlight)
-            return AgentActionExecResult(outcome.success, outcome.message)
         }
 
-        // Guard coordinate fallback against mid-step screen transitions or popups
-        if (step.normalizedX != null && step.normalizedY != null) {
-            val currentPkg = service.currentActivePackage()
-            val freshNodes = service.snapshotUiTree()
-            val freshMapped = AgentGroundingPolicy.rankAndSelectNodes(
-                rawNodes = freshNodes,
-                screenWidth = obs.screenWidth,
-                screenHeight = obs.screenHeight,
-                limit = AgentGroundingPolicy.DEFAULT_NODE_LIMIT,
+        if (step.expectedNodeHash.isNotBlank() && targetNode.effectiveHash != step.expectedNodeHash) {
+            return AgentActionExecResult(
+                success = false,
+                outcomeSummary = "Target node '${step.targetLabel.ifBlank { step.nodeId }}' changed dynamically (hash mismatch); stopping to re-read and re-plan. No blind clicks.",
+                usedFallback = false,
             )
-            val freshSig = AgentSafetyGuard.buildUiSignature(currentPkg, freshMapped)
-            if (currentPkg != obs.packageName || freshSig != obs.uiSignature) {
-                latestNodes = freshNodes
-                return AgentActionExecResult(
-                    success = false,
-                    outcomeSummary = "Screen changed before fallback tap; re-observing safely.",
-                    usedFallback = true,
-                )
-            }
-            val res = executeTapCoords(service, step, obs, doubleTap = false, longPress = false)
-            return res.copy(usedFallback = true)
         }
-        return AgentActionExecResult(false, "Target node '${step.targetLabel.ifBlank { step.nodeId }}' not found.")
+
+        AgentCursorController.glideTo(
+            targetX = targetNode.centerX.toFloat(),
+            targetY = targetNode.centerY.toFloat(),
+            badge = step.badge.ifBlank { "TAP" },
+            durationMs = 0L,
+            clickRipple = true,
+        )
+        val outcome = service.tapSnapshotNode(targetNode, showHighlight = showTapHighlight)
+        return AgentActionExecResult(outcome.success, outcome.message)
     }
 
     private suspend fun executeTapCoords(
@@ -274,6 +326,27 @@ class AndroidAgentEnvironmentAdapter(
         doubleTap: Boolean,
         longPress: Boolean,
     ): AgentActionExecResult {
+        val currentPkg = service.currentActivePackage()
+        val freshNodes = service.snapshotUiTree()
+        latestNodes = freshNodes
+
+        val freshMapped = AgentGroundingPolicy.rankAndSelectNodes(
+            rawNodes = freshNodes,
+            screenWidth = obs.screenWidth,
+            screenHeight = obs.screenHeight,
+            limit = AgentGroundingPolicy.DEFAULT_NODE_LIMIT,
+        )
+        val freshSig = AgentSafetyGuard.buildUiSignature(currentPkg, freshMapped)
+        if ((currentPkg.isNotBlank() && obs.packageName.isNotBlank() && currentPkg != obs.packageName) ||
+            (freshSig != obs.uiSignature && obs.uiSignature.isNotBlank())
+        ) {
+            return AgentActionExecResult(
+                success = false,
+                outcomeSummary = "Screen state changed before coordinate click; stopping to re-read and re-plan. No blind clicks.",
+                usedFallback = false,
+            )
+        }
+
         val nx = step.normalizedX ?: return AgentActionExecResult(false, "Missing x coordinate.")
         val ny = step.normalizedY ?: return AgentActionExecResult(false, "Missing y coordinate.")
         val px = ((nx / 1000f) * obs.screenWidth).toInt().coerceIn(1, obs.screenWidth - 1)
@@ -282,7 +355,7 @@ class AndroidAgentEnvironmentAdapter(
             targetX = px.toFloat(),
             targetY = py.toFloat(),
             badge = step.badge.ifBlank { "TAP" },
-            durationMs = 110L,
+            durationMs = 0L,
             clickRipple = true,
         )
         val ok = service.tapAt(px, py, doubleTap = doubleTap, longPress = longPress, showHighlight = showTapHighlight)
@@ -298,21 +371,54 @@ class AndroidAgentEnvironmentAdapter(
     ): AgentActionExecResult {
         val text = step.text
         if (text.isBlank()) return AgentActionExecResult(false, "No text provided to type.")
-        val targetNode = latestNodes.firstOrNull { step.nodeId.isNotBlank() && it.id == step.nodeId }
-            ?: latestNodes.firstOrNull { it.editable && !it.isPassword }
+
+        val freshNodes = service.snapshotUiTree()
+        latestNodes = freshNodes
+        val targetNode = freshNodes.firstOrNull { step.nodeId.isNotBlank() && it.id == step.nodeId }
+            ?: if (step.targetLabel.isNotBlank()) {
+                val needle = step.targetLabel.lowercase(Locale.US)
+                freshNodes.firstOrNull { it.primaryLabel.lowercase(Locale.US) == needle }
+                    ?: freshNodes.firstOrNull { it.primaryLabel.lowercase(Locale.US).contains(needle) }
+            } else {
+                freshNodes.firstOrNull { it.editable && !it.isPassword }
+            }
+
+        if (targetNode == null && (step.nodeId.isNotBlank() || step.targetLabel.isNotBlank())) {
+            return AgentActionExecResult(
+                success = false,
+                outcomeSummary = "Target input field '${step.targetLabel.ifBlank { step.nodeId }}' disappeared from screen; stopping to re-read and re-plan. No blind typing.",
+                usedFallback = false,
+            )
+        }
+
+        if (targetNode != null && step.expectedNodeHash.isNotBlank() && targetNode.effectiveHash != step.expectedNodeHash) {
+            return AgentActionExecResult(
+                success = false,
+                outcomeSummary = "Target input field '${step.targetLabel.ifBlank { step.nodeId }}' changed dynamically (hash mismatch); stopping to re-read and re-plan. No blind typing.",
+                usedFallback = false,
+            )
+        }
         if (targetNode != null) {
             AgentCursorController.glideTo(
                 targetX = targetNode.centerX.toFloat(),
                 targetY = targetNode.centerY.toFloat(),
                 badge = "TYPE",
-                durationMs = 95L,
+                durationMs = 0L,
                 typing = true,
             )
-            service.tapSnapshotNode(targetNode, showHighlight = showTapHighlight)
-            // Poll dynamically for IME/SearchView editable readiness (up to 400ms) instead of a blind 55ms sleep.
-            waitForEditableReady(service, preferredNodeId = targetNode.id, timeoutMs = 400L)
+            if (!(targetNode.editable && targetNode.focused)) {
+                val seqBeforeTap = ScreenControlBus.currentEventSeq()
+                service.tapSnapshotNode(targetNode, showHighlight = showTapHighlight)
+                waitForEditableReady(
+                    service = service,
+                    preferredNodeId = targetNode.id,
+                    sinceSeq = seqBeforeTap,
+                    timeoutMs = 300L,
+                )
+            }
         }
         val preferSearch = step.targetLabel.contains("search", ignoreCase = true) || step.submit
+        val seqBeforeType = ScreenControlBus.currentEventSeq()
         val out = service.typeText(
             text = text,
             append = step.appendText,
@@ -337,7 +443,7 @@ class AndroidAgentEnvironmentAdapter(
             usedFallback = true
         }
         if (typedOk && step.submit) {
-            delay(120L)
+            ScreenControlBus.awaitNextWindowEvent(sinceSeq = seqBeforeType, timeoutMs = 150L)
             AgentCursorController.showTransientAction("SUBMIT", typing = true, autoHideMs = 1400L)
             val submitOut = service.submitOrSend(showHighlight = showTapHighlight)
             summary = if (submitOut.success) {
@@ -352,22 +458,23 @@ class AndroidAgentEnvironmentAdapter(
     private suspend fun waitForEditableReady(
         service: ZioAccessibilityService,
         preferredNodeId: String?,
+        sinceSeq: Long,
         timeoutMs: Long,
     ) {
-        val pollMs = 45L
-        var elapsed = 0L
-        while (elapsed < timeoutMs) {
-            delay(pollMs)
-            elapsed += pollMs
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var seq = sinceSeq
+        while (true) {
             val fresh = service.snapshotUiTree()
             if (fresh.isNotEmpty()) {
                 latestNodes = fresh
                 val ready = fresh.any { !it.isPassword && it.editable && (preferredNodeId == null || it.id == preferredNodeId) } ||
                     fresh.any { !it.isPassword && it.editable }
-                if (ready) {
-                    return
-                }
+                if (ready) return
             }
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0L) return
+            val ev = ScreenControlBus.awaitNextWindowEvent(sinceSeq = seq, timeoutMs = remaining) ?: return
+            seq = ev.seq
         }
     }
 
@@ -409,7 +516,7 @@ class AndroidAgentEnvironmentAdapter(
                     endX,
                     endY,
                     badge = "SCROLL ${dir.label}",
-                    durationMs = 160L,
+                    durationMs = 110L,
                 )
             }
             val out = service.scrollScreen(dir, ScrollDistance.NORMAL, showHighlight = showTapHighlight)

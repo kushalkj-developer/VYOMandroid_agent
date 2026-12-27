@@ -1,5 +1,6 @@
 package com.example.agent
 
+import com.example.admin.LocalDeviceCommand
 import com.example.admin.VoiceDeviceCommandHandler
 import com.example.live.LiveMessageSender
 import com.example.system.ConsoleEntryKind
@@ -20,6 +21,8 @@ class VyomCompoundExecutor(
     private val host: VyomTurnHost,
     private val runPcDecision: suspend (ApiRouteDecision, String) -> MultitaskOrchestrator.TaskExecutionResult,
     private val mergedMemoryProvider: () -> List<String>,
+    private val mapApiDeviceCommand: (String, String) -> LocalDeviceCommand? = { _, _ -> null },
+    private val buildDraftSpec: (ApiRouteDecision, Boolean, String) -> AgentDraftSpec? = { _, _, _ -> null },
 ) {
     fun executeCompoundRouting(
         rawUtterance: String,
@@ -61,16 +64,31 @@ class VyomCompoundExecutor(
 
                 ApiRouteDecisionType.ANDROID_CONTROL -> {
                     val goal = decision.androidGoal.ifBlank { decision.intent.ifBlank { rawUtterance } }
-                    val localParsed = VoiceDeviceCommandHandler.parse(
-                        rawUtterance = decision.intent.ifBlank { rawUtterance },
-                        whatsappMacroEnabled = sNow.whatsappMacroEnabled,
-                        youtubeMacroEnabled = sNow.youtubeMacroEnabled,
-                        genericSearchMacroEnabled = sNow.genericAppSearchMacroEnabled,
-                    )
-                    val label = decision.intent.take(28).ifBlank { "Android Action" }
+                    val apiDeviceCmd = mapApiDeviceCommand(decision.deviceCommand, decision.deviceParam)
+                    val openOnlyAppCmd = if (decision.actionType == "OPEN_APP" &&
+                        decision.appName.isNotBlank() &&
+                        decision.target.isBlank() &&
+                        decision.text.isBlank() &&
+                        decision.androidGoal.isBlank() &&
+                        !decision.permissionNeeded
+                    ) {
+                        LocalDeviceCommand.OpenApp(decision.appName)
+                    } else null
+                    val localParsed = apiDeviceCmd ?: openOnlyAppCmd ?: if (!effectiveRouting.usedApi) {
+                        VoiceDeviceCommandHandler.parse(
+                            rawUtterance = decision.intent.ifBlank { rawUtterance },
+                            whatsappMacroEnabled = sNow.whatsappMacroEnabled,
+                            youtubeMacroEnabled = sNow.youtubeMacroEnabled,
+                            genericSearchMacroEnabled = sNow.genericAppSearchMacroEnabled,
+                        )
+                    } else null
+                    val label = decision.intent.take(28).ifBlank { decision.appName.ifBlank { "Android Action" } }
                     val done = CompletableDeferred<MultitaskOrchestrator.TaskExecutionResult>()
                     stepDeferreds += label to done
-                    if (localParsed != null && host.isSkillEnabledForCommand(localParsed) && decision.androidGoal.isBlank()) {
+                    if (localParsed != null && host.isSkillEnabledForCommand(localParsed) &&
+                        decision.androidGoal.isBlank() &&
+                        decision.actionType !in setOf("DRAFT_AND_SEND", "UI_AUTOMATION")
+                    ) {
                         host.missionCoordinator.orchestrator.enqueueTask(
                             title = label,
                             originalUtterance = decision.intent.ifBlank { rawUtterance },
@@ -81,12 +99,18 @@ class VyomCompoundExecutor(
                                 .also { done.complete(it) }
                         }
                     } else {
+                        val draftSpec = buildDraftSpec(decision, effectiveRouting.requiresSendConfirmation, goal)
+                        val fastApp = decision.appName.ifBlank {
+                            AgentSafetyGuard.extractFastLaunchAppFromGoal(goal).orEmpty()
+                        }.ifBlank { null }
                         host.missionCoordinator.startMission(
                             goal = goal,
                             isPcInitiated = false,
-                            queueTitle = goal.take(30),
-                            fallbackAppName = AgentSafetyGuard.extractFastLaunchAppFromGoal(goal),
+                            queueTitle = (fastApp ?: goal).take(30),
+                            fallbackAppName = fastApp,
+                            fallbackSearchQuery = decision.target.takeIf { it.isNotBlank() },
                             verifyGoal = effectiveRouting.verifyGoal,
+                            draftSpec = draftSpec,
                             onCompleted = { done.complete(it) },
                         )
                     }
@@ -174,7 +198,7 @@ class VyomCompoundExecutor(
                                 onAttemptReset = {},
                                 onChunk = { _, _ -> },
                             )
-                            val reply = SpeechTextChunker.cleanForSpeech(res.text.trim())
+                            val reply = res.text.trim('\r', '\n')
                             if (reply.isNotBlank()) {
                                 host.speakLocalReply(reply, host.currentUiState().settings.autoListenAfterReply)
                             }

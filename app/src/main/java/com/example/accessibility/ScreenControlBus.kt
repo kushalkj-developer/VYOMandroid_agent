@@ -9,13 +9,17 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicLong
 
 data class WindowChangeSnapshot(
     val packageName: String,
     val className: String,
     val eventType: Int,
     val timestampMillis: Long = System.currentTimeMillis(),
+    val seq: Long = 0L,
 )
 
 /**
@@ -24,6 +28,7 @@ data class WindowChangeSnapshot(
 object ScreenControlBus {
 
     private var serviceRef: WeakReference<ZioAccessibilityService>? = null
+    private val eventSeq = AtomicLong(0L)
 
     private val _serviceConnected = MutableStateFlow(false)
     val serviceConnected: StateFlow<Boolean> = _serviceConnected.asStateFlow()
@@ -73,11 +78,27 @@ object ScreenControlBus {
         AgentCursorController.loadPrefs(context)
     }
 
+    fun currentEventSeq(): Long = eventSeq.get()
+
     fun emitWindowChange(snapshot: WindowChangeSnapshot) {
+        val nextSeq = eventSeq.incrementAndGet()
         if (snapshot.packageName.isNotBlank()) {
             lastWindowPackage = snapshot.packageName
         }
-        _windowChanges.tryEmit(snapshot)
+        _windowChanges.tryEmit(snapshot.copy(seq = nextSeq))
+    }
+
+    suspend fun awaitNextWindowEvent(
+        sinceSeq: Long,
+        timeoutMs: Long,
+        predicate: (WindowChangeSnapshot) -> Boolean = { true },
+    ): WindowChangeSnapshot? {
+        if (timeoutMs <= 0L) return null
+        return withTimeoutOrNull(timeoutMs) {
+            windowChanges.first { snap ->
+                snap.seq > sinceSeq && predicate(snap)
+            }
+        }
     }
 
     fun attachService(service: ZioAccessibilityService) {

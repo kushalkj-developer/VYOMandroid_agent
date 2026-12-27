@@ -59,6 +59,7 @@ data class UiNodeSnapshot(
     val focused: Boolean = false,
     val parentClickable: Boolean = false,
     val nearSearchIcon: Boolean = false,
+    val nodeHash: String = "",
 ) {
     val centerX: Int get() = (boundsLeft + boundsRight) / 2
     val centerY: Int get() = (boundsTop + boundsBottom) / 2
@@ -70,7 +71,37 @@ data class UiNodeSnapshot(
         get() = text.trim()
             .ifEmpty { contentDescription.trim() }
             .ifEmpty { hintText.trim() }
+
+    val effectiveHash: String
+        get() = if (nodeHash.isNotBlank()) nodeHash else computeHash(
+            id = id,
+            res = viewIdResourceName,
+            bounds = "$boundsLeft,$boundsTop,$boundsRight,$boundsBottom",
+            flags = "${clickable || parentClickable},$editable,$scrollable,$focused",
+            label = primaryLabel,
+        )
+
+    companion object {
+        fun computeHash(id: String, res: String, bounds: String, flags: String, label: String): String {
+            val sig = "$id|$res|$bounds|$flags|$label"
+            var h = 1125899906842597L
+            for (ch in sig) {
+                h = 31L * h + ch.code
+            }
+            return (h and 0xFFFFFFFFFFFFL).toString(16)
+        }
+    }
 }
+
+/**
+ * Thrown or reported when a target node's cryptographic hash changed between observation and execution.
+ */
+class StaleNodeAccessException(
+    val nodeId: String,
+    val expectedHash: String,
+    val actualHash: String?,
+    message: String = "Stale node access on '$nodeId': expected hash '$expectedHash' but found '$actualHash'",
+) : IllegalStateException(message)
 
 data class NumberedOverlayBadge(
     val number: Int,

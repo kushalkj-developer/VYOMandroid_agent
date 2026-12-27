@@ -1,6 +1,9 @@
 package com.example.agent
 
 import com.example.accessibility.AgentCursorController
+import com.example.accessibility.GlobalNavTarget
+import com.example.accessibility.ScreenAutomationCommand
+import com.example.admin.LocalDeviceCommand
 import com.example.admin.VoiceDeviceCommandHandler
 import com.example.hub.VyomCommandRegistry
 import com.example.live.LiveMessageSender
@@ -8,6 +11,7 @@ import com.example.macro.CustomAppMacrosCodec
 import com.example.system.ConsoleEntryKind
 import com.example.system.JarvisRoutinesCodec
 import com.example.system.RespectEtiquetteEngine
+import com.example.system.SettingsPanelTarget
 import com.example.voice.EpisodicCategory
 import com.example.voice.PipelineStage
 import com.example.voice.QueryRoute
@@ -27,6 +31,8 @@ class VyomPlanExecutor(
         host = host,
         runPcDecision = ::runPcDecisionSuspend,
         mergedMemoryProvider = ::buildMergedMemoryList,
+        mapApiDeviceCommand = ::mapApiDeviceCommand,
+        buildDraftSpec = ::buildDraftSpecForDecision,
     )
 
     fun buildMergedMemoryList(): List<String> {
@@ -36,6 +42,89 @@ class VyomPlanExecutor(
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
+    }
+
+    private fun shouldDraftInAppBeforeConfirm(routing: ApiRoutingResult): Boolean {
+        return routing.decisions.any { d ->
+            d.route == ApiRouteDecisionType.ANDROID_CONTROL && (
+                d.actionType in setOf("DRAFT_AND_SEND", "UI_AUTOMATION", "OPEN_APP") ||
+                    d.appName.isNotBlank() ||
+                    d.androidGoal.isNotBlank()
+                )
+        }
+    }
+
+    private fun buildDraftSpecForDecision(
+        decision: ApiRouteDecision,
+        routingRequirePermission: Boolean,
+        fallbackGoal: String,
+    ): AgentDraftSpec? {
+        val requirePerm = decision.permissionNeeded ||
+            routingRequirePermission ||
+            decision.actionType == "DRAFT_AND_SEND"
+        val app = decision.appName.ifBlank {
+            AgentSafetyGuard.extractFastLaunchAppFromGoal(fallbackGoal).orEmpty()
+        }
+        val target = decision.target.trim()
+        val text = decision.text.trim()
+        if (app.isBlank() && target.isBlank() && text.isBlank() && !requirePerm) {
+            return null
+        }
+        return AgentDraftSpec(
+            actionType = decision.actionType.ifBlank {
+                if (requirePerm) "DRAFT_AND_SEND" else "UI_AUTOMATION"
+            },
+            appName = app,
+            expectedTarget = target,
+            draftText = text,
+            requirePermissionBeforeSubmit = requirePerm,
+        )
+    }
+
+    internal fun mapApiDeviceCommand(commandName: String, param: String): LocalDeviceCommand? {
+        val norm = commandName.trim().uppercase(Locale.US)
+        if (norm.isBlank() || norm == "NONE") return null
+        val p = param.trim()
+        return when (norm) {
+            "TORCH_ON" -> LocalDeviceCommand.SetTorch(true)
+            "TORCH_OFF" -> LocalDeviceCommand.SetTorch(false)
+            "TORCH_TOGGLE" -> LocalDeviceCommand.ToggleTorch
+            "BATTERY_STATUS" -> LocalDeviceCommand.BatteryStatus
+            "LOCK_DEVICE" -> LocalDeviceCommand.LockDevice
+            "VOLUME_UP" -> LocalDeviceCommand.VolumeUp
+            "VOLUME_DOWN" -> LocalDeviceCommand.VolumeDown
+            "VOLUME_MUTE" -> LocalDeviceCommand.VolumeMute
+            "VOLUME_UNMUTE" -> LocalDeviceCommand.VolumeUnmute
+            "VOLUME_SET" -> p.filter { it.isDigit() }.toIntOrNull()?.let {
+                LocalDeviceCommand.SetVolumePercent(it.coerceIn(0, 100))
+            }
+            "MEDIA_PLAY_PAUSE" -> LocalDeviceCommand.MediaPlayPause
+            "MEDIA_NEXT" -> LocalDeviceCommand.MediaNext
+            "MEDIA_PREVIOUS" -> LocalDeviceCommand.MediaPrevious
+            "SCREENSHOT" -> LocalDeviceCommand.ScreenAutomation(ScreenAutomationCommand.GlobalNav(GlobalNavTarget.TAKE_SCREENSHOT))
+            "BACK" -> LocalDeviceCommand.ScreenAutomation(ScreenAutomationCommand.GlobalNav(GlobalNavTarget.BACK))
+            "HOME" -> LocalDeviceCommand.ScreenAutomation(ScreenAutomationCommand.GlobalNav(GlobalNavTarget.HOME))
+            "RECENTS" -> LocalDeviceCommand.ScreenAutomation(ScreenAutomationCommand.GlobalNav(GlobalNavTarget.RECENTS))
+            "TIME_NOW" -> LocalDeviceCommand.TimeNow
+            "DATE_NOW" -> LocalDeviceCommand.DateNow
+            "WIFI_SETTINGS" -> LocalDeviceCommand.OpenWifiSettings
+            "BLUETOOTH_SETTINGS" -> LocalDeviceCommand.OpenBluetoothSettings
+            "APP_SETTINGS" -> LocalDeviceCommand.OpenAndroidSettings(SettingsPanelTarget.MAIN)
+            "TIMER" -> p.filter { it.isDigit() }.toIntOrNull()?.takeIf { it > 0 }?.let { secs ->
+                LocalDeviceCommand.SetTimer(durationSeconds = secs)
+            }
+            "ALARM" -> {
+                val match = Regex("""(\d{1,2})[:.](\d{2})""").find(p)
+                if (match != null) {
+                    val h = match.groupValues[1].toIntOrNull()?.coerceIn(0, 23) ?: 7
+                    val m = match.groupValues[2].toIntOrNull()?.coerceIn(0, 59) ?: 0
+                    LocalDeviceCommand.SetAlarm(h, m)
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
     }
 
     fun executeRoutingPlan(
@@ -62,7 +151,7 @@ class VyomPlanExecutor(
             return
         }
 
-        if (!skipSendConfirm && routing.requiresSendConfirmation) {
+        if (!skipSendConfirm && routing.requiresSendConfirmation && !shouldDraftInAppBeforeConfirm(routing)) {
             val verifyPrompt = routing.normalizedConfirmationPrompt(rawUtterance)
             logUserIfNeeded(alreadyLoggedUser, rawUtterance, isVoice, inputKind)
             host.pendingSendConfirmAction = {
@@ -185,7 +274,14 @@ class VyomPlanExecutor(
                 executeSingleMemoryDecision(single, rawUtterance, isVoice, inputKind, alreadyLoggedUser, routeBadge)
 
             ApiRouteDecisionType.ANDROID_CONTROL ->
-                executeSingleAndroidDecision(single, rawUtterance, isVoice, inputKind, alreadyLoggedUser, effectiveRouting.verifyGoal)
+                executeSingleAndroidDecision(
+                    decision = single,
+                    rawUtterance = rawUtterance,
+                    isVoice = isVoice,
+                    inputKind = inputKind,
+                    alreadyLoggedUser = alreadyLoggedUser,
+                    effectiveRouting = effectiveRouting,
+                )
 
             ApiRouteDecisionType.BROWSING -> {
                 val searchPrompt = single.searchQuery.ifBlank { single.intent.ifBlank { rawUtterance } }
@@ -301,11 +397,14 @@ class VyomPlanExecutor(
         isVoice: Boolean,
         inputKind: ConsoleEntryKind,
         alreadyLoggedUser: Boolean,
-        verifyGoal: String,
+        effectiveRouting: ApiRoutingResult,
     ) {
         val state = host.currentUiState()
         val effectiveIntent = decision.intent.ifBlank { rawUtterance }
-        if (state.settings.routinesEnabled) {
+        val verifyGoal = effectiveRouting.verifyGoal
+
+        // Local routine/macro regex matching runs ONLY on offline fallback; online API decisions execute directly.
+        if (!effectiveRouting.usedApi && state.settings.routinesEnabled) {
             val matchedRoutine = JarvisRoutinesCodec.findMatchingRoutine(effectiveIntent, state.routines)
             if (matchedRoutine != null) {
                 logUserIfNeeded(alreadyLoggedUser, rawUtterance, isVoice, inputKind)
@@ -322,65 +421,116 @@ class VyomPlanExecutor(
             }
         }
 
-        if (decision.androidGoal.isNotBlank() || AgenticTaskPlanner.shouldRouteToMultitaskPlanner(effectiveIntent)) {
+        // 1. Direct structured device control from AI API (works in any language)
+        val mappedDeviceCmd = mapApiDeviceCommand(decision.deviceCommand, decision.deviceParam)
+        if (mappedDeviceCmd != null && host.isSkillEnabledForCommand(mappedDeviceCmd)) {
             logUserIfNeeded(alreadyLoggedUser, rawUtterance, isVoice, inputKind)
-            val resolvedDirectGoal = decision.androidGoal.trim()
-            if (resolvedDirectGoal.isNotBlank()) {
-                val fastTargetApp = AgentSafetyGuard.extractFastLaunchAppFromGoal(resolvedDirectGoal)
-                host.speakLocalReply(
-                    "Starting live cursor: ${resolvedDirectGoal.take(40)}",
-                    state.settings.autoListenAfterReply,
-                )
-                host.missionCoordinator.startMission(
-                    goal = resolvedDirectGoal,
-                    isPcInitiated = false,
-                    queueTitle = resolvedDirectGoal.take(30),
-                    fallbackAppName = fastTargetApp,
-                    verifyGoal = verifyGoal,
-                )
-                return
-            }
-
-            val fastPlan = AgenticTaskPlanner.parseFastCompoundPlan(effectiveIntent)
-            val firstSub = fastPlan?.subtasks?.firstOrNull()
-            if (fastPlan != null && fastPlan.subtasks.size > 1) {
-                compoundExecutor.enqueuePlannedSubtasks(
-                    subtasks = fastPlan.subtasks,
-                    verifyGoal = verifyGoal,
-                    thinkingDepth = ThinkingDepth.QUICK,
-                    needsSearchGrounding = false,
-                    acknowledgment = fastPlan.acknowledgment,
-                )
-            } else {
-                val goal = firstSub?.instruction ?: effectiveIntent
-                host.speakLocalReply(
-                    fastPlan?.acknowledgment ?: "Starting live cursor: ${goal.take(40)}",
-                    state.settings.autoListenAfterReply,
-                )
-                host.missionCoordinator.startMission(
-                    goal = goal,
-                    isPcInitiated = false,
-                    queueTitle = firstSub?.title ?: goal.take(30),
-                    fallbackAppName = firstSub?.targetApp?.ifBlank { null }
-                        ?: AgentSafetyGuard.extractFastLaunchAppFromGoal(goal),
-                    fallbackSearchQuery = firstSub?.searchQuery?.ifBlank { null },
-                    verifyGoal = verifyGoal,
-                )
-            }
+            host.executeLocalDeviceCommand(mappedDeviceCmd)
             return
         }
 
-        val sNow = state.settings
-        val localCmd = VoiceDeviceCommandHandler.parse(
-            rawUtterance = effectiveIntent,
-            whatsappMacroEnabled = sNow.whatsappMacroEnabled,
-            youtubeMacroEnabled = sNow.youtubeMacroEnabled,
-            genericSearchMacroEnabled = sNow.genericAppSearchMacroEnabled,
-        )
-        if (localCmd != null && host.isSkillEnabledForCommand(localCmd)) {
+        // 2. Simple OPEN_APP with no target/text/multi-step goal
+        if (decision.actionType == "OPEN_APP" &&
+            decision.appName.isNotBlank() &&
+            decision.target.isBlank() &&
+            decision.text.isBlank() &&
+            decision.androidGoal.isBlank() &&
+            !decision.permissionNeeded
+        ) {
             logUserIfNeeded(alreadyLoggedUser, rawUtterance, isVoice, inputKind)
-            host.executeLocalDeviceCommand(localCmd)
+            host.executeLocalDeviceCommand(LocalDeviceCommand.OpenApp(decision.appName))
             return
+        }
+
+        // 3. Multi-step UI automation / Draft-and-Send across any app
+        val hasStructuredUiGoal = decision.androidGoal.isNotBlank() ||
+            decision.actionType in setOf("DRAFT_AND_SEND", "UI_AUTOMATION") ||
+            (decision.appName.isNotBlank() && (decision.target.isNotBlank() || decision.text.isNotBlank() || decision.permissionNeeded))
+        if (hasStructuredUiGoal || (!effectiveRouting.usedApi && AgenticTaskPlanner.shouldRouteToMultitaskPlanner(effectiveIntent))) {
+            logUserIfNeeded(alreadyLoggedUser, rawUtterance, isVoice, inputKind)
+            val resolvedGoal = decision.androidGoal.trim().ifBlank {
+                buildString {
+                    if (decision.appName.isNotBlank()) append("Open ${decision.appName}. ")
+                    if (decision.target.isNotBlank()) append("Select and verify target ${decision.target}. ")
+                    if (decision.text.isNotBlank()) {
+                        append(
+                            if (decision.permissionNeeded || effectiveRouting.requiresSendConfirmation) {
+                                "Prepare draft '${decision.text}' without sending, then ask permission before sending."
+                            } else {
+                                "Enter '${decision.text}'."
+                            },
+                        )
+                    }
+                    if (isEmpty()) append(effectiveIntent)
+                }.trim()
+            }
+            val draftSpec = buildDraftSpecForDecision(
+                decision = decision,
+                routingRequirePermission = effectiveRouting.requiresSendConfirmation,
+                fallbackGoal = resolvedGoal,
+            )
+            val fastTargetApp = decision.appName.ifBlank {
+                AgentSafetyGuard.extractFastLaunchAppFromGoal(resolvedGoal).orEmpty()
+            }.ifBlank { null }
+
+            if (!effectiveRouting.usedApi && decision.androidGoal.isBlank()) {
+                val fastPlan = AgenticTaskPlanner.parseFastCompoundPlan(effectiveIntent)
+                val firstSub = fastPlan?.subtasks?.firstOrNull()
+                if (fastPlan != null && fastPlan.subtasks.size > 1) {
+                    compoundExecutor.enqueuePlannedSubtasks(
+                        subtasks = fastPlan.subtasks,
+                        verifyGoal = verifyGoal,
+                        thinkingDepth = ThinkingDepth.QUICK,
+                        needsSearchGrounding = false,
+                        acknowledgment = fastPlan.acknowledgment,
+                    )
+                    return
+                } else {
+                    val goal = firstSub?.instruction ?: effectiveIntent
+                    val ack = fastPlan?.acknowledgment ?: "Opening ${fastTargetApp ?: "app"}…"
+                    host.speakLocalReply(ack, state.settings.autoListenAfterReply)
+                    host.missionCoordinator.startMission(
+                        goal = goal,
+                        isPcInitiated = false,
+                        queueTitle = firstSub?.title ?: goal.take(30),
+                        fallbackAppName = fastTargetApp ?: firstSub?.targetApp?.ifBlank { null },
+                        fallbackSearchQuery = firstSub?.searchQuery?.ifBlank { null },
+                        verifyGoal = verifyGoal,
+                        draftSpec = draftSpec,
+                    )
+                    return
+                }
+            }
+
+            val launchAck = effectiveRouting.spokenAcknowledgment.takeIf { it.isNotBlank() }
+                ?: fastTargetApp?.let { "Opening $it…" }
+                ?: "Working on that…"
+            host.speakLocalReply(launchAck, state.settings.autoListenAfterReply)
+            host.missionCoordinator.startMission(
+                goal = resolvedGoal,
+                isPcInitiated = false,
+                queueTitle = (fastTargetApp ?: resolvedGoal).take(30),
+                fallbackAppName = fastTargetApp,
+                fallbackSearchQuery = decision.target.takeIf { it.isNotBlank() },
+                verifyGoal = verifyGoal,
+                draftSpec = draftSpec,
+            )
+            return
+        }
+
+        if (!effectiveRouting.usedApi) {
+            val sNow = state.settings
+            val localCmd = VoiceDeviceCommandHandler.parse(
+                rawUtterance = effectiveIntent,
+                whatsappMacroEnabled = sNow.whatsappMacroEnabled,
+                youtubeMacroEnabled = sNow.youtubeMacroEnabled,
+                genericSearchMacroEnabled = sNow.genericAppSearchMacroEnabled,
+            )
+            if (localCmd != null && host.isSkillEnabledForCommand(localCmd)) {
+                logUserIfNeeded(alreadyLoggedUser, rawUtterance, isVoice, inputKind)
+                host.executeLocalDeviceCommand(localCmd)
+                return
+            }
         }
 
         logUserIfNeeded(alreadyLoggedUser, rawUtterance, isVoice, inputKind)

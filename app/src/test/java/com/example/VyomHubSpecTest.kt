@@ -411,6 +411,7 @@ class VyomHubSpecTest {
                 VyomHubScreen(
                     viewModel = vm,
                     onOpenClassicOrb = {},
+                    isOwnerAccessEnabled = true,
                 )
             }
         }
@@ -576,6 +577,7 @@ class VyomHubSpecTest {
                     onOpenConsole = {},
                     vyomHubState = hubState,
                     onOpenVyomHub = { openedTab = it },
+                    isOwnerAccessEnabled = true,
                 )
             }
         }
@@ -603,6 +605,7 @@ class VyomHubSpecTest {
                     onBack = {},
                     vyomHubViewModel = hubVm,
                     onOpenVyomHub = {},
+                    isOwnerAccessEnabled = true,
                 )
             }
         }
@@ -715,6 +718,7 @@ class VyomHubSpecTest {
                         pendingSyncCount = 3,
                     ),
                     onOpenVyomHub = {},
+                    isOwnerAccessEnabled = true,
                 )
             }
         }

@@ -71,6 +71,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.ui.components.FormattedReplyContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -93,11 +94,13 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.firebase.OwnerFeatureAccess
 import com.example.hub.VyomHubTab
 import com.example.hub.VyomHubUiState
 import com.example.hub.VyomHubViewModel
 import com.example.hub.VyomMessage
 import com.example.hub.VyomSocketState
+import com.example.ui.components.FeatureComingSoonScreen
 import com.example.ui.components.HudAtmosphere
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
@@ -119,7 +122,19 @@ fun VyomHubScreen(
     viewModel: VyomHubViewModel,
     onOpenClassicOrb: () -> Unit,
     modifier: Modifier = Modifier,
+    isOwnerAccessEnabled: Boolean = OwnerFeatureAccess.isOwnerCurrentUser(),
 ) {
+    if (!isOwnerAccessEnabled) {
+        FeatureComingSoonScreen(
+            title = stringResource(R.string.vyom_hub_coming_soon_title),
+            description = stringResource(R.string.vyom_hub_coming_soon_desc),
+            onBack = onOpenClassicOrb,
+            screenTag = "vyom_hub_coming_soon_screen",
+            modifier = modifier,
+        )
+        return
+    }
+
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val palette = LocalOrbPalette.current
@@ -798,10 +813,11 @@ private fun ChatMessageBubble(msg: VyomMessage) {
                         color = TextDim,
                     )
                 }
-                Text(
+                FormattedReplyContent(
                     text = msg.content,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextBody,
+                    textColor = TextBody,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    testTagPrefix = "hub_msg_${msg.id}",
                 )
             }
         }

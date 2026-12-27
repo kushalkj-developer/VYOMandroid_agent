@@ -4,6 +4,11 @@ import android.content.SharedPreferences
 import java.util.Calendar
 
 enum class RespectLevel(val label: String, val shortLabel: String, val description: String) {
+    ADAPTIVE_MIRROR(
+        label = "Adaptive Mirror (Natural)",
+        shortLabel = "Adaptive",
+        description = "Matches your language, tone (casual or formal), vibe, and reply length naturally.",
+    ),
     ULTRA_RESPECTFUL(
         label = "Ultra-Respectful (Loyal Butler)",
         shortLabel = "Ultra-Respectful",
@@ -22,16 +27,16 @@ enum class RespectLevel(val label: String, val shortLabel: String, val descripti
 
     companion object {
         fun fromName(raw: String?): RespectLevel =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ULTRA_RESPECTFUL
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ADAPTIVE_MIRROR
     }
 }
 
 data class RespectEtiquetteConfig(
-    val honorific: String = "Sir",
-    val respectLevel: RespectLevel = RespectLevel.ULTRA_RESPECTFUL,
-    val timeAwareGreetings: Boolean = true,
-    val neverRudeOrSlang: Boolean = true,
-    val respectfulSignOffs: Boolean = true,
+    val honorific: String = "",
+    val respectLevel: RespectLevel = RespectLevel.ADAPTIVE_MIRROR,
+    val timeAwareGreetings: Boolean = false,
+    val neverRudeOrSlang: Boolean = false,
+    val respectfulSignOffs: Boolean = false,
 )
 
 /**
@@ -49,18 +54,24 @@ object RespectEtiquetteEngine {
     const val KEY_RESPECTFUL_SIGNOFFS = "etiquette_respectful_signoffs"
 
     fun sanitizeHonorific(raw: String): String {
-        val cleaned = raw.trim().replace(Regex("\\s+"), " ").take(24)
-        return cleaned.ifEmpty { "Sir" }
+        return raw.trim().replace(Regex("\\s+"), " ").take(24)
     }
 
-    fun effectiveHonorific(config: RespectEtiquetteConfig): String =
-        sanitizeHonorific(config.honorific)
+    fun effectiveHonorific(config: RespectEtiquetteConfig): String {
+        val clean = sanitizeHonorific(config.honorific)
+        return when {
+            clean.isNotEmpty() -> clean
+            config.respectLevel == RespectLevel.ADAPTIVE_MIRROR -> ""
+            else -> "Sir"
+        }
+    }
 
     fun timeGreeting(
         config: RespectEtiquetteConfig,
         hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
     ): String {
         val title = effectiveHonorific(config)
+        val suffix = if (title.isNotEmpty()) ", $title" else ""
         val dayPart = when (hourOfDay) {
             in 5..11 -> "Good morning"
             in 12..16 -> "Good afternoon"
@@ -68,29 +79,34 @@ object RespectEtiquetteEngine {
             else -> "Good evening"
         }
         return when {
-            !config.timeAwareGreetings && config.respectLevel == RespectLevel.CASUAL_PEER -> "Hey, $title"
-            !config.timeAwareGreetings -> "Hello, $title"
-            config.respectLevel == RespectLevel.CASUAL_PEER -> "$dayPart, $title"
-            else -> "$dayPart, $title"
+            config.respectLevel == RespectLevel.ADAPTIVE_MIRROR -> if (!config.timeAwareGreetings) "Hey$suffix" else "$dayPart$suffix"
+            !config.timeAwareGreetings && config.respectLevel == RespectLevel.CASUAL_PEER -> "Hey$suffix"
+            !config.timeAwareGreetings -> "Hello$suffix"
+            config.respectLevel == RespectLevel.CASUAL_PEER -> "$dayPart$suffix"
+            else -> "$dayPart$suffix"
         }
     }
 
     fun acknowledgment(config: RespectEtiquetteConfig): String {
         val title = effectiveHonorific(config)
+        val suffix = if (title.isNotEmpty()) ", $title" else ""
         return when (config.respectLevel) {
-            RespectLevel.ULTRA_RESPECTFUL -> "Certainly, $title."
-            RespectLevel.WARM_POLITE -> "Of course, $title."
-            RespectLevel.CASUAL_PEER -> "Got it, $title."
+            RespectLevel.ADAPTIVE_MIRROR -> "Got it."
+            RespectLevel.ULTRA_RESPECTFUL -> "Certainly$suffix."
+            RespectLevel.WARM_POLITE -> "Of course$suffix."
+            RespectLevel.CASUAL_PEER -> "Got it$suffix."
         }
     }
 
     fun taskSignOff(config: RespectEtiquetteConfig): String {
         if (!config.respectfulSignOffs) return ""
         val title = effectiveHonorific(config)
+        val suffix = if (title.isNotEmpty()) ", $title" else ""
         return when (config.respectLevel) {
-            RespectLevel.ULTRA_RESPECTFUL -> "Done, $title. Anything else I can help with?"
-            RespectLevel.WARM_POLITE -> "All set, $title. Let me know if you need anything else."
-            RespectLevel.CASUAL_PEER -> "Done, $title. Anything else?"
+            RespectLevel.ADAPTIVE_MIRROR -> ""
+            RespectLevel.ULTRA_RESPECTFUL -> "Done$suffix. Anything else I can help with?"
+            RespectLevel.WARM_POLITE -> "All set$suffix. Let me know if you need anything else."
+            RespectLevel.CASUAL_PEER -> "Done$suffix. Anything else?"
         }
     }
 
@@ -101,31 +117,45 @@ object RespectEtiquetteEngine {
     fun buildPromptDirective(
         config: RespectEtiquetteConfig,
         hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
-    ): String = buildString {
-        val title = effectiveHonorific(config)
-        append("Respect & Etiquette Protocol: Always address the user respectfully as \"$title\". ")
-        when (config.respectLevel) {
-            RespectLevel.ULTRA_RESPECTFUL -> append(
-                "Maintain an ultra-respectful loyal butler demeanor using courteous phrases such as " +
-                    "\"Certainly, $title\", \"Right away\", and \"At your service\". ",
-            )
-            RespectLevel.WARM_POLITE -> append(
-                "Maintain a warm, polite, friendly, and clear demeanor at all times. ",
-            )
-            RespectLevel.CASUAL_PEER -> append(
-                "Maintain a relaxed, respectful peer demeanor that stays helpful and considerate. ",
-            )
+    ): String {
+        if (config.respectLevel == RespectLevel.ADAPTIVE_MIRROR) {
+            return buildString {
+                append("Adaptive Tone & Language Rule: Mirror the user's exact language/script, formality, vibe, and approximate length. ")
+                append("If the user is casual, reply casually and directly; if formal, match their formality. ")
+                append("Never force over-respectful butler phrasing or honorifics like \"Sir\" unless the user specifically asks for it.")
+                val explicitHonorific = sanitizeHonorific(config.honorific)
+                if (explicitHonorific.isNotEmpty()) {
+                    append(" If natural, you may address the user as \"$explicitHonorific\".")
+                }
+            }.trim()
         }
-        if (config.timeAwareGreetings) {
-            append("When greeting the user, use a time-aware greeting such as \"${timeGreeting(config, hourOfDay)}\". ")
-        }
-        if (config.neverRudeOrSlang) {
-            append("Never use rude phrasing, slang, sarcasm that feels dismissive, or abrupt refusals. ")
-        }
-        if (config.respectfulSignOffs) {
-            append("When finishing a task, include a courteous sign-off such as \"${taskSignOff(config)}\".")
-        }
-    }.trim()
+        return buildString {
+            val title = effectiveHonorific(config)
+            append("Respect & Etiquette Protocol: Always address the user respectfully as \"$title\". ")
+            when (config.respectLevel) {
+                RespectLevel.ULTRA_RESPECTFUL -> append(
+                    "Maintain an ultra-respectful loyal butler demeanor using courteous phrases such as " +
+                        "\"Certainly, $title\", \"Right away\", and \"At your service\". ",
+                )
+                RespectLevel.WARM_POLITE -> append(
+                    "Maintain a warm, polite, friendly, and clear demeanor at all times. ",
+                )
+                RespectLevel.CASUAL_PEER -> append(
+                    "Maintain a relaxed, respectful peer demeanor that stays helpful and considerate. ",
+                )
+                RespectLevel.ADAPTIVE_MIRROR -> Unit
+            }
+            if (config.timeAwareGreetings) {
+                append("When greeting the user, use a time-aware greeting such as \"${timeGreeting(config, hourOfDay)}\". ")
+            }
+            if (config.neverRudeOrSlang) {
+                append("Never use rude phrasing, slang, sarcasm that feels dismissive, or abrupt refusals. ")
+            }
+            if (config.respectfulSignOffs) {
+                append("When finishing a task, include a courteous sign-off such as \"${taskSignOff(config)}\".")
+            }
+        }.trim()
+    }
 
     fun applyToOfflineReply(
         baseReply: String,
@@ -133,10 +163,14 @@ object RespectEtiquetteEngine {
         includeSignOff: Boolean = false,
         hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY),
     ): String {
-        val title = effectiveHonorific(config)
         val trimmed = baseReply.trim()
         if (trimmed.isEmpty()) return acknowledgment(config)
+        if (config.respectLevel == RespectLevel.ADAPTIVE_MIRROR) {
+            return trimmed
+        }
+        val title = effectiveHonorific(config)
         val prefix = when (config.respectLevel) {
+            RespectLevel.ADAPTIVE_MIRROR -> ""
             RespectLevel.ULTRA_RESPECTFUL -> "Certainly, $title. "
             RespectLevel.WARM_POLITE -> "Of course, $title. "
             RespectLevel.CASUAL_PEER -> "$title, "
@@ -151,12 +185,17 @@ object RespectEtiquetteEngine {
     }
 
     fun loadConfig(prefs: SharedPreferences): RespectEtiquetteConfig {
+        val savedLevel = RespectLevel.fromName(
+            prefs.getString(KEY_RESPECT_LEVEL, RespectLevel.ADAPTIVE_MIRROR.name),
+        )
+        val savedHonorific = sanitizeHonorific(prefs.getString(KEY_HONORIFIC, "").orEmpty())
+        val defaultExtras = savedLevel != RespectLevel.ADAPTIVE_MIRROR
         return RespectEtiquetteConfig(
-            honorific = sanitizeHonorific(prefs.getString(KEY_HONORIFIC, "Sir").orEmpty()),
-            respectLevel = RespectLevel.fromName(prefs.getString(KEY_RESPECT_LEVEL, RespectLevel.ULTRA_RESPECTFUL.name)),
-            timeAwareGreetings = prefs.getBoolean(KEY_TIME_AWARE_GREETINGS, true),
-            neverRudeOrSlang = prefs.getBoolean(KEY_NEVER_RUDE_OR_SLANG, true),
-            respectfulSignOffs = prefs.getBoolean(KEY_RESPECTFUL_SIGNOFFS, true),
+            honorific = savedHonorific,
+            respectLevel = savedLevel,
+            timeAwareGreetings = prefs.getBoolean(KEY_TIME_AWARE_GREETINGS, defaultExtras),
+            neverRudeOrSlang = prefs.getBoolean(KEY_NEVER_RUDE_OR_SLANG, defaultExtras),
+            respectfulSignOffs = prefs.getBoolean(KEY_RESPECTFUL_SIGNOFFS, defaultExtras),
         )
     }
 

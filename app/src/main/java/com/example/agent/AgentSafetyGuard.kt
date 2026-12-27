@@ -227,6 +227,92 @@ object AgentSafetyGuard {
         return null
     }
 
+    fun isSearchOrLookupFieldStep(step: AgentPlannedStep, obs: AgentObservationSnapshot?): Boolean {
+        val matchedNode = resolveMatchedNode(step, obs)
+        val rawResTail = matchedNode?.resourceId
+            ?.substringAfterLast('/')
+            ?.replace(Regex("""([a-z])([A-Z])"""), "$1 $2")
+            ?.replace(Regex("""[_.\-]+"""), " ")
+            ?.trim()
+            .orEmpty()
+        val surface = listOf(step.targetLabel, matchedNode?.label.orEmpty(), rawResTail, step.badge)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        return matchedNode?.nearSearchIcon == true ||
+            SEARCH_FIELD_HINT_REGEX.containsMatchIn(surface)
+    }
+
+    fun isLikelySendOrSubmitAction(step: AgentPlannedStep, obs: AgentObservationSnapshot?): Boolean {
+        if (step.declaredRisk == AgentRiskLevel.HIGH_RISK) return true
+        if (step.action == AgentActionType.TYPE_TEXT) {
+            return step.submit && !isSearchOrLookupFieldStep(step, obs)
+        }
+        if (step.action !in setOf(AgentActionType.TAP_NODE, AgentActionType.TAP_XY, AgentActionType.DOUBLE_TAP_XY)) {
+            return false
+        }
+        val matchedNode = resolveMatchedNode(step, obs)
+        val rawResTail = matchedNode?.resourceId
+            ?.substringAfterLast('/')
+            ?.replace(Regex("""([a-z])([A-Z])"""), "$1 $2")
+            ?.replace(Regex("""[_.\-]+"""), " ")
+            ?.trim()
+            .orEmpty()
+        val surface = listOf(step.targetLabel, matchedNode?.label.orEmpty(), rawResTail, step.badge)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .trim()
+        if (surface.isEmpty()) return false
+        if (isSearchOrLookupFieldStep(step, obs) && !HARD_DESTRUCTIVE_OR_PAYMENT_REGEX.containsMatchIn(surface)) {
+            return false
+        }
+        val submitRegex = Regex(
+            """(?i)\b(?:send|submit|post|publish|confirm|place\s*order|pay|checkout|transfer|delete|reply|forward|bhej|bhejo|bhej\s+do|enviar|envoyer|senden)\b""",
+        )
+        return submitRegex.containsMatchIn(surface) || HIGH_RISK_PHRASE_REGEX.containsMatchIn(surface)
+    }
+
+    /**
+     * General app-agnostic check verifying whether [expectedTarget] is visibly displayed on screen
+     * in a non-search header, conversation title, recipient chip, or profile/view label
+     * (ignoring editable compose/search inputs where typed query text would otherwise self-match).
+     */
+    fun isTargetVerifiedOnScreen(obs: AgentObservationSnapshot, expectedTarget: String): Boolean {
+        val cleanTarget = expectedTarget.trim().lowercase(Locale.US)
+        if (cleanTarget.isEmpty()) return true
+        val tokens = cleanTarget
+            .split(Regex("""[\s,._\-]+"""))
+            .filter { it.length >= 2 }
+            .ifEmpty { listOf(cleanTarget) }
+
+        val verificationNodes = obs.nodes.filter { node ->
+            if (node.isPassword || node.label.isBlank()) return@filter false
+            val resLower = node.resourceId.lowercase(Locale.US)
+            val isSearchField = node.nearSearchIcon || SEARCH_FIELD_HINT_REGEX.containsMatchIn(resLower)
+            if (isSearchField) return@filter false
+            val isRecipientOrHeaderEditable = node.editable && (
+                resLower.contains("recipient") ||
+                    resLower.contains("chip") ||
+                    resLower.contains("contact") ||
+                    resLower.contains("title") ||
+                    resLower.contains("header") ||
+                    resLower.contains("to_")
+                )
+            !node.editable || isRecipientOrHeaderEditable
+        }
+        if (verificationNodes.isEmpty()) return false
+
+        // Prefer single node match (e.g. chat/header/profile title or recipient chip), falling back to combined screen headers.
+        if (verificationNodes.any { node ->
+                val lbl = node.label.lowercase(Locale.US)
+                lbl.contains(cleanTarget) || tokens.all { tok -> lbl.contains(tok) }
+            }
+        ) {
+            return true
+        }
+        val combinedDisplay = verificationNodes.joinToString(" ") { it.label.lowercase(Locale.US) }
+        return tokens.all { tok -> combinedDisplay.contains(tok) }
+    }
+
     private fun isOutboundCommsPackage(packageName: String): Boolean {
         val clean = packageName.trim().lowercase(Locale.US)
         if (clean.isEmpty()) return false
@@ -291,7 +377,7 @@ object AgentSafetyGuard {
     }
 
     private val FAST_OPEN_APP_REGEX = Regex(
-        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)(?:\s*,\s*|\s+and\s+(?:then\s+)?(?:locate|find|tap|click|type|search|ask|check|play|scroll|draft|open|press|go|look|read|compare)|$)""",
+        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)(?:\s*,\s*|\s+and\s+(?:then\s+)?(?:locate|find|tap|click|type|search|ask|check|play|scroll|draft|open|press|go|look|read|compare|do|send|message|reply|post|watch|listen|set|enable|disable|turn|download|install|order|book|buy|call|navigate|show|write|create|add|delete|clear|like|subscribe|follow|comment|share|filter|sort|run|copy|paste|save|upload|skip|pause|resume|switch|select|choose|pick|tell|chat|prompt|generate|translate|summarize|close|swipe|toggle|mute|unmute)|$)""",
     )
 
     private val VISUAL_GOAL_HINT_REGEX = Regex(

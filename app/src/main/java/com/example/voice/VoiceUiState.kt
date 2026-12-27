@@ -159,8 +159,11 @@ data class JarvisSettings(
     val macroStepTimeout: MacroStepTimeoutPreset = MacroStepTimeoutPreset.NORMAL,
     val customAppMacros: List<CustomAppMacro> = emptyList(),
     val apiEngineMode: ApiEngineMode = ApiEngineMode.AUTO_PREFER_KEY,
-    val selectedFastModelId: String = "",
-    val selectedHighModelId: String = "",
+    val selectedTextModelId: String = "",
+    val selectedImageModelId: String = "",
+    val selectedVideoModelId: String = "",
+    val selectedAudioModelId: String = "",
+    val selectedTranscriptionModelId: String = "",
     val activeVoiceName: String = "Puck",
     val favoriteVoices: Set<String> = emptySet(),
     val selectedOfflineVoiceId: String = "",
@@ -216,7 +219,26 @@ data class JarvisSettings(
     val universalVisionAgentMaxSteps: Int = 8,
     val universalVisionAgentConfirmHighRisk: Boolean = true,
     val universalVisionAgentBlockedPackages: Set<String> = DEFAULT_BLOCKED_SENSITIVE_PACKAGES,
-)
+) {
+    fun selectedModelForSlot(slot: ModelWorkSlot): String = when (slot) {
+        ModelWorkSlot.TEXT -> selectedTextModelId
+        ModelWorkSlot.IMAGE_GENERATION -> selectedImageModelId
+        ModelWorkSlot.VIDEO_GENERATION -> selectedVideoModelId
+        ModelWorkSlot.AUDIO -> selectedAudioModelId
+        ModelWorkSlot.TRANSCRIPTION -> selectedTranscriptionModelId
+    }
+
+    fun withModelForSlot(slot: ModelWorkSlot, modelId: String): JarvisSettings = when (slot) {
+        ModelWorkSlot.TEXT -> copy(selectedTextModelId = modelId)
+        ModelWorkSlot.IMAGE_GENERATION -> copy(selectedImageModelId = modelId)
+        ModelWorkSlot.VIDEO_GENERATION -> copy(selectedVideoModelId = modelId)
+        ModelWorkSlot.AUDIO -> copy(selectedAudioModelId = modelId)
+        ModelWorkSlot.TRANSCRIPTION -> copy(selectedTranscriptionModelId = modelId)
+    }
+
+    fun allSlotSelections(): Map<ModelWorkSlot, String> =
+        ModelWorkSlot.entries.associateWith { selectedModelForSlot(it) }
+}
 
 val DEFAULT_BLOCKED_SENSITIVE_PACKAGES: Set<String> = setOf(
     "com.google.android.apps.nbu.paisa.user",
@@ -281,6 +303,7 @@ data class VoiceUiState(
     val requestScreenShareEventId: Int = 0,
     val requestDrivePickerEventId: Int = 0,
     val accessibilityServiceEnabled: Boolean = false,
+    val isAppInForeground: Boolean = true,
     val screenAutomationStepBanner: String = "",
     val pendingSendConfirmationPrompt: String? = null,
     val pendingPlayStoreApp: String? = null,
@@ -290,6 +313,7 @@ data class VoiceUiState(
     val maskedApiKeyPreview: String = "",
     val apiKeyTestStatus: ApiKeyTestStatus = ApiKeyTestStatus.Unset,
     val availableGeminiModels: List<GeminiAvailableModel> = emptyList(),
+    val slotSelectionNotices: Map<ModelWorkSlot, String> = emptyMap(),
     val modelsRefreshLoading: Boolean = false,
     val modelsRefreshError: String? = null,
     val modelsLastRefreshedMillis: Long = 0L,

@@ -262,6 +262,14 @@
     <string name="cloud_status_synced">Cloud sync active — updates automatically</string>
     <string name="cloud_status_loading">Syncing cloud vault…</string>
 
+    <string name="feature_coming_soon_badge">Coming Soon</string>
+    <string name="feature_coming_soon_short">SOON</string>
+    <string name="feature_coming_soon_back_btn">Back to Orb</string>
+    <string name="vyom_hub_coming_soon_title">VYOM Cloud Hub</string>
+    <string name="vyom_hub_coming_soon_desc">VYOM Cloud Hub is coming soon. This feature is currently in private preview.</string>
+    <string name="connectors_coming_soon_title">Connectors</string>
+    <string name="connectors_coming_soon_desc">Google Workspace, app, and MCP connectors are coming soon. This feature is currently in private preview.</string>
+
     <string name="branch_appearance_title">Appearance &amp; Sound FX</string>
     <string name="branch_appearance_desc">Orb themes, auto-crimson lockdown alert, sci-fi chimes &amp; Desk Dock</string>
     <string name="appearance_themes_section">Dynamic Orb Theme</string>
@@ -632,7 +640,7 @@
     <string name="screen_ctrl_autohide_badges_title">Auto-Hide Number Badges</string>
     <string name="screen_ctrl_autohide_badges_desc">Automatically dismiss “Tap [number]” badges right after tapping your selection</string>
     <string name="screen_ctrl_commands_hint">Try saying: “Show numbers”, “Tap 4”, “Tap on search”, “Tap top right”, “Double tap”, “Scroll down”, “Swipe left”, “Search for lofi beats”, “Type On my way and send”, “Go back”, “Open recents”.</string>
-    <string name="home_confirm_send_btn">Confirm Send</string>
+    <string name="home_confirm_send_btn">Allow</string>
     <string name="home_cancel_send_btn">Cancel</string>
 
     <string name="macros_section_title">App Voice Macros</string>
@@ -679,17 +687,28 @@
     <string name="api_engine_status_error">CHECK KEY</string>
     <string name="api_engine_multivoice_note">All 30 Gemini prebuilt voices work with both your personal API key and the built-in AI engine.</string>
     <string name="api_engine_privacy_note">Never logged, never included in transcripts or desktop sync, and cleared instantly when you tap Clear Key.</string>
-    <string name="api_engine_section_models">Live Model Selection &amp; Escalation</string>
-    <string name="api_engine_models_title">Active Model Routing</string>
-    <string name="api_engine_models_desc">Models are fetched dynamically for your API key (only active generateContent models). Simple prompts start on Fast and auto-upgrade to High on failures, heavy tasks, or low-confidence output.</string>
+    <string name="api_engine_section_models">Model Assignment by Task Type</string>
+    <string name="api_engine_models_title">API Model Slots</string>
+    <string name="api_engine_models_desc">Models are loaded directly from your API model list and filtered strictly by capability. Each slot saves independently and falls back only within its own type.</string>
     <string name="api_engine_refresh_models_btn">Refresh Models</string>
     <string name="api_engine_refreshing_models_btn">Refreshing…</string>
-    <string name="api_engine_fast_model_label">Primary / Fast Model</string>
-    <string name="api_engine_fast_model_desc">Everyday questions, voice chat, news, timers &amp; app control</string>
-    <string name="api_engine_high_model_label">High / Reasoning Model</string>
-    <string name="api_engine_high_model_desc">Complex coding, math/physics derivations, deep research &amp; escalation fallback</string>
-    <string name="api_engine_models_empty">Save or enter a Gemini API key and tap Refresh Models to load compatible models.</string>
-    <string name="api_engine_model_unselected">Not selected — tap Refresh Models</string>
+    <string name="api_engine_slot_text_label">Text</string>
+    <string name="api_engine_slot_text_desc">Chat, reasoning, coding, summaries &amp; intent routing</string>
+    <string name="api_engine_slot_image_label">Image Generation</string>
+    <string name="api_engine_slot_image_desc">Creating or editing images from prompts</string>
+    <string name="api_engine_slot_video_label">Video Generation</string>
+    <string name="api_engine_slot_video_desc">Generating videos from text or images</string>
+    <string name="api_engine_slot_audio_label">Audio</string>
+    <string name="api_engine_slot_audio_desc">Neural speech synthesis &amp; native audio output</string>
+    <string name="api_engine_slot_transcription_label">Transcription</string>
+    <string name="api_engine_slot_transcription_desc">Speech-to-text &amp; audio transcription</string>
+    <string name="api_engine_models_empty">Save or enter a Gemini API key and tap Refresh Models to load your API model list.</string>
+    <string name="api_engine_model_unselected">Not selected — choose from API list</string>
+    <string name="api_engine_slot_no_capable_models">No %1$s models were returned by the API for this key.</string>
+    <string name="api_engine_slot_clear_selection">Clear selection</string>
+    <string name="reply_copy_code">Copy</string>
+    <string name="reply_code_copied">Copied</string>
+    <string name="reply_copy_code_cd">Copy code block</string>
     <string name="api_engine_voice_link_title">AI Engine &amp; API Key</string>
     <string name="api_engine_voice_link_desc">Manage manual Gemini API key or switch between Auto, Built-in, and Key Only modes</string>
     <string name="live_voice_style_subtitle">30 Gemini neural voices · automatic offline fallback</string>
@@ -858,8 +877,8 @@
     <string name="agent_mission_title">VISION AGENT</string>
     <string name="agent_mission_pc_badge">PC MISSION</string>
     <string name="agent_mission_step_fmt">STEP %1$d/%2$d</string>
-    <string name="agent_mission_confirm_btn">Allow Action</string>
-    <string name="agent_mission_reject_btn">Deny</string>
+    <string name="agent_mission_confirm_btn">Allow</string>
+    <string name="agent_mission_reject_btn">Cancel</string>
     <string name="agent_mission_stop_btn">STOP</string>
     <string name="agent_mission_dismiss_cd">Dismiss agent mission card</string>
     <string name="agent_settings_status_idle">Status: Ready — say “Run agent to …” or trigger from PC VYOM</string>

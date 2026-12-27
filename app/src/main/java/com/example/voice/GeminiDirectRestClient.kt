@@ -18,6 +18,7 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import kotlin.coroutines.coroutineContext
 
 data class ParsedSseChunk(
@@ -39,6 +40,16 @@ data class DirectTtsAudio(
     val mimeType: String,
 )
 
+data class DirectGeneratedImage(
+    val bytes: ByteArray,
+    val mimeType: String,
+)
+
+data class DirectVideoOperation(
+    val operationName: String,
+    val rawJson: String,
+)
+
 class GeminiDirectApiException(
     val statusCode: Int,
     override val message: String,
@@ -57,13 +68,12 @@ data class ExtendedGeminiVoice(
  * Direct HTTPS REST client for user-supplied Gemini API keys.
  *
  * Keys are transmitted exclusively via the `x-goog-api-key` HTTP header (never in URL query
- * strings or logs) and support SSE streaming, multimodal vision/file inputs, optional Google
- * Search grounding, live key validation, and native prebuilt multi-voice TTS synthesis.
+ * strings or logs) and support dynamic API model discovery plus slot-isolated Text, Image
+ * Generation, Video Generation, Audio (TTS), and Transcription calls.
  */
 object GeminiDirectRestClient {
 
     private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-    const val TTS_MODEL = "gemini-3.1-flash-tts-preview"
 
     suspend fun verifyApiKey(rawKey: String): ApiKeyTestStatus {
         val apiKey = GeminiApiKeyHelper.sanitizeInput(rawKey)
@@ -73,9 +83,9 @@ object GeminiDirectRestClient {
         return fetchAvailableModels(apiKey).fold(
             onSuccess = { models ->
                 val summary = if (models.isNotEmpty()) {
-                    "Key verified · ${models.size} generateContent models available"
+                    "Key verified · ${models.size} API models available across slots"
                 } else {
-                    "Key verified · no compatible generateContent models returned"
+                    "Key verified · no compatible models returned by API"
                 }
                 ApiKeyTestStatus.Valid(summary)
             },
@@ -88,7 +98,9 @@ object GeminiDirectRestClient {
     suspend fun fetchAvailableModels(rawKey: String): Result<List<GeminiAvailableModel>> {
         val apiKey = GeminiApiKeyHelper.sanitizeInput(rawKey)
         if (!GeminiApiKeyHelper.isPlausibleKey(apiKey)) {
-            return Result.failure(GeminiDirectApiException(400, "Enter a valid Gemini API key (at least 20 characters).", isInvalidKey = true))
+            return Result.failure(
+                GeminiDirectApiException(400, "Enter a valid Gemini API key (at least 20 characters).", isInvalidKey = true),
+            )
         }
         return withContext(Dispatchers.IO) {
             val collected = LinkedHashMap<String, GeminiAvailableModel>()
@@ -123,7 +135,7 @@ object GeminiDirectRestClient {
                         }
                         val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
                         parseAvailableModelsJson(body).forEach { model ->
-                            collected.putIfAbsent(model.id, model)
+                            collected.putIfAbsent(model.id.lowercase(Locale.US), model)
                         }
                         pageToken = runCatching {
                             JSONObject(body).optString("nextPageToken", "").takeIf { it.isNotBlank() }
@@ -152,68 +164,71 @@ object GeminiDirectRestClient {
         return try {
             val root = JSONObject(jsonBody)
             val arr = root.optJSONArray("models") ?: return emptyList()
-            buildList {
+            val parsed = buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
                     val rawName = obj.optString("name", "").trim()
                     if (rawName.isEmpty()) continue
-                    val id = rawName.removePrefix("models/").trim()
+                    val id = GeminiModelSelector.normalizeModelId(rawName)
+                    if (id.isEmpty()) continue
 
-                    val methodsArr = obj.optJSONArray("supportedGenerationMethods") ?: continue
-                    val methods = buildList {
-                        for (j in 0 until methodsArr.length()) {
-                            val m = methodsArr.optString(j, "").trim()
-                            if (m.isNotEmpty()) add(m)
-                        }
-                    }
-                    if (!methods.any { it.equals("generateContent", ignoreCase = true) }) continue
+                    val methods = readStringArray(obj.optJSONArray("supportedGenerationMethods"))
+                    if (methods.isEmpty()) continue
 
+                    val inMods = readStringArray(obj.optJSONArray("inputModalities"))
+                    val outMods = readStringArray(obj.optJSONArray("outputModalities"))
                     val desc = obj.optString("description", "").trim()
                     val displayName = obj.optString("displayName", id).trim().ifEmpty { id }
                     val state = obj.optString("state", "").trim()
                     val deprecatedFlag = obj.optBoolean("deprecated", false)
-                    if (deprecatedFlag ||
-                        state.equals("DEPRECATED", ignoreCase = true) ||
-                        state.equals("DISABLED", ignoreCase = true) ||
-                        GeminiModelSelector.isBlockedOrLegacyModel(id, displayName, desc)
+                    val supportsThinking = obj.optBoolean("thinking", false)
+
+                    if (GeminiModelSelector.isUtilityOrDeprecatedModel(
+                            modelId = id,
+                            displayName = displayName,
+                            description = desc,
+                            supportedMethods = methods,
+                            state = state,
+                            deprecatedFlag = deprecatedFlag,
+                        )
                     ) {
                         continue
                     }
 
-                    add(
-                        GeminiAvailableModel(
-                            id = id,
-                            displayName = displayName,
-                            description = desc,
-                            inputTokenLimit = obj.optInt("inputTokenLimit", 0),
-                            outputTokenLimit = obj.optInt("outputTokenLimit", 0),
-                            supportedMethods = methods,
-                        ),
+                    val candidate = GeminiAvailableModel(
+                        id = id,
+                        displayName = displayName,
+                        description = desc,
+                        inputTokenLimit = obj.optInt("inputTokenLimit", 0),
+                        outputTokenLimit = obj.optInt("outputTokenLimit", 0),
+                        supportedMethods = methods,
+                        inputModalities = inMods,
+                        outputModalities = outMods,
+                        supportsThinking = supportsThinking,
                     )
+                    if (GeminiModelSelector.supportedSlotsForModel(candidate).isNotEmpty()) {
+                        add(candidate)
+                    }
                 }
             }
+            GeminiModelSelector.deduplicateModels(parsed)
         } catch (_: Exception) {
             emptyList()
         }
     }
 
-    private fun sortModelsForDisplay(models: List<GeminiAvailableModel>): List<GeminiAvailableModel> {
-        return models.sortedWith(
-            compareByDescending<GeminiAvailableModel> { it.id.startsWith("gemini-", ignoreCase = true) }
-                .thenBy { modelSortRank(it.id) }
-                .thenBy { it.id },
-        )
-    }
-
-    private fun modelSortRank(id: String): Int {
-        val lower = id.lowercase(java.util.Locale.US)
-        return when {
-            lower.contains("3.8") || lower.contains("3.5") || lower.contains("3.1") || lower.contains("3-") -> 0
-            lower.contains("4-hydrogen") || lower.contains("hydrogen") || lower.contains("helium") -> 1
-            lower.contains("2.5") -> 2
-            else -> 3
+    private fun readStringArray(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (j in 0 until arr.length()) {
+                val item = arr.optString(j, "").trim()
+                if (item.isNotEmpty()) add(item)
+            }
         }
     }
+
+    private fun sortModelsForDisplay(models: List<GeminiAvailableModel>): List<GeminiAvailableModel> =
+        GeminiModelSelector.deduplicateModels(models).sortedBy { it.id.lowercase(Locale.US) }
 
     suspend fun streamGenerateContent(
         apiKey: String,
@@ -226,6 +241,7 @@ object GeminiDirectRestClient {
         fileBytes: ByteArray? = null,
         fileMimeType: String? = null,
         useSearchGrounding: Boolean = false,
+        thinkingSupported: Boolean = false,
         readTimeoutMs: Int = 45_000,
         onChunk: (delta: String, accumulated: String, sources: List<GroundingSource>) -> Unit,
     ): DirectStreamResult = withContext(Dispatchers.IO) {
@@ -233,11 +249,11 @@ object GeminiDirectRestClient {
         if (cleanKey.isEmpty()) {
             throw GeminiDirectApiException(401, "No Gemini API key is configured.", isInvalidKey = true)
         }
-        val targetModel = modelName.removePrefix("models/").trim()
+        val targetModel = GeminiModelSelector.normalizeModelId(modelName)
         if (targetModel.isEmpty()) {
-            throw GeminiDirectApiException(400, "No Gemini model is selected.")
+            throw GeminiDirectApiException(400, "No Gemini model is selected for this slot.")
         }
-        if (GeminiModelSelector.isBlockedOrLegacyModel(targetModel)) {
+        if (GeminiModelSelector.isUtilityOrDeprecatedModel(targetModel)) {
             throw GeminiDirectApiException(404, "Model '$targetModel' is deprecated or unavailable.")
         }
 
@@ -251,6 +267,7 @@ object GeminiDirectRestClient {
             fileBytes = fileBytes,
             fileMimeType = fileMimeType,
             useSearchGrounding = useSearchGrounding,
+            thinkingSupported = thinkingSupported,
         )
 
         var conn: HttpURLConnection? = null
@@ -327,9 +344,8 @@ object GeminiDirectRestClient {
     }
 
     /**
-     * Ultra-low-latency structured JSON call for the autonomous mobile agent loop when a
-     * user-supplied Gemini API key is active. Bypasses persona, history, memory, and search
-     * grounding overhead and transmits the key strictly via `x-goog-api-key`.
+     * Ultra-low-latency structured JSON call for the autonomous mobile agent loop using the
+     * user's assigned Text slot model.
      */
     suspend fun generateAgentJsonFast(
         apiKey: String,
@@ -338,12 +354,13 @@ object GeminiDirectRestClient {
         prompt: String,
         attachedBitmap: Bitmap? = null,
         maxOutputTokens: Int = 1024,
+        thinkingSupported: Boolean = false,
         timeoutMs: Int = 8_500,
     ): String? = withContext(Dispatchers.IO) {
         val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
         if (cleanKey.isEmpty()) return@withContext null
-        val targetModel = modelName.removePrefix("models/").trim()
-        if (targetModel.isEmpty() || GeminiModelSelector.isBlockedOrLegacyModel(targetModel)) {
+        val targetModel = GeminiModelSelector.normalizeModelId(modelName)
+        if (targetModel.isEmpty() || GeminiModelSelector.isUtilityOrDeprecatedModel(targetModel)) {
             return@withContext null
         }
 
@@ -353,6 +370,7 @@ object GeminiDirectRestClient {
             prompt = prompt,
             attachedBitmap = attachedBitmap,
             maxOutputTokens = maxOutputTokens,
+            thinkingSupported = thinkingSupported,
         )
 
         var conn: HttpURLConnection? = null
@@ -392,6 +410,7 @@ object GeminiDirectRestClient {
         prompt: String,
         attachedBitmap: Bitmap? = null,
         maxOutputTokens: Int = 1024,
+        thinkingSupported: Boolean = false,
     ): String {
         val currentParts = JSONArray()
         if (attachedBitmap != null) {
@@ -414,15 +433,8 @@ object GeminiDirectRestClient {
             .put("maxOutputTokens", maxOutputTokens.coerceIn(512, 2048))
             .put("temperature", 0.1)
 
-        val lowerModel = modelName.lowercase(java.util.Locale.US)
-        val supportsThinkingLevel = lowerModel.contains("2.5") ||
-            lowerModel.contains("gemini-3") ||
-            lowerModel.contains("gemini-4") ||
-            lowerModel.contains("helium") ||
-            lowerModel.contains("hydrogen") ||
-            lowerModel.contains("thinking")
-        if (supportsThinkingLevel) {
-            val safeLevel = if (lowerModel.contains("flash-lite")) "MINIMAL" else "LOW"
+        if (thinkingSupported) {
+            val safeLevel = if (modelName.contains("flash-lite", ignoreCase = true)) "MINIMAL" else "LOW"
             genConfig.put("thinkingConfig", JSONObject().put("thinkingLevel", safeLevel))
         }
 
@@ -459,25 +471,32 @@ object GeminiDirectRestClient {
                 val text = parts.optJSONObject(i)?.optString("text", "").orEmpty()
                 if (text.isNotEmpty()) sb.append(text)
             }
-            sb.toString().trim().takeIf { it.isNotEmpty() }
+            sb.toString().trim('\r', '\n').takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
             null
         }
     }
 
+    /**
+     * Synthesizes speech using an API-returned model from [ModelWorkSlot.AUDIO].
+     */
     suspend fun synthesizeSpeechAudio(
         apiKey: String,
+        modelName: String,
         text: String,
         voiceName: String,
         timeoutMs: Int = 10_000,
     ): DirectTtsAudio? = withContext(Dispatchers.IO) {
         val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
-        if (cleanKey.isEmpty()) return@withContext null
+        val targetModel = GeminiModelSelector.normalizeModelId(modelName)
+        if (cleanKey.isEmpty() || targetModel.isEmpty() || GeminiModelSelector.isUtilityOrDeprecatedModel(targetModel)) {
+            return@withContext null
+        }
 
         val payload = buildTtsPayloadJson(text = text, voiceName = voiceName)
         var conn: HttpURLConnection? = null
         try {
-            val endpoint = URL("$BASE_URL/$TTS_MODEL:generateContent")
+            val endpoint = URL("$BASE_URL/$targetModel:generateContent")
             conn = (endpoint.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
@@ -503,6 +522,250 @@ object GeminiDirectRestClient {
         }
     }
 
+    /**
+     * Generates an image using an API-returned model from [ModelWorkSlot.IMAGE_GENERATION].
+     */
+    suspend fun generateImage(
+        apiKey: String,
+        model: GeminiAvailableModel,
+        prompt: String,
+        timeoutMs: Int = 45_000,
+    ): DirectGeneratedImage = withContext(Dispatchers.IO) {
+        val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
+        if (cleanKey.isEmpty()) {
+            throw GeminiDirectApiException(401, "No Gemini API key is configured.", isInvalidKey = true)
+        }
+        val targetModel = GeminiModelSelector.normalizeModelId(model.id)
+        if (targetModel.isEmpty() || ModelWorkSlot.IMAGE_GENERATION !in GeminiModelSelector.supportedSlotsForModel(model)) {
+            throw GeminiDirectApiException(400, "Model '$targetModel' does not support Image Generation.")
+        }
+        val usesPredict = model.supportedMethods.any { it.equals("predict", ignoreCase = true) } &&
+            !model.supportedMethods.any { it.equals("generateContent", ignoreCase = true) }
+        val actionSuffix = if (usesPredict) "predict" else "generateContent"
+        val payload = if (usesPredict) {
+            JSONObject()
+                .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
+                .put("parameters", JSONObject().put("sampleCount", 1))
+                .toString()
+        } else {
+            JSONObject()
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
+                    ),
+                )
+                .put(
+                    "generationConfig",
+                    JSONObject().put("responseModalities", JSONArray().put("IMAGE")),
+                )
+                .toString()
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val endpoint = URL("$BASE_URL/$targetModel:$actionSuffix")
+            conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 10_000
+                readTimeout = timeoutMs
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("x-goog-api-key", cleanKey)
+            }
+            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
+                writer.write(payload)
+                writer.flush()
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errBody = runCatching {
+                    conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+                throw GeminiDirectApiException(code, GeminiApiKeyHelper.mapHttpFailure(code, extractErrorMessage(errBody)))
+            }
+            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            parseImageResponse(body)
+                ?: throw GeminiDirectApiException(502, "No image payload returned by '$targetModel'.")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Initiates video generation using an API-returned model from [ModelWorkSlot.VIDEO_GENERATION].
+     */
+    suspend fun generateVideo(
+        apiKey: String,
+        model: GeminiAvailableModel,
+        prompt: String,
+        timeoutMs: Int = 45_000,
+    ): DirectVideoOperation = withContext(Dispatchers.IO) {
+        val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
+        if (cleanKey.isEmpty()) {
+            throw GeminiDirectApiException(401, "No Gemini API key is configured.", isInvalidKey = true)
+        }
+        val targetModel = GeminiModelSelector.normalizeModelId(model.id)
+        if (targetModel.isEmpty() || ModelWorkSlot.VIDEO_GENERATION !in GeminiModelSelector.supportedSlotsForModel(model)) {
+            throw GeminiDirectApiException(400, "Model '$targetModel' does not support Video Generation.")
+        }
+        val actionSuffix = if (model.supportedMethods.any { it.equals("predictLongRunning", ignoreCase = true) }) {
+            "predictLongRunning"
+        } else {
+            "generateContent"
+        }
+        val payload = if (actionSuffix == "predictLongRunning") {
+            JSONObject()
+                .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
+                .toString()
+        } else {
+            JSONObject()
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
+                    ),
+                )
+                .toString()
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val endpoint = URL("$BASE_URL/$targetModel:$actionSuffix")
+            conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 10_000
+                readTimeout = timeoutMs
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("x-goog-api-key", cleanKey)
+            }
+            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
+                writer.write(payload)
+                writer.flush()
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errBody = runCatching {
+                    conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+                throw GeminiDirectApiException(code, GeminiApiKeyHelper.mapHttpFailure(code, extractErrorMessage(errBody)))
+            }
+            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            val opName = runCatching { JSONObject(body).optString("name", "") }.getOrDefault("")
+            DirectVideoOperation(operationName = opName, rawJson = body)
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Transcribes an audio byte payload using an API-returned model from [ModelWorkSlot.TRANSCRIPTION].
+     */
+    suspend fun transcribeAudio(
+        apiKey: String,
+        model: GeminiAvailableModel,
+        audioBytes: ByteArray,
+        audioMimeType: String,
+        prompt: String = "Transcribe this audio accurately, preserving punctuation and speaker turns.",
+        timeoutMs: Int = 35_000,
+    ): String = withContext(Dispatchers.IO) {
+        val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
+        if (cleanKey.isEmpty()) {
+            throw GeminiDirectApiException(401, "No Gemini API key is configured.", isInvalidKey = true)
+        }
+        val targetModel = GeminiModelSelector.normalizeModelId(model.id)
+        if (targetModel.isEmpty() || ModelWorkSlot.TRANSCRIPTION !in GeminiModelSelector.supportedSlotsForModel(model)) {
+            throw GeminiDirectApiException(400, "Model '$targetModel' does not support Transcription.")
+        }
+        val partsArr = JSONArray()
+            .put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", audioMimeType)
+                        .put("data", Base64.encodeToString(audioBytes, Base64.NO_WRAP)),
+                ),
+            )
+            .put(JSONObject().put("text", prompt))
+        val payload = JSONObject()
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", partsArr),
+                ),
+            )
+            .toString()
+
+        var conn: HttpURLConnection? = null
+        try {
+            val endpoint = URL("$BASE_URL/$targetModel:generateContent")
+            conn = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 10_000
+                readTimeout = timeoutMs
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("x-goog-api-key", cleanKey)
+            }
+            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
+                writer.write(payload)
+                writer.flush()
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val errBody = runCatching {
+                    conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()
+                throw GeminiDirectApiException(code, GeminiApiKeyHelper.mapHttpFailure(code, extractErrorMessage(errBody)))
+            }
+            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            extractGenerateContentText(body)
+                ?: throw GeminiDirectApiException(502, "No transcription text returned by '$targetModel'.")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun parseImageResponse(jsonBody: String): DirectGeneratedImage? {
+        return try {
+            val root = JSONObject(jsonBody)
+            val predictions = root.optJSONArray("predictions")
+            if (predictions != null && predictions.length() > 0) {
+                val pred = predictions.optJSONObject(0)
+                val b64 = pred?.optString("bytesBase64Encoded", "").orEmpty()
+                if (b64.isNotBlank()) {
+                    val mime = pred?.optString("mimeType", "image/png").orEmpty().ifBlank { "image/png" }
+                    return DirectGeneratedImage(Base64.decode(b64, Base64.DEFAULT), mime)
+                }
+            }
+            val parts = root.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+                ?: return null
+            for (i in 0 until parts.length()) {
+                val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                val mime = inline.optString("mimeType", "image/png")
+                val dataB64 = inline.optString("data", "")
+                if (dataB64.isNotBlank() && mime.startsWith("image/", ignoreCase = true)) {
+                    val decoded = Base64.decode(dataB64, Base64.DEFAULT)
+                    if (decoded.isNotEmpty()) return DirectGeneratedImage(decoded, mime)
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun buildChatPayloadJson(
         modelName: String,
         thinkingLevel: String,
@@ -513,6 +776,7 @@ object GeminiDirectRestClient {
         fileBytes: ByteArray? = null,
         fileMimeType: String? = null,
         useSearchGrounding: Boolean = false,
+        thinkingSupported: Boolean = false,
     ): String {
         val contentsArr = JSONArray()
         val rawUsable = mutableListOf<Pair<String, JSONArray>>()
@@ -548,7 +812,6 @@ object GeminiDirectRestClient {
             }
             if (partsArr.length() > 0) {
                 if (rawUsable.isNotEmpty() && rawUsable.last().first == role) {
-                    // Collapse consecutive same-role entries by keeping the latest turn.
                     rawUsable[rawUsable.lastIndex] = role to partsArr
                 } else {
                     rawUsable.add(role to partsArr)
@@ -623,16 +886,8 @@ object GeminiDirectRestClient {
             if (useSearchGrounding) {
                 put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
             }
-            // Match thinkingConfig safely to models that support thinkingLevel.
-            val lowerModel = modelName.lowercase(java.util.Locale.US)
-            val supportsThinkingLevel = lowerModel.contains("2.5") ||
-                lowerModel.contains("gemini-3") ||
-                lowerModel.contains("gemini-4") ||
-                lowerModel.contains("helium") ||
-                lowerModel.contains("hydrogen") ||
-                lowerModel.contains("thinking")
-            if (supportsThinkingLevel) {
-                val safeLevel = if (lowerModel.contains("flash-lite")) {
+            if (thinkingSupported) {
+                val safeLevel = if (modelName.contains("flash-lite", ignoreCase = true)) {
                     thinkingLevel
                 } else if (thinkingLevel.equals("MINIMAL", ignoreCase = true)) {
                     "LOW"
@@ -643,7 +898,7 @@ object GeminiDirectRestClient {
                     "generationConfig",
                     JSONObject().put(
                         "thinkingConfig",
-                        JSONObject().put("thinkingLevel", safeLevel.uppercase()),
+                        JSONObject().put("thinkingLevel", safeLevel.uppercase(Locale.US)),
                     ),
                 )
             }
@@ -791,7 +1046,7 @@ object GeminiDirectRestClient {
                     val rawName = obj.optString("name", "")
                     val cleanName = if (rawName.startsWith("voices/")) rawName.removePrefix("voices/") else rawName
                     val displayName = obj.optString("displayName", cleanName)
-                    val gender = obj.optString("gender", "neutral").lowercase(java.util.Locale.US)
+                    val gender = obj.optString("gender", "neutral").lowercase(Locale.US)
                     val accent = obj.optString("accent", obj.optString("naturalness", "standard"))
                     val pitch = obj.optString("pitch", "balanced")
                     val langArr = obj.optJSONArray("languageCodes")

@@ -65,6 +65,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.ui.components.FormattedReplyContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -880,11 +881,20 @@ private fun LiveMessageRow(
                     )
                     .padding(horizontal = 12.dp, vertical = 9.dp),
             ) {
-                Text(
-                    text = if (message.isStreaming && message.text.isBlank()) "…" else message.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (isUser) Color.White else TextBody,
-                )
+                if (message.isStreaming && message.text.isBlank()) {
+                    Text(
+                        text = "…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isUser) Color.White else TextBody,
+                    )
+                } else {
+                    FormattedReplyContent(
+                        text = message.text,
+                        textColor = if (isUser) Color.White else TextBody,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        testTagPrefix = "live_msg_${message.id}",
+                    )
+                }
             }
         }
         if (!isUser && !message.isStreaming && !message.routeBadge.isNullOrBlank()) {

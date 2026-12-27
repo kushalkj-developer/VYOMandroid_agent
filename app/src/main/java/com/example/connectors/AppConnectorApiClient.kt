@@ -178,6 +178,15 @@ object AppConnectorApiClient {
         store: AppConnectorsPreferenceStore,
     ): AppConnectorOutcome {
         val def = item.definition
+        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) {
+            return AppConnectorOutcome(
+                connectorId = def.id,
+                ok = false,
+                isDisabled = true,
+                userMessage = "${def.name} connector is coming soon.",
+                summary = "${def.name} coming soon",
+            )
+        }
         if (!item.connected) {
             return AppConnectorOutcome(
                 connectorId = def.id,

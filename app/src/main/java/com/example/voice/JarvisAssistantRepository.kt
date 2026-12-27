@@ -66,6 +66,9 @@ data class AssistantRuntimeContext(
     val customMasterPrompt: String = "",
     val activeRulesBlock: String = "",
     val generativeHudCardsEnabled: Boolean = true,
+    val accessibilityControlEnabled: Boolean = false,
+    val overlayPermissionGranted: Boolean = false,
+    val visionAgentEnabled: Boolean = true,
 )
 
 data class StreamedAiResult(
@@ -86,10 +89,8 @@ data class StreamedAiResult(
 }
 
 data class ResolvedCustomModelPlan(
-    val fastModel: String,
-    val highModel: String,
-    val otherAvailableModel: String?,
-    val fallbackModels: List<String> = listOfNotNull(otherAvailableModel),
+    val textModel: String,
+    val fallbackModels: List<String> = emptyList(),
 )
 
 data class ModelAttemptFailure(
@@ -230,45 +231,28 @@ object ModelEscalationPolicy {
         return statusCode to message
     }
 
+    fun resolveSlotPlan(
+        slot: ModelWorkSlot,
+        configuredModelId: String,
+        available: List<GeminiAvailableModel>,
+    ): SlotExecutionPlan? = GeminiModelSelector.resolveSlotExecutionPlan(
+        slot = slot,
+        selectedModelId = configuredModelId,
+        apiModels = available,
+    )
+
     fun resolveCustomModels(
-        configuredFast: String,
-        configuredHigh: String,
+        configuredText: String,
         available: List<GeminiAvailableModel>,
     ): ResolvedCustomModelPlan? {
-        val activeAvailable = GeminiModelSelector.filterActiveModels(available)
-        val cleanFast = configuredFast.trim()
-            .takeUnless { GeminiModelSelector.isBlockedOrLegacyModel(it) }
-            .orEmpty()
-        val cleanHigh = configuredHigh.trim()
-            .takeUnless { GeminiModelSelector.isBlockedOrLegacyModel(it) }
-            .orEmpty()
-
-        if (activeAvailable.isNotEmpty()) {
-            val fast = cleanFast.takeIf { id -> id.isNotEmpty() && activeAvailable.any { it.id == id } }
-                ?: GeminiModelSelector.pickDefaultFastModel(activeAvailable)
-                ?: return null
-            val high = cleanHigh.takeIf { id -> id.isNotEmpty() && activeAvailable.any { it.id == id } }
-                ?: GeminiModelSelector.pickDefaultHighModel(activeAvailable)
-                ?: fast
-            val fallbacks = GeminiModelSelector.pickFallbackModels(
-                available = activeAvailable,
-                excludeIds = setOf(fast, high),
-            )
-            return ResolvedCustomModelPlan(
-                fastModel = fast,
-                highModel = high,
-                otherAvailableModel = fallbacks.firstOrNull(),
-                fallbackModels = fallbacks,
-            )
-        }
-        if (cleanFast.isEmpty() && cleanHigh.isEmpty()) return null
-        val fast = cleanFast.ifEmpty { cleanHigh }
-        val high = cleanHigh.ifEmpty { fast }
+        val plan = resolveSlotPlan(
+            slot = ModelWorkSlot.TEXT,
+            configuredModelId = configuredText,
+            available = available,
+        ) ?: return null
         return ResolvedCustomModelPlan(
-            fastModel = fast,
-            highModel = high,
-            otherAvailableModel = null,
-            fallbackModels = emptyList(),
+            textModel = plan.primaryModelId,
+            fallbackModels = plan.sameSlotFallbackIds,
         )
     }
 }
@@ -280,29 +264,39 @@ object ModelEscalationPolicy {
 class JarvisAssistantRepository(
     private val customApiKeyProvider: () -> String? = { null },
     private val engineModeProvider: () -> ApiEngineMode = { ApiEngineMode.AUTO_PREFER_KEY },
-    private val fastModelProvider: () -> String = { "" },
-    private val highModelProvider: () -> String = { "" },
+    private val slotModelProvider: (ModelWorkSlot) -> String = { "" },
     private val availableModelsProvider: () -> List<GeminiAvailableModel> = { emptyList() },
     private val onModelsFetched: (List<GeminiAvailableModel>) -> Unit = {},
 ) {
 
     private var cachedSignature: String? = null
-    private var cachedFastModelName: String = SmartPromptRouter.FAST_MODEL
-    private var cachedHighModelName: String = SmartPromptRouter.COMPLEX_MODEL
+    private var cachedTextModelName: String = ""
     private var cachedFastModel: GenerativeModel? = null
     private var cachedComplexGroundedModel: GenerativeModel? = null
     private var cachedComplexDeepStandardModel: GenerativeModel? = null
     private var cachedComplexStandardModel: GenerativeModel? = null
 
-    private fun resolvedBuiltInFastModelName(): String =
-        fastModelProvider().trim()
-            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
-            ?: SmartPromptRouter.FAST_MODEL
+    fun resolveSlotPlan(slot: ModelWorkSlot): SlotExecutionPlan? =
+        GeminiModelSelector.resolveSlotExecutionPlan(
+            slot = slot,
+            selectedModelId = slotModelProvider(slot),
+            apiModels = availableModelsProvider(),
+        )
 
-    private fun resolvedBuiltInHighModelName(): String =
-        highModelProvider().trim()
-            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
-            ?: SmartPromptRouter.COMPLEX_MODEL
+    private fun requireSlotPlanOrThrow(slot: ModelWorkSlot): SlotExecutionPlan {
+        val selected = slotModelProvider(slot)
+        return GeminiModelSelector.resolveSlotExecutionPlan(
+            slot = slot,
+            selectedModelId = selected,
+            apiModels = availableModelsProvider(),
+        ) ?: throw GeminiDirectApiException(
+            statusCode = 400,
+            message = GeminiModelSelector.missingSelectionPrompt(
+                slot = slot,
+                staleModelId = selected.takeIf { it.isNotBlank() },
+            ),
+        )
+    }
 
     private fun buildConfiguredRoutingDecision(
         rawPrompt: String,
@@ -310,30 +304,13 @@ class JarvisAssistantRepository(
         hasMultimodal: Boolean = false,
         hasFileAttachment: Boolean = false,
     ): RoutingDecision {
-        val useCustom = runCatching { resolveActiveCustomKey() != null }.getOrDefault(false)
-        val activeAvailable = if (useCustom) {
-            GeminiModelSelector.filterActiveModels(availableModelsProvider())
-        } else {
-            emptyList()
-        }
-        val configuredFast = fastModelProvider().trim()
-            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
-        val configuredHigh = highModelProvider().trim()
-            .takeIf { it.isNotEmpty() && !GeminiModelSelector.isBlockedOrLegacyModel(it) }
-
-        val fast = configuredFast
-            ?: (if (useCustom) GeminiModelSelector.pickDefaultFastModel(activeAvailable) else null)
-            ?: SmartPromptRouter.FAST_MODEL
-        val high = configuredHigh
-            ?: (if (useCustom) GeminiModelSelector.pickDefaultHighModel(activeAvailable) else null)
-            ?: SmartPromptRouter.COMPLEX_MODEL
-
+        val plan = resolveSlotPlan(ModelWorkSlot.TEXT)
+        val textModel = plan?.primaryModelId.orEmpty()
         return SmartPromptRouter.route(
             rawPrompt = rawPrompt,
             proModeEnabled = context.proModeEnabled,
             hasMultimodal = hasMultimodal,
-            fastModelName = fast,
-            complexModelName = high,
+            textSlotModelName = textModel,
             hasFileAttachment = hasFileAttachment,
         )
     }
@@ -372,19 +349,41 @@ class JarvisAssistantRepository(
         }
     }
 
+    private fun buildCapabilityTruthBlock(ctx: AssistantRuntimeContext): String = buildString {
+        append(" Device Control Capabilities: ")
+        if (ctx.accessibilityControlEnabled && ctx.visionAgentEnabled) {
+            append(
+                "You DO have real Android OS-level UI automation privileges via VYOM's active Accessibility Service" +
+                    (if (ctx.overlayPermissionGranted) " and Floating Cursor Overlay" else "") +
+                    ". VYOM can open any installed app, inspect screens, tap, type, scroll, prepare drafts, and execute device actions. ",
+            )
+            append(
+                "Never falsely claim that you lack OS privileges or cannot control external apps. " +
+                    "Never claim \"Done\", \"Sent\", or completed for an unexecuted action.",
+            )
+        } else {
+            append(
+                "VYOM Accessibility Screen Control is currently ${if (ctx.accessibilityControlEnabled) "enabled" else "not yet enabled in Android Settings"} " +
+                    "and Floating Overlay permission is ${if (ctx.overlayPermissionGranted) "granted" else "not granted"}. " +
+                    "Never falsely claim you completed an unexecuted device action.",
+            )
+        }
+    }
+
     private fun buildFastSystemInstructionText(ctx: AssistantRuntimeContext): String {
         val toneDirective = when (ctx.tone) {
             AssistantTone.CONCISE ->
-                "Keep spoken answers crisp, direct, and natural in 1 to 3 short sentences."
+                "Match the user's language, tone (casual or formal), vibe, and concise length naturally."
             AssistantTone.TECHNICAL ->
-                "Speak like an analytical engineering co-pilot with clear precision in 2 to 3 sentences."
+                "Match the user's language with clear, concise technical precision."
             AssistantTone.WITTY ->
-                "Keep replies sharp, warm, and subtly witty like a loyal AI butler in 1 to 3 sentences."
+                "Match the user's language with light, natural warmth."
         }
         return buildString {
-            append("You are VYOM. (Zero Input Operator), a fast Android voice assistant. ")
+            append("You are VYOM, an Android AI assistant and operator. ")
             append(toneDirective)
-            append(" Use plain spoken text without markdown asterisks, bullet lists, or code blocks.")
+            append(" Preserve clean structure: when showing code or commands, use properly indented fenced code blocks (```lang ... ```); use natural spacing and lists where helpful.")
+            append(buildCapabilityTruthBlock(ctx))
             append(" If the request requires deep multi-step reasoning, complex coding/math, long-context synthesis, or you cannot answer completely and reliably, respond ONLY with ${ModelEscalationPolicy.ESCALATE_TAG}.")
             if (ctx.etiquetteDirective.isNotBlank()) {
                 append(" [${ctx.etiquetteDirective}]")
@@ -404,13 +403,14 @@ class JarvisAssistantRepository(
 
     private fun buildComplexSystemInstructionText(ctx: AssistantRuntimeContext): String {
         val toneDirective = when (ctx.tone) {
-            AssistantTone.CONCISE -> "Keep every section tight and high-signal without fluff."
-            AssistantTone.TECHNICAL -> "Use rigorous engineering precision, concrete trade-offs, and exact terminology."
-            AssistantTone.WITTY -> "Keep a subtly polished, intelligent butler tone while remaining thoroughly analytical."
+            AssistantTone.CONCISE -> "Match the user's language, formality, and vibe while keeping every section tight and high-signal."
+            AssistantTone.TECHNICAL -> "Match the user's language using rigorous engineering precision, concrete trade-offs, and exact terminology."
+            AssistantTone.WITTY -> "Match the user's language and vibe warmly while remaining thoroughly analytical."
         }
         return buildString {
-            append("You are VYOM. (Zero Input Operator) operating in Deep Reasoning mode inside the VYOM output console. ")
+            append("You are VYOM operating in Deep Reasoning mode inside the VYOM output console. ")
             append(toneDirective)
+            append(buildCapabilityTruthBlock(ctx))
             append(" Break complex problems into clear, numbered, step-by-step sections with concise headings. ")
             append("When coding, provide complete, ready-to-run snippets with brief rationale. ")
             append("When answering up-to-date or research questions, synthesize verified facts cleanly and note any uncertainty. ")
@@ -431,11 +431,10 @@ class JarvisAssistantRepository(
     private fun buildComplexSystemInstruction(ctx: AssistantRuntimeContext): Content =
         content { text(buildComplexSystemInstructionText(ctx)) }
 
-    private fun ensureModels(ctx: AssistantRuntimeContext) {
-        val fastName = resolvedBuiltInFastModelName()
-        val highName = resolvedBuiltInHighModelName()
-        val signature = "${fastName}|${highName}|${ctx.userName}|${ctx.userCity}|${ctx.tone.name}|${ctx.savedNotes.joinToString("||")}|${ctx.recalledMemories.joinToString("||")}|${ctx.rollingSummary}|${ctx.customMasterPrompt}|${ctx.memoryContextBlock}|${ctx.activeRulesBlock}|${ctx.etiquetteDirective}|${ctx.styleDirective}|${ctx.generativeHudCardsEnabled}"
+    private fun ensureModels(ctx: AssistantRuntimeContext, textModelName: String) {
+        val signature = "${textModelName}|${ctx.userName}|${ctx.userCity}|${ctx.tone.name}|${ctx.savedNotes.joinToString("||")}|${ctx.recalledMemories.joinToString("||")}|${ctx.rollingSummary}|${ctx.customMasterPrompt}|${ctx.memoryContextBlock}|${ctx.activeRulesBlock}|${ctx.etiquetteDirective}|${ctx.styleDirective}|${ctx.generativeHudCardsEnabled}|${ctx.accessibilityControlEnabled}|${ctx.overlayPermissionGranted}|${ctx.visionAgentEnabled}"
         if (cachedSignature == signature &&
+            cachedTextModelName == textModelName &&
             cachedFastModel != null &&
             cachedComplexGroundedModel != null &&
             cachedComplexDeepStandardModel != null &&
@@ -447,7 +446,7 @@ class JarvisAssistantRepository(
         val complexSys = buildComplexSystemInstruction(ctx)
 
         cachedFastModel = Firebase.ai.generativeModel(
-            modelName = fastName,
+            modelName = textModelName,
             systemInstruction = fastSys,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
@@ -458,7 +457,7 @@ class JarvisAssistantRepository(
         )
 
         cachedComplexGroundedModel = Firebase.ai.generativeModel(
-            modelName = highName,
+            modelName = textModelName,
             systemInstruction = complexSys,
             tools = listOf(Tool.googleSearch()),
             generationConfig = generationConfig {
@@ -470,7 +469,7 @@ class JarvisAssistantRepository(
         )
 
         cachedComplexDeepStandardModel = Firebase.ai.generativeModel(
-            modelName = highName,
+            modelName = textModelName,
             systemInstruction = complexSys,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
@@ -481,7 +480,7 @@ class JarvisAssistantRepository(
         )
 
         cachedComplexStandardModel = Firebase.ai.generativeModel(
-            modelName = highName,
+            modelName = textModelName,
             systemInstruction = complexSys,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
@@ -491,8 +490,7 @@ class JarvisAssistantRepository(
             requestOptions = RequestOptions(timeoutInMillis = 65_000L),
         )
 
-        cachedFastModelName = fastName
-        cachedHighModelName = highName
+        cachedTextModelName = textModelName
         cachedSignature = signature
     }
 
@@ -542,13 +540,13 @@ class JarvisAssistantRepository(
         onAttemptReset: () -> Unit,
         onChunk: (delta: String, accumulated: String) -> Unit,
     ): StreamedAiResult {
-        var available = GeminiModelSelector.filterActiveModels(availableModelsProvider())
-        if (available.isEmpty()) {
+        var available = GeminiModelSelector.modelsForSlot(availableModelsProvider(), ModelWorkSlot.TEXT)
+        if (availableModelsProvider().isEmpty()) {
             val fetched = GeminiDirectRestClient.fetchAvailableModels(apiKey)
-            val fetchedList = GeminiModelSelector.filterActiveModels(fetched.getOrNull().orEmpty())
+            val fetchedList = GeminiModelSelector.deduplicateModels(fetched.getOrNull().orEmpty())
             if (fetchedList.isNotEmpty()) {
-                available = fetchedList
                 onModelsFetched(fetchedList)
+                available = GeminiModelSelector.modelsForSlot(fetchedList, ModelWorkSlot.TEXT)
             } else {
                 val err = fetched.exceptionOrNull()
                 if (err is GeminiDirectApiException && err.isInvalidKey) {
@@ -557,15 +555,19 @@ class JarvisAssistantRepository(
             }
         }
 
+        val configuredText = slotModelProvider(ModelWorkSlot.TEXT)
         val plan = ModelEscalationPolicy.resolveCustomModels(
-            configuredFast = fastModelProvider(),
-            configuredHigh = highModelProvider(),
+            configuredText = configuredText,
             available = available,
         ) ?: throw GeminiDirectApiException(
-            statusCode = 404,
-            message = "No compatible Gemini models are available for this API key. Tap Refresh Models in Gemini API & Engine settings.",
+            statusCode = 400,
+            message = GeminiModelSelector.missingSelectionPrompt(
+                slot = ModelWorkSlot.TEXT,
+                staleModelId = configuredText.takeIf { it.isNotBlank() },
+            ),
         )
 
+        val modelsById = available.associateBy { it.id.lowercase(java.util.Locale.US) }
         val fastSys = buildFastSystemInstructionText(ctx)
         val complexSys = buildComplexSystemInstructionText(ctx)
 
@@ -578,6 +580,7 @@ class JarvisAssistantRepository(
             onAttemptReset()
             var heldBack = true
             var leakedEscalationTag = false
+            val thinkingSupported = modelsById[attempt.modelName.lowercase(java.util.Locale.US)]?.supportsThinking == true
             withTimeout(attempt.timeoutMs) {
                 GeminiDirectRestClient.streamGenerateContent(
                     apiKey = apiKey,
@@ -590,6 +593,7 @@ class JarvisAssistantRepository(
                     fileBytes = fileBytes,
                     fileMimeType = fileMimeType,
                     useSearchGrounding = attempt.useSearchGrounding,
+                    thinkingSupported = thinkingSupported,
                     readTimeoutMs = attempt.timeoutMs.toInt(),
                     onChunk = { delta, accumulated, _ ->
                         if (!attempt.guardEscalateTag) {
@@ -625,63 +629,48 @@ class JarvisAssistantRepository(
         complexSystemInstruction: String,
         streamInvoker: suspend (DirectAttempt) -> DirectStreamResult,
     ): StreamedAiResult {
-        val fastAttempt = DirectAttempt(
-            modelName = plan.fastModel,
-            route = QueryRoute.FAST,
-            thinkingLevel = "MINIMAL",
-            systemInstruction = fastSystemInstruction,
-            useSearchGrounding = decision.useSearchGrounding,
-            timeoutMs = FAST_PRIMARY_TIMEOUT_MS,
-            wasAutoUpgraded = false,
-            guardEscalateTag = true,
-        )
-        val highAttempt = DirectAttempt(
-            modelName = plan.highModel,
-            route = QueryRoute.COMPLEX,
-            thinkingLevel = decision.thinkingLevelOverride?.uppercase(java.util.Locale.US)
-                ?.takeIf { it in setOf("MINIMAL", "LOW", "MEDIUM", "HIGH") }
-                ?: if (decision.route == QueryRoute.COMPLEX) "HIGH" else "LOW",
-            systemInstruction = complexSystemInstruction,
-            useSearchGrounding = decision.useSearchGrounding,
-            timeoutMs = COMPLEX_PRIMARY_TIMEOUT_MS,
-            wasAutoUpgraded = decision.route == QueryRoute.FAST,
-            guardEscalateTag = false,
-        )
+        val primaryAttempt = if (decision.route == QueryRoute.FAST) {
+            DirectAttempt(
+                modelName = plan.textModel,
+                route = QueryRoute.FAST,
+                thinkingLevel = "MINIMAL",
+                systemInstruction = fastSystemInstruction,
+                useSearchGrounding = decision.useSearchGrounding,
+                timeoutMs = FAST_PRIMARY_TIMEOUT_MS,
+                wasAutoUpgraded = false,
+                guardEscalateTag = false,
+            )
+        } else {
+            DirectAttempt(
+                modelName = plan.textModel,
+                route = QueryRoute.COMPLEX,
+                thinkingLevel = decision.thinkingLevelOverride?.uppercase(java.util.Locale.US)
+                    ?.takeIf { it in setOf("MINIMAL", "LOW", "MEDIUM", "HIGH") }
+                    ?: "HIGH",
+                systemInstruction = complexSystemInstruction,
+                useSearchGrounding = decision.useSearchGrounding,
+                timeoutMs = COMPLEX_PRIMARY_TIMEOUT_MS,
+                wasAutoUpgraded = false,
+                guardEscalateTag = false,
+            )
+        }
 
+        // Strict same-slot fallback only: never invent models and never cross into non-Text slots.
         val orderedAttempts = buildList {
-            if (decision.route == QueryRoute.FAST) {
-                add(fastAttempt to false)
-                if (plan.highModel != plan.fastModel) {
-                    add(highAttempt to false)
-                }
-            } else {
-                add(highAttempt to false)
-                if (plan.fastModel != plan.highModel) {
-                    add(
-                        fastAttempt.copy(
-                            route = QueryRoute.COMPLEX,
-                            thinkingLevel = "LOW",
-                            systemInstruction = complexSystemInstruction,
-                            timeoutMs = COMPLEX_FALLBACK_TIMEOUT_MS,
-                            guardEscalateTag = false,
-                        ) to false,
-                    )
-                }
-            }
-            val alreadyInChain = map { it.first.modelName.lowercase(java.util.Locale.US) }.toSet()
+            add(primaryAttempt to false)
             plan.fallbackModels
-                .filter { it.lowercase(java.util.Locale.US) !in alreadyInChain }
-                .take(2)
+                .filterNot { it.equals(plan.textModel, ignoreCase = true) }
+                .take(3)
                 .forEach { fallbackId ->
                     add(
                         DirectAttempt(
                             modelName = fallbackId,
-                            route = QueryRoute.COMPLEX,
-                            thinkingLevel = "LOW",
-                            systemInstruction = complexSystemInstruction,
+                            route = decision.route,
+                            thinkingLevel = if (decision.route == QueryRoute.FAST) "MINIMAL" else "LOW",
+                            systemInstruction = if (decision.route == QueryRoute.FAST) fastSystemInstruction else complexSystemInstruction,
                             useSearchGrounding = false,
                             timeoutMs = if (decision.route == QueryRoute.FAST) FAST_FALLBACK_TIMEOUT_MS else COMPLEX_FALLBACK_TIMEOUT_MS,
-                            wasAutoUpgraded = decision.route == QueryRoute.FAST,
+                            wasAutoUpgraded = false,
                             guardEscalateTag = false,
                         ) to true,
                     )
@@ -691,27 +680,13 @@ class JarvisAssistantRepository(
         val recordedFailures = mutableListOf<ModelAttemptFailure>()
 
         for ((attempt, isFallback) in orderedAttempts) {
-            if (GeminiModelSelector.isBlockedOrLegacyModel(attempt.modelName)) continue
+            if (GeminiModelSelector.isUtilityOrDeprecatedModel(attempt.modelName)) continue
             try {
                 val res = streamInvoker(attempt)
-                if (attempt.guardEscalateTag &&
-                    ModelEscalationPolicy.shouldEscalateResponse(res.text, res.finishReason)
-                ) {
-                    Log.i(TAG, "Fast model ${attempt.modelName} signaled unreliable/incomplete output; escalating")
-                    recordedFailures.add(
-                        ModelAttemptFailure(
-                            modelName = attempt.modelName,
-                            statusCode = 422,
-                            detail = "Model output was empty or required escalation",
-                            isFallback = isFallback,
-                        ),
-                    )
-                    continue
-                }
                 val cleaned = if (attempt.guardEscalateTag) {
                     ModelEscalationPolicy.stripEscalationTags(res.text)
                 } else {
-                    res.text.trim()
+                    res.text.trim('\r', '\n')
                 }
                 if (cleaned.isNotEmpty()) {
                     val tokens = if (res.totalTokens > 0) {
@@ -775,7 +750,7 @@ class JarvisAssistantRepository(
                         val cleaned = if (attempt.guardEscalateTag) {
                             ModelEscalationPolicy.stripEscalationTags(ungrounded.text)
                         } else {
-                            ungrounded.text.trim()
+                            ungrounded.text.trim('\r', '\n')
                         }
                         if (cleaned.isNotEmpty()) {
                             val tokens = if (ungrounded.totalTokens > 0) {
@@ -871,11 +846,8 @@ class JarvisAssistantRepository(
         onAttemptReset: () -> Unit,
         streamBlock: suspend (GenerativeModel, onChunkMeta: (GenerateContentResponse) -> Unit) -> String,
     ): StreamedAiResult {
-        ensureModels(ctx)
-        val fastModel = cachedFastModel!!
-        val complexGrounded = cachedComplexGroundedModel!!
-        val complexDeepStandard = cachedComplexDeepStandardModel!!
-        val complexStandard = cachedComplexStandardModel!!
+        val textPlan = requireSlotPlanOrThrow(ModelWorkSlot.TEXT)
+        val candidateIds = (listOf(textPlan.primaryModelId) + textPlan.sameSlotFallbackIds).take(4)
 
         val collectedSources = LinkedHashMap<String, GroundingSource>()
         val collectSources: (GenerateContentResponse) -> Unit = { resp ->
@@ -885,78 +857,83 @@ class JarvisAssistantRepository(
         }
 
         val wantsDeepThinking = decision.thinkingLevelOverride.equals("HIGH", ignoreCase = true)
-        val ungroundedComplexModel = if (wantsDeepThinking) complexDeepStandard else complexStandard
-        val ungroundedComplexTimeout = if (wantsDeepThinking) COMPLEX_PRIMARY_TIMEOUT_MS else COMPLEX_UNGROUNDED_TIMEOUT_MS
-
-        val attempts: List<Pair<Triple<GenerativeModel, Long, String>, QueryRoute>> = when {
-            decision.route == QueryRoute.COMPLEX && decision.useSearchGrounding -> listOf(
-                Triple(complexGrounded, COMPLEX_PRIMARY_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
-                Triple(ungroundedComplexModel, ungroundedComplexTimeout, cachedHighModelName) to QueryRoute.COMPLEX,
-                Triple(fastModel, COMPLEX_FALLBACK_TIMEOUT_MS, cachedFastModelName) to QueryRoute.COMPLEX,
-            )
-            decision.route == QueryRoute.COMPLEX -> listOf(
-                Triple(ungroundedComplexModel, ungroundedComplexTimeout, cachedHighModelName) to QueryRoute.COMPLEX,
-                Triple(complexStandard, COMPLEX_UNGROUNDED_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
-                Triple(fastModel, COMPLEX_FALLBACK_TIMEOUT_MS, cachedFastModelName) to QueryRoute.COMPLEX,
-            )
-            else -> listOf(
-                Triple(fastModel, FAST_PRIMARY_TIMEOUT_MS, cachedFastModelName) to QueryRoute.FAST,
-                Triple(complexStandard, FAST_FALLBACK_TIMEOUT_MS, cachedHighModelName) to QueryRoute.COMPLEX,
-            )
-        }
-
         val failures = mutableListOf<ModelAttemptFailure>()
-        attempts.forEachIndexed { idx, (triple, attemptRoute) ->
-            val (model, timeoutMs, modelName) = triple
-            val hasNext = idx < attempts.lastIndex
-            val isFastToHighUpgrade = decision.route == QueryRoute.FAST && idx > 0
-            try {
-                collectedSources.clear()
-                onAttemptReset()
-                val attemptStartMs = android.os.SystemClock.elapsedRealtime()
-                val text = withTimeout(timeoutMs) {
-                    streamBlock(model, collectSources)
+
+        candidateIds.forEachIndexed { idx, modelId ->
+            val isFallback = idx > 0
+            val hasNext = idx < candidateIds.lastIndex
+            ensureModels(ctx, modelId)
+            val modelVariants = when {
+                !isFallback && decision.route == QueryRoute.COMPLEX && decision.useSearchGrounding -> listOf(
+                    Triple(cachedComplexGroundedModel!!, COMPLEX_PRIMARY_TIMEOUT_MS, modelId) to QueryRoute.COMPLEX,
+                    Triple(
+                        if (wantsDeepThinking) cachedComplexDeepStandardModel!! else cachedComplexStandardModel!!,
+                        if (wantsDeepThinking) COMPLEX_PRIMARY_TIMEOUT_MS else COMPLEX_UNGROUNDED_TIMEOUT_MS,
+                        modelId,
+                    ) to QueryRoute.COMPLEX,
+                )
+                !isFallback && decision.route == QueryRoute.COMPLEX -> listOf(
+                    Triple(
+                        if (wantsDeepThinking) cachedComplexDeepStandardModel!! else cachedComplexStandardModel!!,
+                        if (wantsDeepThinking) COMPLEX_PRIMARY_TIMEOUT_MS else COMPLEX_UNGROUNDED_TIMEOUT_MS,
+                        modelId,
+                    ) to QueryRoute.COMPLEX,
+                )
+                decision.route == QueryRoute.COMPLEX -> listOf(
+                    Triple(cachedComplexStandardModel!!, COMPLEX_FALLBACK_TIMEOUT_MS, modelId) to QueryRoute.COMPLEX,
+                )
+                else -> listOf(
+                    Triple(cachedFastModel!!, if (isFallback) FAST_FALLBACK_TIMEOUT_MS else FAST_PRIMARY_TIMEOUT_MS, modelId) to QueryRoute.FAST,
+                )
+            }
+
+            for ((vIdx, pair) in modelVariants.withIndex()) {
+                val (triple, attemptRoute) = pair
+                val (model, timeoutMs, currentModelId) = triple
+                val hasMoreVariants = vIdx < modelVariants.lastIndex || hasNext
+                try {
+                    collectedSources.clear()
+                    onAttemptReset()
+                    val attemptStartMs = android.os.SystemClock.elapsedRealtime()
+                    val text = withTimeout(timeoutMs) {
+                        streamBlock(model, collectSources)
+                    }
+                    val elapsedMs = (android.os.SystemClock.elapsedRealtime() - attemptStartMs).coerceAtLeast(1L)
+                    val cleaned = text.trim('\r', '\n')
+                    if (cleaned.isNotEmpty()) {
+                        val estTokens = ((decision.cleanedPrompt.length + cleaned.length) / 4).coerceAtLeast(1)
+                        return StreamedAiResult(
+                            text = cleaned,
+                            route = attemptRoute,
+                            modelName = currentModelId,
+                            sources = collectedSources.values.take(6),
+                            wasAutoUpgraded = false,
+                            latencyMs = elapsedMs,
+                            totalTokens = estTokens,
+                        )
+                    }
+                    failures.add(ModelAttemptFailure(currentModelId, 204, "Returned empty response", isFallback = isFallback))
+                } catch (e: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    failures.add(ModelAttemptFailure(currentModelId, 408, "Request timed out", isFallback = isFallback))
+                    Log.w(TAG, "Text model '$currentModelId' timed out after ${timeoutMs}ms", e)
+                    if (!hasMoreVariants) {
+                        val (code, msg) = ModelEscalationPolicy.formatFailureBannerMessage(failures)
+                        throw GeminiDirectApiException(code, msg)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (!(isFallback && ModelEscalationPolicy.isModelUnavailableOrDeprecatedError(e))) {
+                        failures.add(ModelAttemptFailure(currentModelId, ModelEscalationPolicy.toAttemptFailure(currentModelId, e, isFallback).statusCode, ModelEscalationPolicy.toAttemptFailure(currentModelId, e, isFallback).detail, isFallback = isFallback))
+                    }
+                    val retryable = isTransientAiFailure(e) || (vIdx == 0 && decision.useSearchGrounding && isSearchToolRejection(e))
+                    if (!hasMoreVariants || !retryable) {
+                        val (code, msg) = ModelEscalationPolicy.formatFailureBannerMessage(failures)
+                        throw GeminiDirectApiException(code, msg)
+                    }
+                    Log.w(TAG, "Text model '$currentModelId' failed transiently; trying next same-slot option", e)
                 }
-                val elapsedMs = (android.os.SystemClock.elapsedRealtime() - attemptStartMs).coerceAtLeast(1L)
-                val cleaned = ModelEscalationPolicy.stripEscalationTags(text)
-                val shouldEscalate = attemptRoute == QueryRoute.FAST &&
-                    hasNext &&
-                    ModelEscalationPolicy.shouldEscalateResponse(text, finishReason = null)
-                if (shouldEscalate) {
-                    Log.i(TAG, "Built-in fast model signaled escalation; upgrading to High")
-                } else {
-                    val estTokens = ((decision.cleanedPrompt.length + cleaned.length) / 4).coerceAtLeast(1)
-                    return StreamedAiResult(
-                        text = cleaned,
-                        route = attemptRoute,
-                        modelName = modelName,
-                        sources = collectedSources.values.take(6),
-                        wasAutoUpgraded = isFastToHighUpgrade,
-                        latencyMs = elapsedMs,
-                        totalTokens = estTokens,
-                    )
-                }
-            } catch (e: TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                failures.add(ModelAttemptFailure(modelName, 408, "Request timed out", isFallback = idx > 0))
-                Log.w(TAG, "Model $modelName timed out after ${timeoutMs}ms (attempt ${idx + 1}/${attempts.size})", e)
-                if (!hasNext) {
-                    val (code, msg) = ModelEscalationPolicy.formatFailureBannerMessage(failures)
-                    throw GeminiDirectApiException(code, msg)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val isFallback = idx > 0
-                if (!(isFallback && ModelEscalationPolicy.isModelUnavailableOrDeprecatedError(e))) {
-                    failures.add(ModelEscalationPolicy.toAttemptFailure(modelName, e, isFallback = isFallback))
-                }
-                val retryable = isTransientAiFailure(e) || (idx == 0 && decision.useSearchGrounding && isSearchToolRejection(e))
-                if (!hasNext || !retryable) {
-                    val (code, msg) = ModelEscalationPolicy.formatFailureBannerMessage(failures)
-                    throw GeminiDirectApiException(code, msg)
-                }
-                Log.w(TAG, "Model $modelName failed transiently (attempt ${idx + 1}/${attempts.size}); trying next route", e)
             }
         }
         val (code, msg) = ModelEscalationPolicy.formatFailureBannerMessage(failures)
@@ -1264,9 +1241,9 @@ class JarvisAssistantRepository(
         "You are VYOM mobile operator agent. Pick the fastest reliable Android UI action " +
             "(or up to 3 safe chained actions via \"actions\":[...]) as raw JSON only. Keep reasoning brief. No markdown."
 
-    private val fastAgentPlannerModel: GenerativeModel by lazy {
+    private fun createFastAgentPlannerModel(modelName: String): GenerativeModel =
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = fastAgentStepSchema
@@ -1280,69 +1257,172 @@ class JarvisAssistantRepository(
                 text(fastAgentSystemPrompt)
             },
         )
-    }
 
     /**
-     * Ultra-low-latency planner call for the autonomous cursor agent loop.
-     * Bypasses persona, memory, history, and search grounding overhead so steps
-     * execute at Operator speed—both for Firebase AI Logic and custom REST API keys.
+     * Ultra-low-latency planner call for the autonomous cursor agent loop using strictly the
+     * [ModelWorkSlot.TEXT] model (and same-slot fallbacks on failure).
      */
     suspend fun planAgentStepFast(
         prompt: String,
         bitmap: Bitmap? = null,
         timeoutMs: Long = 8_500L,
     ): String? {
+        val slotPlan = resolveSlotPlan(ModelWorkSlot.TEXT) ?: return null
+        val textCandidates = listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
         val customKey = try {
             resolveActiveCustomKey()
         } catch (_: Exception) {
             null
         }
         if (customKey != null) {
-            val fastModelId = resolvedBuiltInFastModelName()
-            val restReply = GeminiDirectRestClient.generateAgentJsonFast(
-                apiKey = customKey,
-                modelName = fastModelId,
-                systemInstruction = fastAgentSystemPrompt,
-                prompt = prompt,
-                attachedBitmap = bitmap,
-                maxOutputTokens = 1024,
-                timeoutMs = timeoutMs.toInt().coerceIn(4_000, 15_000),
-            )
-            if (!restReply.isNullOrBlank()) {
-                return restReply
+            val modelsById = availableModelsProvider().associateBy { it.id.lowercase(java.util.Locale.US) }
+            for (modelId in textCandidates) {
+                val thinkingSupported = modelsById[modelId.lowercase(java.util.Locale.US)]?.supportsThinking == true
+                val restReply = GeminiDirectRestClient.generateAgentJsonFast(
+                    apiKey = customKey,
+                    modelName = modelId,
+                    systemInstruction = fastAgentSystemPrompt,
+                    prompt = prompt,
+                    attachedBitmap = bitmap,
+                    maxOutputTokens = 1024,
+                    thinkingSupported = thinkingSupported,
+                    timeoutMs = timeoutMs.toInt().coerceIn(4_000, 15_000),
+                )
+                if (!restReply.isNullOrBlank()) {
+                    return restReply
+                }
             }
-            Log.w(TAG, "Fast REST agent planner unavailable on $fastModelId; falling back to routed stream")
             return null
         }
 
-        return try {
-            withTimeout(timeoutMs) {
-                val input = if (bitmap != null) {
-                    content {
-                        image(bitmap)
-                        text(prompt)
+        for (modelId in textCandidates) {
+            try {
+                return withTimeout(timeoutMs) {
+                    val input = if (bitmap != null) {
+                        content {
+                            image(bitmap)
+                            text(prompt)
+                        }
+                    } else {
+                        content {
+                            text(prompt)
+                        }
                     }
+                    val sb = StringBuilder()
+                    createFastAgentPlannerModel(modelId).generateContentStream(input).collect { chunk ->
+                        chunk.text?.let { sb.append(it) }
+                    }
+                    sb.toString().trim('\r', '\n').takeIf { it.isNotEmpty() }
+                }
+            } catch (ce: CancellationException) {
+                if (ce is TimeoutCancellationException) {
+                    Log.w(TAG, "Fast agent planner timed out on '$modelId' after ${timeoutMs}ms")
                 } else {
-                    content {
-                        text(prompt)
-                    }
+                    throw ce
                 }
-                val sb = StringBuilder()
-                fastAgentPlannerModel.generateContentStream(input).collect { chunk ->
-                    chunk.text?.let { sb.append(it) }
-                }
-                sb.toString().trim().takeIf { it.isNotEmpty() }
+            } catch (e: Exception) {
+                Log.w(TAG, "Fast agent planner failed on '$modelId' (${e.message})")
             }
-        } catch (ce: CancellationException) {
-            if (ce is TimeoutCancellationException) {
-                Log.w(TAG, "Fast agent planner timed out after ${timeoutMs}ms")
-                null
-            } else {
-                throw ce
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Fast agent planner unavailable (${e.message}), falling back to routed stream")
-            null
         }
+        return null
+    }
+
+    /**
+     * Generates an image strictly using [ModelWorkSlot.IMAGE_GENERATION] models and same-slot
+     * fallbacks only. Never falls back to a Text or Video model.
+     */
+    suspend fun generateImageForSlot(prompt: String): Pair<String, DirectGeneratedImage> {
+        val customKey = resolveActiveCustomKey()
+            ?: throw GeminiDirectApiException(401, "An API key is required for direct Image Generation.")
+        val slotPlan = requireSlotPlanOrThrow(ModelWorkSlot.IMAGE_GENERATION)
+        val slotModels = GeminiModelSelector.modelsForSlot(availableModelsProvider(), ModelWorkSlot.IMAGE_GENERATION)
+            .associateBy { it.id.lowercase(java.util.Locale.US) }
+        val candidates = listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
+        var lastError: Throwable? = null
+        for (modelId in candidates) {
+            val model = slotModels[modelId.lowercase(java.util.Locale.US)] ?: continue
+            try {
+                return modelId to GeminiDirectRestClient.generateImage(
+                    apiKey = customKey,
+                    model = model,
+                    prompt = prompt,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "Image model '$modelId' failed; trying same-slot fallback", e)
+            }
+        }
+        throw (lastError as? GeminiDirectApiException)
+            ?: GeminiDirectApiException(502, lastError?.localizedMessage ?: "All Image Generation slot models failed.")
+    }
+
+    /**
+     * Generates a video strictly using [ModelWorkSlot.VIDEO_GENERATION] models and same-slot
+     * fallbacks only. Never falls back to a Text or Image model.
+     */
+    suspend fun generateVideoForSlot(prompt: String): Pair<String, DirectVideoOperation> {
+        val customKey = resolveActiveCustomKey()
+            ?: throw GeminiDirectApiException(401, "An API key is required for direct Video Generation.")
+        val slotPlan = requireSlotPlanOrThrow(ModelWorkSlot.VIDEO_GENERATION)
+        val slotModels = GeminiModelSelector.modelsForSlot(availableModelsProvider(), ModelWorkSlot.VIDEO_GENERATION)
+            .associateBy { it.id.lowercase(java.util.Locale.US) }
+        val candidates = listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
+        var lastError: Throwable? = null
+        for (modelId in candidates) {
+            val model = slotModels[modelId.lowercase(java.util.Locale.US)] ?: continue
+            try {
+                return modelId to GeminiDirectRestClient.generateVideo(
+                    apiKey = customKey,
+                    model = model,
+                    prompt = prompt,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "Video model '$modelId' failed; trying same-slot fallback", e)
+            }
+        }
+        throw (lastError as? GeminiDirectApiException)
+            ?: GeminiDirectApiException(502, lastError?.localizedMessage ?: "All Video Generation slot models failed.")
+    }
+
+    /**
+     * Transcribes audio strictly using [ModelWorkSlot.TRANSCRIPTION] models and same-slot
+     * fallbacks only.
+     */
+    suspend fun transcribeAudioForSlot(
+        audioBytes: ByteArray,
+        audioMimeType: String,
+        prompt: String = "Transcribe this audio accurately.",
+    ): Pair<String, String> {
+        val customKey = resolveActiveCustomKey()
+            ?: throw GeminiDirectApiException(401, "An API key is required for audio transcription.")
+        val slotPlan = requireSlotPlanOrThrow(ModelWorkSlot.TRANSCRIPTION)
+        val slotModels = GeminiModelSelector.modelsForSlot(availableModelsProvider(), ModelWorkSlot.TRANSCRIPTION)
+            .associateBy { it.id.lowercase(java.util.Locale.US) }
+        val candidates = listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
+        var lastError: Throwable? = null
+        for (modelId in candidates) {
+            val model = slotModels[modelId.lowercase(java.util.Locale.US)] ?: continue
+            try {
+                return modelId to GeminiDirectRestClient.transcribeAudio(
+                    apiKey = customKey,
+                    model = model,
+                    audioBytes = audioBytes,
+                    audioMimeType = audioMimeType,
+                    prompt = prompt,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "Transcription model '$modelId' failed; trying same-slot fallback", e)
+            }
+        }
+        throw (lastError as? GeminiDirectApiException)
+            ?: GeminiDirectApiException(502, lastError?.localizedMessage ?: "All Transcription slot models failed.")
     }
 }

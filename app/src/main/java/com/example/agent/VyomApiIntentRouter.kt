@@ -42,6 +42,13 @@ enum class ThinkingDepth(val badgeLabel: String, val thinkingLevelName: String) 
 data class ApiRouteDecision(
     val route: ApiRouteDecisionType,
     val intent: String,
+    val actionType: String = "",
+    val appName: String = "",
+    val target: String = "",
+    val text: String = "",
+    val permissionNeeded: Boolean = false,
+    val deviceCommand: String = "",
+    val deviceParam: String = "",
     val androidGoal: String = "",
     val pcAction: String = "",
     val pcParamsJson: String = "{}",
@@ -114,17 +121,17 @@ data class ApiRoutingResult(
  *   3) PC_CONTROL — remote Windows PC actions over Cloudflare vyom-hub
  *   4) MEMORY_RECALL — recalling or saving facts across mobile + PC synced memories
  *
- * Uses Gemini structured JSON output (gemini-4-hydrogen -> gemini-3.5-flash-lite failover)
- * with full conversation context, dynamic QUICK/DEEP depth selection, semantic send safety,
- * clarifying questions, and honest post-action verification goals.
+ * Uses Gemini structured JSON output from the active [com.example.voice.ModelWorkSlot.TEXT] API
+ * model (and falls back only within that same Text slot on failure).
  */
 object VyomApiIntentRouter {
 
     private const val TAG = "VyomApiIntentRouter"
-    private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-    private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
     private const val PRIMARY_TIMEOUT_MS = 7_000L
     private const val FALLBACK_TIMEOUT_MS = 8_000L
+
+    @Volatile
+    var textSlotPlanProvider: () -> com.example.voice.SlotExecutionPlan? = { null }
 
     /**
      * Strict 1-word / instant device-control whitelist that bypasses the AI brain
@@ -219,8 +226,47 @@ object VyomApiIntentRouter {
                             "intent" to Schema.string(
                                 description = "Clear self-contained instruction for this route.",
                             ),
+                            "actionType" to Schema.enumeration(
+                                values = listOf(
+                                    "CONVERSATION",
+                                    "OPEN_APP",
+                                    "DRAFT_AND_SEND",
+                                    "UI_AUTOMATION",
+                                    "DEVICE_CONTROL",
+                                    "PC_ACTION",
+                                    "MEMORY",
+                                    "CONNECTOR",
+                                ),
+                                description = "Exact structured action category: OPEN_APP to launch an app; DRAFT_AND_SEND for preparing a message/post/form in an app and asking permission before submitting; UI_AUTOMATION for multi-step screen control; DEVICE_CONTROL for native phone hardware toggles/volume/timer/alarm/lock; CONVERSATION for direct chat/Q&A; PC_ACTION/MEMORY/CONNECTOR as needed.",
+                            ),
+                            "appName" to Schema.string(
+                                description = "Exact app name mentioned or implied by the user in any language (e.g. YouTube, WhatsApp, Instagram, Spotify, Gmail, Maps, Settings, or any installed app).",
+                            ),
+                            "target" to Schema.string(
+                                description = "Exact target recipient, contact name, search subject, or destination inside the app.",
+                            ),
+                            "text" to Schema.string(
+                                description = "Exact message content, search text, caption, note, or payload to type/prepare.",
+                            ),
+                            "permissionNeeded" to Schema.boolean(
+                                description = "True when user permission must be obtained before sending, submitting, paying, deleting, posting, or running an irreversible action.",
+                            ),
+                            "deviceCommand" to Schema.enumeration(
+                                values = listOf(
+                                    "NONE", "TORCH_ON", "TORCH_OFF", "TORCH_TOGGLE", "BATTERY_STATUS",
+                                    "LOCK_DEVICE", "VOLUME_UP", "VOLUME_DOWN", "VOLUME_MUTE",
+                                    "VOLUME_UNMUTE", "VOLUME_SET", "MEDIA_PLAY_PAUSE", "MEDIA_NEXT",
+                                    "MEDIA_PREVIOUS", "SCREENSHOT", "BACK", "HOME", "RECENTS",
+                                    "TIMER", "ALARM", "TIME_NOW", "DATE_NOW", "WIFI_SETTINGS",
+                                    "BLUETOOTH_SETTINGS", "APP_SETTINGS",
+                                ),
+                                description = "Structured native Android device control command when actionType is DEVICE_CONTROL.",
+                            ),
+                            "deviceParam" to Schema.string(
+                                description = "Optional parameter for deviceCommand (e.g. volume percent '60', timer seconds '300', or alarm '07:30').",
+                            ),
                             "androidGoal" to Schema.string(
-                                description = "Optional visual cursor goal if ANDROID_CONTROL needs multi-step UI automation (e.g. open app and search/ask/prompt/send).",
+                                description = "Visual cursor goal when ANDROID_CONTROL opens or operates an app (describe opening app, verifying target, drafting without sending, and sending only if permitted).",
                             ),
                             "pcAction" to Schema.string(
                                 description = "Optional PC hub action: open_app, open_url, close_app, media_control, system_status, lock_pc, screenshot, scroll_mouse, click_mouse, move_mouse, hotkey, type_text, or ask_vyom.",
@@ -243,17 +289,24 @@ object VyomApiIntentRouter {
                                     "GMAIL", "CALENDAR", "DRIVE", "DOCS", "SHEETS", "SLIDES", "FORMS", "CHAT", "CONTACTS",
                                     "SPOTIFY", "WHATSAPP", "TODOIST", "GITHUB", "NOTION", "SLACK", "MCP", "NONE",
                                 ),
-                                description = "Google Workspace, manual App, or custom MCP connector to query/act on when user asks about Gmail, Calendar, Drive, Docs, Sheets, Slides, Forms, Chat, Contacts, Spotify, WhatsApp, Todoist, GitHub, Notion, Slack, or @mcp / custom MCP server tools.",
+                                description = "Google Workspace, manual App, or custom MCP connector when user explicitly wants API connector data rather than phone UI control.",
                             ),
                             "connectorOperation" to Schema.enumeration(
                                 values = listOf("READ", "SEARCH", "WRITE", "SEND", "NONE"),
-                                description = "Operation for the chosen Google connector (SEND for outbound Gmail/Chat email/message).",
+                                description = "Operation for the chosen connector.",
                             ),
                             "connectorQuery" to Schema.string(
-                                description = "Clean search query, title hint, or email/event payload for the Google connector.",
+                                description = "Clean search query, title hint, or email/event payload for the connector.",
                             ),
                         ),
                         optionalProperties = listOf(
+                            "actionType",
+                            "appName",
+                            "target",
+                            "text",
+                            "permissionNeeded",
+                            "deviceCommand",
+                            "deviceParam",
                             "androidGoal",
                             "pcAction",
                             "pcParamsJson",
@@ -281,60 +334,42 @@ object VyomApiIntentRouter {
         )
     }
 
-    private val primaryRouterModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = PRIMARY_MODEL,
+    private fun createRouterModel(modelName: String, minimalThinking: Boolean): GenerativeModel {
+        val sysText = if (minimalThinking) {
+            "Plan the user input (in any language) into JSON with understanding, thinkingDepth (QUICK|DEEP), " +
+                "needsSearchGrounding, requiresSendConfirmation, verifyGoal, optional clarifyingQuestion, and 1-5 decisions " +
+                "across BROWSING, ANDROID_CONTROL, PC_CONTROL, MEMORY_RECALL with actionType, appName, target, text, permissionNeeded, deviceCommand, deviceParam, and androidGoal. " +
+                "For opening an app and sending/messaging/posting, set route=ANDROID_CONTROL, actionType=DRAFT_AND_SEND, appName, target, text, permissionNeeded=true."
+        } else {
+            "You are VYOM's Universal Thinking Brain. You understand ANY language (English, Hinglish, Hindi, Spanish, Arabic, etc.), " +
+                "casual slang, typos, follow-ups (using recent chat history), and multi-step goals before acting.\n" +
+                "VYOM HAS live OS-level Android Accessibility, Overlay, and Cursor automation enabled across apps—NEVER claim VYOM lacks OS control.\n" +
+                "For EVERY request, complete this structured planning loop:\n" +
+                "1. UNDERSTAND: Write 'understanding' summarizing the user's real intent (never confuse keywords like 'calculator' in 'write code for calculator' with launching an app).\n" +
+                "2. DEPTH: Set 'thinkingDepth' to 'DEEP' for coding, building apps, debugging, architecture, math, strategy, comparisons, detailed writing, or complex multi-step reasoning; otherwise 'QUICK'. " +
+                "Set 'needsSearchGrounding' true ONLY when live/current web info is needed.\n" +
+                "3. SAFETY & PERMISSION: Set 'requiresSendConfirmation' AND decision 'permissionNeeded' true for ANY outbound message, email, post, payment, purchase, deletion, or when the user asks to take/ask permission in ANY language. " +
+                "When the user wants to open/use an Android app to send/post/submit something, STILL emit the ANDROID_CONTROL decision with actionType='DRAFT_AND_SEND', appName, target, text, permissionNeeded=true, and androidGoal — Android will open the app, verify the target, prepare the draft WITHOUT sending, and ask permission cleanly on screen before sending!\n" +
+                "4. CLARIFY: If critical info is missing or truly ambiguous (e.g. missing recipient when sending, or vague 'send it'), ask one short 'clarifyingQuestion' matching the user's language and tone.\n" +
+                "5. PLAN: Emit 1-5 ordered 'decisions' across the 4 routes and ALWAYS fill actionType (+ appName/target/text/permissionNeeded or deviceCommand/deviceParam):\n" +
+                "   - ANDROID_CONTROL: phone hardware controls (actionType='DEVICE_CONTROL', deviceCommand, deviceParam) OR app opening (actionType='OPEN_APP', appName) OR app screen automation (actionType='DRAFT_AND_SEND' or 'UI_AUTOMATION', appName, target, text, permissionNeeded, androidGoal). Do NOT hardcode or restrict to specific apps—work for ANY app.\n" +
+                "   - BROWSING: chat, Q&A, coding, writing, web search, explanations (actionType='CONVERSATION'), OR connected workspace/MCP APIs when appropriate (actionType='CONNECTOR', connectorId, connectorOperation, connectorQuery).\n" +
+                "   - PC_CONTROL: commands targeting the user's PC/laptop (actionType='PC_ACTION', pcAction, pcParamsJson).\n" +
+                "   - MEMORY_RECALL: saving facts ('SAVE') or recalling memories ('RECALL') (actionType='MEMORY').\n" +
+                "6. VERIFY: Write 'verifyGoal' describing the concrete observable outcome that must be verified before claiming completion.\n" +
+                "Return strictly valid JSON matching the schema."
+        }
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = routingSchema
                 maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
+                    thinkingLevel = if (minimalThinking) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
                 }
             },
-            systemInstruction = content {
-                text(
-                    "You are VYOM's Universal Thinking Brain. You understand natural English, Hinglish, typos, " +
-                        "casual phrasing, follow-ups (using recent chat history), and multi-step goals before acting.\n" +
-                        "For EVERY request, complete this agent planning loop:\n" +
-                        "1. UNDERSTAND: Write 'understanding' summarizing the user's real intent (never confuse keywords like 'calculator' in 'write code for calculator' with launching an app).\n" +
-                        "2. DEPTH: Set 'thinkingDepth' to 'DEEP' for coding, building apps, debugging, architecture, math, strategy, comparisons, detailed writing, or complex multi-step reasoning; otherwise 'QUICK'. " +
-                        "Set 'needsSearchGrounding' true ONLY when live/current web info is needed.\n" +
-                        "3. SAFETY: Set 'requiresSendConfirmation' true for ANY outbound message, email, WhatsApp, SMS, social post, or destructive action (delete/shutdown) in ANY phrasing or language, " +
-                        "and set 'confirmationPrompt' to a concise check ending with 'Can I send?'.\n" +
-                        "4. CLARIFY: If critical info is missing or truly ambiguous (e.g. 'send it', 'fix that', 'write something'), ask one short 'clarifyingQuestion'.\n" +
-                        "5. PLAN: Emit 1-5 ordered 'decisions' across the 4 routes:\n" +
-                        "   - BROWSING: web search, live facts, coding, writing, explanations, analysis, general Q&A, OR Google/App Connectors.\n" +
-                        "     When the request needs data/actions in Gmail, Calendar, Drive, Docs, Sheets, Slides, Forms, Chat, Contacts, Spotify, WhatsApp, Todoist, GitHub, Notion, Slack, or a connected MCP plug (MCP:*), " +
-                        "use route BROWSING and set connectorId + connectorOperation + connectorQuery (still set requiresSendConfirmation=true for ANY outbound email/chat/WhatsApp/Slack/mutating action!).\n" +
-                        "   - ANDROID_CONTROL: native phone controls OR live-cursor app automation (set 'androidGoal' when opening an app and asking/searching/typing/sending).\n" +
-                        "   - PC_CONTROL: commands targeting the user's Windows PC / laptop / desktop (set 'pcAction' and 'pcParamsJson' when clear).\n" +
-                        "   - MEMORY_RECALL: saving facts/notes ('SAVE') or recalling synced mobile+PC memories ('RECALL').\n" +
-                        "6. VERIFY: Write 'verifyGoal' describing what must be true after executing.\n" +
-                        "Return strictly valid JSON matching the schema.",
-                )
-            },
-        )
-    }
-
-    private val fallbackRouterModel: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = FALLBACK_MODEL,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = routingSchema
-                maxOutputTokens = 4096
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.MINIMAL
-                }
-            },
-            systemInstruction = content {
-                text(
-                    "Plan the user input (English or Hinglish) into JSON with understanding, thinkingDepth (QUICK|DEEP), " +
-                        "needsSearchGrounding, requiresSendConfirmation + confirmationPrompt ('Can I send?' for messages/emails/destructive actions), " +
-                        "verifyGoal, optional clarifyingQuestion, and 1-5 decisions across: BROWSING, ANDROID_CONTROL, PC_CONTROL, MEMORY_RECALL.",
-                )
-            },
+            systemInstruction = content { text(sysText) },
         )
     }
 
@@ -420,33 +455,28 @@ object VyomApiIntentRouter {
             appendLine("Think carefully about intent, Google connector tool needs, depth (QUICK/DEEP), safety confirmation, clarification, steps, and verifyGoal. Return JSON.")
         }
 
-        val primaryOutput = try {
-            invokeModel(primaryRouterModel, prompt, PRIMARY_TIMEOUT_MS)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Primary thinking brain failed (${e.message}); trying fallback model")
-            null
+        val slotPlan = textSlotPlanProvider()
+        val candidateModels = if (slotPlan != null) {
+            listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
+        } else {
+            listOf("gemini-2.5-flash")
         }
 
-        if (!primaryOutput.isNullOrBlank()) {
-            parseRoutingJson(primaryOutput)?.let { parsed ->
-                return parsed.copy(usedApi = true, modelUsed = PRIMARY_MODEL)
+        for ((index, modelId) in candidateModels.withIndex()) {
+            val isFallback = index > 0
+            val timeoutMs = if (isFallback) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+            val output = try {
+                invokeModel(createRouterModel(modelId, minimalThinking = isFallback), prompt, timeoutMs)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Thinking brain model '$modelId' failed (${e.message})")
+                null
             }
-        }
-
-        val fallbackOutput = try {
-            invokeModel(fallbackRouterModel, prompt, FALLBACK_TIMEOUT_MS)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Fallback thinking brain failed (${e.message}); using deterministic 4-route fallback")
-            null
-        }
-
-        if (!fallbackOutput.isNullOrBlank()) {
-            parseRoutingJson(fallbackOutput)?.let { parsed ->
-                return parsed.copy(usedApi = true, modelUsed = FALLBACK_MODEL)
+            if (!output.isNullOrBlank()) {
+                parseRoutingJson(output)?.let { parsed ->
+                    return parsed.copy(usedApi = true, modelUsed = modelId)
+                }
             }
         }
 
@@ -477,6 +507,14 @@ object VyomApiIntentRouter {
                 val item = arr.optJSONObject(i) ?: continue
                 val route = parseRouteType(item.optString("route")) ?: continue
                 val intent = item.optString("intent").trim()
+                val actionType = item.optString("actionType").trim().uppercase(Locale.US)
+                val appName = item.optString("appName").trim()
+                val target = item.optString("target").trim()
+                val text = item.optString("text").trim()
+                val permissionNeeded = item.optBoolean("permissionNeeded", false)
+                val deviceCommand = item.optString("deviceCommand").trim().uppercase(Locale.US)
+                    .takeUnless { it == "NONE" }.orEmpty()
+                val deviceParam = item.optString("deviceParam").trim()
                 val androidGoal = item.optString("androidGoal").trim()
                 val pcAction = item.optString("pcAction").trim()
                 val pcParamsJson = item.optString("pcParamsJson").trim().ifBlank { "{}" }
@@ -493,6 +531,13 @@ object VyomApiIntentRouter {
                 decisions += ApiRouteDecision(
                     route = route,
                     intent = intent,
+                    actionType = actionType,
+                    appName = appName,
+                    target = target,
+                    text = text,
+                    permissionNeeded = permissionNeeded,
+                    deviceCommand = deviceCommand,
+                    deviceParam = deviceParam,
                     androidGoal = androidGoal,
                     pcAction = pcAction,
                     pcParamsJson = pcParamsJson,
@@ -518,7 +563,8 @@ object VyomApiIntentRouter {
                 ThinkingDepth.QUICK
             }
             val needsSearch = obj.optBoolean("needsSearchGrounding", false)
-            val requiresConfirm = obj.optBoolean("requiresSendConfirmation", false)
+            val requiresConfirm = obj.optBoolean("requiresSendConfirmation", false) ||
+                decisions.any { it.permissionNeeded }
             val confirmPrompt = obj.optString("confirmationPrompt").trim()
             val verifyGoal = obj.optString("verifyGoal").trim()
             ApiRoutingResult(
@@ -766,12 +812,32 @@ object VyomApiIntentRouter {
     private fun isSingleAppAndSearch(text: String): Boolean = isSingleAppAndAction(text)
 
     private fun isSingleAppAndAction(text: String): Boolean {
-        return Regex(
-            """(?i)^(?:open|launch|go\s+to|start)\s+[a-z0-9 .+\-]{2,28}\s+and\s+(?:then\s+)?(?:search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+.+$""",
-        ).matches(text.trim()) ||
+        val clean = text.trim()
+        if (Regex(
+                """(?i)^(?:open|launch|go\s+to|start)\s+[a-z0-9 .+\-]{2,28}\s+and\s+(?:then\s+)?(?:search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+.+$""",
+            ).matches(clean) ||
             Regex(
                 """(?i)^(?:search(?:\s+for)?|find|look\s+up|ask(?:\s+about)?)\s+.+\s+(?:on|in)\s+(?:youtube|chrome|google|spotify|amazon|maps|instagram|reddit|play\s*store|whatsapp|flipkart|netflix|telegram|gmail|gemini|chatgpt|claude|perplexity|copilot)\s*$""",
-            ).matches(text.trim())
+            ).matches(clean)
+        ) {
+            return true
+        }
+        val parts = AgenticTaskPlanner.splitCompoundClauses(clean)
+        if (parts.size == 2 && isAppLaunchClause(parts[0])) {
+            val firstTarget = VyomCommandRegistry.parseCommandTarget(parts[0])
+            val followUp = parts[1].trim()
+            val followUpTarget = VyomCommandRegistry.parseCommandTarget(followUp)
+            val isPcRelated = firstTarget == VyomCommandTarget.PC ||
+                firstTarget == VyomCommandTarget.BOTH ||
+                followUpTarget == VyomCommandTarget.PC ||
+                followUpTarget == VyomCommandTarget.BOTH
+            val isSeparateOpen = isAppLaunchClause(followUp)
+            val isPureBrowsingFollowUp = isPureWebWeatherOrInfoQuery(followUp)
+            if (!isPcRelated && !isSeparateOpen && !isPureBrowsingFollowUp && followUp.length >= 2) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun isAppLaunchClause(text: String): Boolean =

@@ -134,6 +134,15 @@ object McpClientEngine {
         tool: McpToolSpec,
         userPrompt: String,
     ): McpRpcCallResult = withContext(Dispatchers.IO) {
+        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) {
+            return@withContext McpRpcCallResult(
+                ok = false,
+                outputText = "",
+                errorMessage = "MCP connectors are coming soon.",
+                toolUsed = tool.name,
+                serverName = config.name,
+            )
+        }
         val urlValidation = WebhookBridgeEngine.validateUrl(config.endpointUrl)
         if (!urlValidation.valid) {
             return@withContext McpRpcCallResult(

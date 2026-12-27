@@ -206,11 +206,12 @@ class AgentPhase1ReliabilitySpecTest {
     @Test
     fun buildAgentJsonPayloadJson_setsJsonMimeTypeAndHighTokenHeadroom() {
         val raw = GeminiDirectRestClient.buildAgentJsonPayloadJson(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = "api-flash-lite",
             systemInstruction = "Return raw JSON only.",
             prompt = "Tap search",
             attachedBitmap = null,
             maxOutputTokens = 1024,
+            thinkingSupported = true,
         )
         val obj = JSONObject(raw)
         val genCfg = obj.getJSONObject("generationConfig")

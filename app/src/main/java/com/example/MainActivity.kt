@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.admin.BiometricCommandGuard
+import com.example.firebase.OwnerFeatureAccess
 import com.example.firebase.configureAppCheck
 import com.example.live.LiveVoiceForegroundService
 import com.example.system.JarvisQuickTileService
@@ -73,6 +74,16 @@ class MainActivity : ComponentActivity() {
     private var pendingSharedSubject by mutableStateOf<String?>(null)
     private var pendingSpotifyCallbackUri by mutableStateOf<Uri?>(null)
     private var launchedFromAssist by mutableStateOf(false)
+
+    override fun onStart() {
+        super.onStart()
+        com.example.accessibility.VyomForegroundTracker.setForeground(true)
+    }
+
+    override fun onStop() {
+        com.example.accessibility.VyomForegroundTracker.setForeground(false)
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,11 +134,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val isOwnerAccount = remember(currentUser?.email) {
+                OwnerFeatureAccess.isOwnerEmail(currentUser?.email)
+            }
             val vyomHubViewModel: VyomHubViewModel = viewModel()
             val lifecycleOwner = LocalLifecycleOwner.current
-            DisposableEffect(lifecycleOwner, vyomHubViewModel) {
+            DisposableEffect(lifecycleOwner, vyomHubViewModel, isOwnerAccount) {
                 val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME) {
+                    if (event == Lifecycle.Event.ON_RESUME && isOwnerAccount) {
                         vyomHubViewModel.ensureSocketConnected()
                     }
                 }
@@ -168,6 +182,7 @@ class MainActivity : ComponentActivity() {
                     AuthenticatedZioApp(
                         voiceViewModel = voiceViewModel,
                         vyomHubViewModel = vyomHubViewModel,
+                        isOwnerAccount = isOwnerAccount,
                     )
                 }
             }
@@ -178,51 +193,73 @@ class MainActivity : ComponentActivity() {
     private fun AuthenticatedZioApp(
         voiceViewModel: VoiceEngineViewModel,
         vyomHubViewModel: VyomHubViewModel,
+        isOwnerAccount: Boolean,
     ) {
         val state by voiceViewModel.uiState.collectAsStateWithLifecycle()
         val vyomHubState by vyomHubViewModel.uiState.collectAsStateWithLifecycle()
 
-        DisposableEffect(voiceViewModel, vyomHubViewModel) {
+        DisposableEffect(voiceViewModel, vyomHubViewModel, isOwnerAccount) {
             val bridge = object : VyomHubBridge {
-                override fun isConfigured(): Boolean = vyomHubViewModel.isConfigured()
-                override fun shouldHandleViaHub(query: String): Boolean = vyomHubViewModel.shouldHandleViaHub(query)
-                override fun shouldSyncToBackend(query: String): Boolean = vyomHubViewModel.shouldSyncToBackend(query)
+                override fun isConfigured(): Boolean = isOwnerAccount && vyomHubViewModel.isConfigured()
+                override fun shouldHandleViaHub(query: String): Boolean =
+                    isOwnerAccount && vyomHubViewModel.shouldHandleViaHub(query)
+                override fun shouldSyncToBackend(query: String): Boolean =
+                    isOwnerAccount && vyomHubViewModel.shouldSyncToBackend(query)
                 override fun shouldCheckBackendBeforeOutput(query: String, useSearchGrounding: Boolean): Boolean =
-                    vyomHubViewModel.shouldCheckBackendBeforeOutput(query, useSearchGrounding)
-                override fun buildSharedContextSnippet(): String = vyomHubViewModel.buildSharedContextSnippet()
-                override fun saveSharedMemory(content: String, key: String?) =
-                    vyomHubViewModel.saveSharedMemoryFromVoice(content, key)
-                override fun recordUserInput(userText: String) = vyomHubViewModel.recordUserInput(userText)
-                override fun recordAssistantReply(assistantReply: String) =
-                    vyomHubViewModel.recordAssistantReply(assistantReply)
+                    isOwnerAccount && vyomHubViewModel.shouldCheckBackendBeforeOutput(query, useSearchGrounding)
+                override fun buildSharedContextSnippet(): String =
+                    if (isOwnerAccount) vyomHubViewModel.buildSharedContextSnippet() else ""
+                override fun saveSharedMemory(content: String, key: String?) {
+                    if (isOwnerAccount) vyomHubViewModel.saveSharedMemoryFromVoice(content, key)
+                }
+                override fun recordUserInput(userText: String) {
+                    if (isOwnerAccount) vyomHubViewModel.recordUserInput(userText)
+                }
+                override fun recordAssistantReply(assistantReply: String) {
+                    if (isOwnerAccount) vyomHubViewModel.recordAssistantReply(assistantReply)
+                }
                 override suspend fun refreshContextBeforeOutput(): Boolean =
-                    vyomHubViewModel.refreshContextBeforeOutput()
+                    isOwnerAccount && vyomHubViewModel.refreshContextBeforeOutput()
                 override suspend fun runHubTurn(
                     prompt: String,
                     checkBackendFirst: Boolean,
                     userAlreadyRecorded: Boolean,
-                ): String = vyomHubViewModel.runVoiceOrbHubTurn(
-                    prompt = prompt,
-                    checkBackendFirst = checkBackendFirst,
-                    userAlreadyRecorded = userAlreadyRecorded,
-                )
-                override fun recordStandardTurn(userText: String, assistantReply: String) =
-                    vyomHubViewModel.recordExternalVoiceTurn(userText, assistantReply)
-                override fun isPcOnline(): Boolean = vyomHubViewModel.isPcOnline()
+                ): String = if (isOwnerAccount) {
+                    vyomHubViewModel.runVoiceOrbHubTurn(
+                        prompt = prompt,
+                        checkBackendFirst = checkBackendFirst,
+                        userAlreadyRecorded = userAlreadyRecorded,
+                    )
+                } else {
+                    "VYOM Cloud Hub is coming soon."
+                }
+                override fun recordStandardTurn(userText: String, assistantReply: String) {
+                    if (isOwnerAccount) vyomHubViewModel.recordExternalVoiceTurn(userText, assistantReply)
+                }
+                override fun isPcOnline(): Boolean = isOwnerAccount && vyomHubViewModel.isPcOnline()
                 override fun getSharedMemories(): List<String> =
-                    vyomHubViewModel.uiState.value.memories.map { it.content }
+                    if (isOwnerAccount) vyomHubViewModel.uiState.value.memories.map { it.content } else emptyList()
                 override suspend fun sendAgentPcCommand(action: String, paramsJson: String): Pair<Boolean, String> {
+                    if (!isOwnerAccount) return false to "VYOM Cloud Hub is coming soon."
                     val resp = vyomHubViewModel.sendAgentPcCommand(action, paramsJson)
                     return resp.ok to resp.summary
                 }
             }
             val pcAgentRunner: suspend (String, Int?, Boolean?) -> com.example.hub.VyomLocalCommandExecutor.ExecutionOutcome = { goal, maxSteps, confirmHighRisk ->
-                val result = voiceViewModel.runAgentMissionBlocking(
-                    goal = goal,
-                    maxStepsOverride = maxSteps,
-                    confirmHighRiskOverride = confirmHighRisk,
-                    isPcInitiated = true,
-                )
+                if (!isOwnerAccount) {
+                    com.example.hub.VyomLocalCommandExecutor.ExecutionOutcome(
+                        ok = false,
+                        result = org.json.JSONObject(),
+                        error = "VYOM Cloud Hub is coming soon.",
+                        summary = "VYOM Cloud Hub is coming soon.",
+                    )
+                } else {
+                    val result = voiceViewModel.runAgentMissionBlocking(
+                        goal = goal,
+                        maxStepsOverride = maxSteps,
+                        confirmHighRiskOverride = confirmHighRisk,
+                        isPcInitiated = true,
+                    )
                 val payload = org.json.JSONObject().apply {
                     put("mission_id", result.missionId)
                     put("status", result.status.name)
@@ -231,24 +268,27 @@ class MainActivity : ComponentActivity() {
                     put("summary", result.toStatusSummary())
                     put("active_package", result.activePackage)
                 }
-                val ok = result.status == com.example.agent.AgentMissionStatus.COMPLETED
-                com.example.hub.VyomLocalCommandExecutor.ExecutionOutcome(
-                    ok = ok,
-                    result = payload,
-                    error = if (ok) null else result.lastError.ifBlank { result.toStatusSummary() },
-                    summary = result.toStatusSummary(),
-                )
+                    val ok = result.status == com.example.agent.AgentMissionStatus.COMPLETED
+                    com.example.hub.VyomLocalCommandExecutor.ExecutionOutcome(
+                        ok = ok,
+                        result = payload,
+                        error = if (ok) null else result.lastError.ifBlank { result.toStatusSummary() },
+                        summary = result.toStatusSummary(),
+                    )
+                }
             }
             val playStoreOfferHandler: (String) -> Unit = { cleanAppName ->
                 voiceViewModel.offerPlayStoreDownload(cleanAppName)
             }
             voiceViewModel.vyomHubBridge = bridge
+            vyomHubViewModel.textSlotPlanProvider = { voiceViewModel.resolveTextSlotPlan() }
             vyomHubViewModel.onRunAgentGoalFromPc = pcAgentRunner
             vyomHubViewModel.onOfferPlayStoreFromPc = playStoreOfferHandler
             onDispose {
                 if (voiceViewModel.vyomHubBridge === bridge) {
                     voiceViewModel.vyomHubBridge = null
                 }
+                vyomHubViewModel.textSlotPlanProvider = null
                 if (vyomHubViewModel.onRunAgentGoalFromPc === pcAgentRunner) {
                     vyomHubViewModel.onRunAgentGoalFromPc = null
                 }
@@ -533,6 +573,7 @@ class MainActivity : ComponentActivity() {
                     VyomHubScreen(
                         viewModel = vyomHubViewModel,
                         onOpenClassicOrb = { showVyomHub = false },
+                        isOwnerAccessEnabled = isOwnerAccount,
                     )
                 }
 
@@ -551,6 +592,7 @@ class MainActivity : ComponentActivity() {
                             activeHubSection = null
                             showVyomHub = true
                         },
+                        isOwnerAccessEnabled = isOwnerAccount,
                     )
                 }
 
@@ -569,6 +611,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onDismissVyomToast = { vyomHubViewModel.dismissToast() },
                         onOpenConnectors = { activeHubSection = HubSection.CONNECTORS },
+                        isOwnerAccessEnabled = isOwnerAccount,
                     )
                 }
             }

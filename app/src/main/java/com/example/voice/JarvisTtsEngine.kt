@@ -30,7 +30,8 @@ object SpeechTextChunker {
     private val MULTI_SPACE = Regex("\\s+")
 
     fun cleanForSpeech(raw: String): String {
-        return raw
+        val noA2ui = com.example.ui.a2ui.ZioA2uiSchema.sanitizeStreamingPreview(raw)
+        return noA2ui
             .replace(BULLET_PREFIX, "")
             .replace(MARKDOWN_SYMBOLS, "")
             .replace(MULTI_SPACE, " ")

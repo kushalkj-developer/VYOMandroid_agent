@@ -1,7 +1,6 @@
 package com.example.accessibility
 
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -51,6 +50,7 @@ object VisualAppLauncher {
             badge = homeBadge,
             durationMs = 100L,
         )
+        val seqBeforeHome = ScreenControlBus.currentEventSeq()
         val wentHome = service.runGlobalShortcut(GlobalNavTarget.HOME).success
         if (!wentHome) {
             AgentCursorController.showTransientAction(
@@ -65,7 +65,7 @@ object VisualAppLauncher {
                 stepTag = "HOME FAILED",
             )
         }
-        delay(260L)
+        ScreenControlBus.awaitNextWindowEvent(sinceSeq = seqBeforeHome, timeoutMs = 400L)
 
         // Ensure launcher settled
         if (ScreenControlBus.abortAllRequested) return abortedResult(displayLabel)
@@ -92,6 +92,7 @@ object VisualAppLauncher {
                 val sx = w * 0.82f
                 val ex = w * 0.18f
                 val sy = h * 0.48f
+                val seqBeforeSwipe = ScreenControlBus.currentEventSeq()
                 coroutineScope {
                     launch { service.performRawSwipe(sx, sy, ex, sy, durationMs = 150L) }
                     launch {
@@ -105,7 +106,7 @@ object VisualAppLauncher {
                         )
                     }
                 }
-                delay(200L)
+                ScreenControlBus.awaitNextWindowEvent(sinceSeq = seqBeforeSwipe, timeoutMs = 350L)
             }
         }
 
@@ -114,6 +115,7 @@ object VisualAppLauncher {
         // Step 2: Swipe up to open the App Drawer
         val drawerBadge = "${badgePrefix}APP DRAWER"
         ScreenControlBus.publishStep(drawerBadge)
+        val seqBeforeDrawer = ScreenControlBus.currentEventSeq()
         coroutineScope {
             launch {
                 service.performRawSwipe(
@@ -135,7 +137,7 @@ object VisualAppLauncher {
                 )
             }
         }
-        delay(280L)
+        ScreenControlBus.awaitNextWindowEvent(sinceSeq = seqBeforeDrawer, timeoutMs = 400L)
 
         // Step 3: Search / scroll down through the App Drawer
         var prevDrawerSig = ""
@@ -156,6 +158,7 @@ object VisualAppLauncher {
             if (scrollIdx < MAX_DRAWER_SCROLLS) {
                 val scanBadge = "${badgePrefix}FINDING ${displayLabel.uppercase(Locale.US).take(12)}"
                 ScreenControlBus.publishStep(scanBadge)
+                val seqBeforeScroll = ScreenControlBus.currentEventSeq()
                 coroutineScope {
                     launch {
                         service.performRawSwipe(
@@ -177,7 +180,7 @@ object VisualAppLauncher {
                         )
                     }
                 }
-                delay(180L)
+                ScreenControlBus.awaitNextWindowEvent(sinceSeq = seqBeforeScroll, timeoutMs = 350L)
             }
         }
 
@@ -196,15 +199,17 @@ object VisualAppLauncher {
                 clickRipple = true,
                 typing = true,
             )
+            val seqTap = ScreenControlBus.currentEventSeq()
             service.tapSnapshotNode(drawerSearch, showHighlight = true)
-            delay(140L)
+            ScreenControlBus.awaitNextWindowEvent(sinceSeq = seqTap, timeoutMs = 250L)
+            val seqType = ScreenControlBus.currentEventSeq()
             service.typeText(
                 text = displayLabel,
                 append = false,
                 preferSearchBox = true,
                 showHighlight = false,
             )
-            delay(280L)
+            ScreenControlBus.awaitNextWindowEvent(sinceSeq = seqType, timeoutMs = 400L)
 
             val searchResults = service.snapshotUiTree().filter { it.width > 0 && it.height > 0 }
             // Avoid tapping the search EditText itself when matching icon labels

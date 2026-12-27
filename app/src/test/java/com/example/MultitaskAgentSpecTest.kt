@@ -236,4 +236,90 @@ class MultitaskAgentSpecTest {
         AgentCursorController.setAgentCursorPinned(false)
         assertFalse(AgentCursorController.state.value.isPinnedByAgent)
     }
+
+    @Test
+    fun planner_keepsGeneralOpenAppAndTaskInSingleContinuousScreenMission() {
+        val igPlan = AgenticTaskPlanner.parseFastCompoundPlan("open Instagram and scroll reels")
+        assertNotNull(igPlan)
+        assertEquals(1, igPlan!!.subtasks.size)
+        assertEquals(TaskLane.SCREEN_AGENT, igPlan.subtasks[0].lane)
+        assertEquals("Instagram", igPlan.subtasks[0].targetApp)
+
+        val waPlan = AgenticTaskPlanner.parseFastCompoundPlan("open WhatsApp and call Rahul")
+        assertNotNull(waPlan)
+        assertEquals(1, waPlan!!.subtasks.size)
+        assertEquals(TaskLane.SCREEN_AGENT, waPlan.subtasks[0].lane)
+        assertEquals("WhatsApp", waPlan.subtasks[0].targetApp)
+
+        val mixedPlan = AgenticTaskPlanner.parseFastCompoundPlan("open YouTube and mute my PC")
+        assertNotNull(mixedPlan)
+        assertEquals(2, mixedPlan!!.subtasks.size)
+        assertEquals(TaskLane.SCREEN_AGENT, mixedPlan.subtasks[0].lane)
+        assertEquals(TaskLane.PC_HUB, mixedPlan.subtasks[1].lane)
+
+        assertEquals(
+            "Instagram",
+            com.example.agent.AgentSafetyGuard.extractFastLaunchAppFromGoal("open Instagram and scroll reels"),
+        )
+        assertEquals(
+            "WhatsApp",
+            com.example.agent.AgentSafetyGuard.extractFastLaunchAppFromGoal("open WhatsApp and call Rahul"),
+        )
+        val fallback = com.example.agent.VyomApiIntentRouter.fallbackClassify("open Instagram and scroll reels")
+        assertEquals(1, fallback.decisions.size)
+        assertEquals(com.example.agent.ApiRouteDecisionType.ANDROID_CONTROL, fallback.decisions[0].route)
+        assertTrue(fallback.decisions[0].androidGoal.isNotBlank())
+    }
+
+    @Test
+    fun orchestrator_neverDropsCursorPinBetweenQueuedScreenTasks() = runTest(UnconfinedTestDispatcher()) {
+        val s1Gate = CompletableDeferred<Unit>()
+        val s2Gate = CompletableDeferred<Unit>()
+        val pinHistoryDuringTransition = mutableListOf<Boolean>()
+
+        val orchestrator = MultitaskOrchestrator(scope = backgroundScope)
+        orchestrator.enqueueTask("Task 1", "open app 1", TaskLane.SCREEN_AGENT) {
+            s1Gate.await()
+            MultitaskOrchestrator.TaskExecutionResult(true, "ok1")
+        }
+        orchestrator.enqueueTask("Task 2", "open app 2", TaskLane.SCREEN_AGENT) {
+            pinHistoryDuringTransition += orchestrator.snapshot.value.isCursorPinned
+            s2Gate.await()
+            MultitaskOrchestrator.TaskExecutionResult(true, "ok2")
+        }
+        advanceUntilIdle()
+        assertTrue(orchestrator.hasQueuedScreenTask())
+        assertTrue(orchestrator.snapshot.value.isCursorPinned)
+
+        // Finish task 1 while task 2 is queued -> pin MUST stay true throughout transition
+        s1Gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(orchestrator.snapshot.value.isCursorPinned)
+        assertEquals(listOf(true), pinHistoryDuringTransition)
+
+        s2Gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(orchestrator.snapshot.value.isCursorPinned)
+        assertFalse(orchestrator.hasQueuedScreenTask())
+    }
+
+    @Test
+    fun agentCursorController_lingersReticleOnUnpinWhenAutoShowEnabledAndAllowsPinnedPulse() {
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        AgentCursorController.setAutoShowEnabled(app, true)
+        AgentCursorController.setAgentCursorPinned(true, "TASK 1")
+        assertTrue(AgentCursorController.state.value.isReticleVisible)
+
+        val beforePulse = AgentCursorController.state.value.pulseToken
+        AgentCursorController.triggerClickPulse(badge = "TAP")
+        assertEquals(beforePulse + 1L, AgentCursorController.state.value.pulseToken)
+
+        AgentCursorController.setAgentCursorPinned(false)
+        assertFalse(AgentCursorController.state.value.isPinnedByAgent)
+        assertTrue(AgentCursorController.state.value.isReticleVisible)
+
+        // Explicit hide still clears reticle immediately when unpinned
+        AgentCursorController.hideReticleOnly()
+        assertFalse(AgentCursorController.state.value.isReticleVisible)
+    }
 }

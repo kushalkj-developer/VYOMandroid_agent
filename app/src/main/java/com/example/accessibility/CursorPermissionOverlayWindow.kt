@@ -35,6 +35,7 @@ class CursorPermissionOverlayWindow(
 
     private var rootView: LinearLayout? = null
     private var titleView: TextView? = null
+    private var detailView: TextView? = null
     private var allowButton: Button? = null
     private var denyButton: Button? = null
     private var layoutParams: WindowManager.LayoutParams? = null
@@ -63,7 +64,7 @@ class CursorPermissionOverlayWindow(
 
     private fun syncOnMain(cursorState: AgentCursorState) {
         val prompt = cursorState.permissionPrompt
-        if (prompt == null || cursorState.airMouseOwnsReticle) {
+        if (prompt == null || cursorState.airMouseOwnsReticle || VyomForegroundTracker.isInForeground.value) {
             detachOnMain()
             return
         }
@@ -77,17 +78,33 @@ class CursorPermissionOverlayWindow(
 
         if (lastPromptId != prompt.id) {
             titleView?.text = prompt.title
+            val previewText = buildString {
+                if (prompt.targetLabel.isNotBlank()) append("To: ${prompt.targetLabel}")
+                if (prompt.contentPreview.isNotBlank()) {
+                    if (isNotEmpty()) append(" · ")
+                    append("\"${prompt.contentPreview}\"")
+                }
+            }
+            detailView?.let { dv ->
+                if (previewText.isNotBlank()) {
+                    dv.text = previewText
+                    dv.visibility = View.VISIBLE
+                } else {
+                    dv.text = ""
+                    dv.visibility = View.GONE
+                }
+            }
             allowButton?.text = prompt.allowLabel
             allowButton?.contentDescription = "Allow ${prompt.title}"
             denyButton?.text = prompt.denyLabel
-            denyButton?.contentDescription = "Deny ${prompt.title}"
+            denyButton?.contentDescription = "Cancel ${prompt.title}"
             lastPromptId = prompt.id
         }
 
-        val estWidth = (206f * density).roundToInt()
+        val estWidth = (224f * density).roundToInt()
         val estHeight = (58f * density).roundToInt()
         view.measure(
-            View.MeasureSpec.makeMeasureSpec(screenW, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec((screenW * 0.88f).roundToInt().coerceAtLeast(estWidth), View.MeasureSpec.AT_MOST),
             View.MeasureSpec.makeMeasureSpec(screenH, View.MeasureSpec.AT_MOST),
         )
         val measuredW = view.measuredWidth.coerceAtLeast(estWidth)
@@ -148,6 +165,7 @@ class CursorPermissionOverlayWindow(
         lastPromptId = null
         rootView = null
         titleView = null
+        detailView = null
         allowButton = null
         denyButton = null
         layoutParams = null
@@ -155,13 +173,13 @@ class CursorPermissionOverlayWindow(
 
     private fun buildPillView(): LinearLayout {
         val minTouchPx = (48f * density).roundToInt()
-        val padH = (10f * density).roundToInt()
-        val padV = (5f * density).roundToInt()
-        val gap = (6f * density).roundToInt()
+        val padH = (12f * density).roundToInt()
+        val padV = (7f * density).roundToInt()
+        val gap = (8f * density).roundToInt()
 
         val root = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
             setPadding(padH, padV, padH, padV)
             elevation = 10f * density
             background = GradientDrawable().apply {
@@ -169,6 +187,23 @@ class CursorPermissionOverlayWindow(
                 cornerRadius = 16f * density
                 setStroke((1.8f * density).roundToInt().coerceAtLeast(1), Color.rgb(255, 193, 7))
             }
+        }
+
+        val detail = TextView(service).apply {
+            text = ""
+            setTextColor(Color.rgb(245, 240, 225))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            visibility = View.GONE
+            setPadding(0, 0, 0, (4f * density).roundToInt())
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+        detailView = detail
+
+        val actionRow = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
 
         val label = TextView(service).apply {
@@ -183,7 +218,7 @@ class CursorPermissionOverlayWindow(
         titleView = label
 
         val allow = Button(service).apply {
-            text = "YES"
+            text = "ALLOW"
             tag = TAG_ALLOW_BUTTON
             minHeight = minTouchPx
             minWidth = (64f * density).roundToInt()
@@ -191,7 +226,7 @@ class CursorPermissionOverlayWindow(
             setMinimumWidth((64f * density).roundToInt())
             isAllCaps = true
             setTextColor(Color.rgb(16, 14, 10))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
             setPadding((14f * density).roundToInt(), 0, (14f * density).roundToInt(), 0)
             background = GradientDrawable().apply {
@@ -206,7 +241,7 @@ class CursorPermissionOverlayWindow(
         allowButton = allow
 
         val deny = Button(service).apply {
-            text = "NO"
+            text = "CANCEL"
             tag = TAG_DENY_BUTTON
             minHeight = minTouchPx
             minWidth = minTouchPx
@@ -222,15 +257,15 @@ class CursorPermissionOverlayWindow(
                 cornerRadius = 12f * density
                 setStroke((1.2f * density).roundToInt().coerceAtLeast(1), Color.rgb(120, 108, 86))
             }
-            contentDescription = "Deny pending VYOM action"
+            contentDescription = "Cancel pending VYOM action"
             setOnClickListener {
                 AgentCursorController.resolvePermission(allowed = false)
             }
         }
         denyButton = deny
 
-        root.addView(label)
-        root.addView(
+        actionRow.addView(label)
+        actionRow.addView(
             allow,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -239,13 +274,15 @@ class CursorPermissionOverlayWindow(
                 marginEnd = gap
             },
         )
-        root.addView(
+        actionRow.addView(
             deny,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 minTouchPx,
             ),
         )
+        root.addView(detail)
+        root.addView(actionRow)
         return root
     }
 

@@ -19,12 +19,13 @@ data class AgentRunConfig(
     val maxSteps: Int = 8,
     val confirmHighRisk: Boolean = true,
     val blockedPackages: Set<String> = emptySet(),
-    val stepDelayMs: Long = 360L,
+    val stepDelayMs: Long = 0L,
     val dynamicSettle: Boolean = true,
-    val settlePollMs: Long = 60L,
-    val maxOpenAppWaitMs: Long = 2_800L,
+    val settlePollMs: Long = 0L,
+    val maxOpenAppWaitMs: Long = 2_200L,
     val fastLaunchTargetApp: String? = null,
     val verifyGoal: String = "",
+    val draftSpec: AgentDraftSpec? = null,
     val pcAvailable: Boolean = false,
     val useRecipeMemory: Boolean = true,
     val recipeMemory: AppRecipeMemory? = AppRecipeMemory.shared,
@@ -34,6 +35,35 @@ interface AgentEnvironmentAdapter {
     suspend fun observe(): AgentObservationSnapshot
     suspend fun observe(includeScreenshot: Boolean): AgentObservationSnapshot = observe()
     suspend fun observeFast(): AgentObservationSnapshot = observe(includeScreenshot = false)
+    suspend fun awaitScreenChange(
+        beforeObs: AgentObservationSnapshot,
+        planned: AgentPlannedStep,
+        maxWaitMs: Long,
+    ): AgentObservationSnapshot {
+        var latest = observeFast()
+        fun isReady(snap: AgentObservationSnapshot): Boolean {
+            if (planned.action == AgentActionType.OPEN_APP) {
+                val pkgChanged = snap.packageName.isNotBlank() && snap.packageName != beforeObs.packageName
+                val matchesTarget = planned.appName.isNotBlank() &&
+                    UniversalVisionAgentEngine.packageRoughlyMatchesApp(snap.packageName, planned.appName)
+                val interactiveCount = snap.nodes.count { !it.isPassword && (it.clickable || it.editable) }
+                return (pkgChanged || matchesTarget) && interactiveCount >= 3
+            }
+            return snap.uiSignature != beforeObs.uiSignature
+        }
+        if (isReady(latest) || maxWaitMs <= 0L) return latest
+        val maxAttempts = (maxWaitMs / 40L).toInt().coerceIn(2, 10)
+        var attempts = 0
+        while (attempts < maxAttempts && !isAbortRequested()) {
+            attempts++
+            kotlinx.coroutines.yield()
+            val next = observeFast()
+            latest = next
+            if (isReady(next)) return next
+        }
+        return latest
+    }
+    suspend fun clearStagedDraftInPlace(): Boolean = false
     suspend fun executeAction(step: AgentPlannedStep, obs: AgentObservationSnapshot): AgentActionExecResult
     suspend fun planNextStep(prompt: String, obs: AgentObservationSnapshot): String
     suspend fun delegateToPc(pcAction: String, pcParamsJson: String): AgentPcDelegateResult
@@ -41,6 +71,7 @@ interface AgentEnvironmentAdapter {
     fun resetAbort()
     fun onCursorStatus(badge: String, isAlert: Boolean = false) {}
     fun onCursorPinChanged(pinned: Boolean, badge: String = "") {}
+    fun shouldKeepCursorPinnedOnExit(): Boolean = false
     fun onSpeakProgress(message: String) {}
 }
 
@@ -151,7 +182,17 @@ object UniversalVisionAgentEngine {
         var recipeCursor = 0
         val recordedMissionSteps = mutableListOf<RecordedMissionStep>()
         var executedAnyHighRisk = false
+        val draftSpec = config.draftSpec
+        val expectedTarget = draftSpec?.expectedTarget?.trim().orEmpty()
+        val draftText = draftSpec?.draftText?.trim().orEmpty()
+        val requirePermissionBeforeSubmit = draftSpec?.requirePermissionBeforeSubmit == true
+        var targetVerified = expectedTarget.isBlank()
+        var draftPrepared = draftText.isBlank()
+        var sendApprovedByUser = false
+        var sendActionExecuted = false
+
         val fastLaunchApp = config.fastLaunchTargetApp?.trim()?.takeIf { it.isNotEmpty() }
+            ?: draftSpec?.appName?.trim()?.takeIf { it.isNotEmpty() }
             ?: if (config.dynamicSettle && config.stepDelayMs > 0L) {
                 AgentSafetyGuard.extractFastLaunchAppFromGoal(cleanGoal)
             } else {
@@ -205,6 +246,14 @@ object UniversalVisionAgentEngine {
                     adapter.onCursorStatus("BLOCKED APP", isAlert = true)
                     adapter.onSpeakProgress(msg)
                     return finishFailed(cleanGoal, missionId, stepNumber, maxSteps, obs.packageName, msg, logs, isPcInitiated)
+                }
+
+                if (!targetVerified && expectedTarget.isNotBlank() &&
+                    (fastLaunchApp.isNullOrBlank() || packageRoughlyMatchesApp(obs.packageName, fastLaunchApp))
+                ) {
+                    if (AgentSafetyGuard.isTargetVerifiedOnScreen(obs, expectedTarget)) {
+                        targetVerified = true
+                    }
                 }
 
                 // 1b. Zero-LLM Fast-Launch, Self-Recovery, or Verified Recipe Replay before hitting Live LLM Planner
@@ -312,6 +361,11 @@ object UniversalVisionAgentEngine {
                         lastFeedback = lastStepFeedback,
                         stuckCount = stuckCount,
                         pcAvailable = config.pcAvailable,
+                        draftSpec = draftSpec,
+                        targetVerified = targetVerified,
+                        draftPrepared = draftPrepared,
+                        sendApprovedByUser = sendApprovedByUser,
+                        sendActionExecuted = sendActionExecuted,
                     )
 
                     val planStartNs = System.nanoTime()
@@ -342,13 +396,13 @@ object UniversalVisionAgentEngine {
                             stepNumber = stepNumber,
                             actionLabel = "RETRY PLAN",
                             targetSummary = if (looksTruncated) "Truncated JSON from planner" else "Invalid JSON from planner",
-                            outcome = "Self-recovering ($invalidPlanCount/2)",
+                            outcome = "Self-recovering ($invalidPlanCount/3)",
                             screenChanged = false,
                             observeMs = stepObserveMs,
                             planMs = stepPlanMs,
                             visionUsed = obs.hasScreenshot,
                         )
-                        if (invalidPlanCount >= 2) {
+                        if (invalidPlanCount >= 3) {
                             val msg = "Could not parse a valid action plan after retrying."
                             return finishFailed(cleanGoal, missionId, stepNumber, maxSteps, obs.packageName, msg, logs, isPcInitiated)
                         }
@@ -372,19 +426,148 @@ object UniversalVisionAgentEngine {
                         return finishAborted(cleanGoal, missionId, stepNumber - 1, maxSteps, logs, isPcInitiated, adapter)
                     }
 
+                    if (!targetVerified && expectedTarget.isNotBlank() &&
+                        (fastLaunchApp.isNullOrBlank() || packageRoughlyMatchesApp(batchObs.packageName, fastLaunchApp))
+                    ) {
+                        if (AgentSafetyGuard.isTargetVerifiedOnScreen(batchObs, expectedTarget)) {
+                            targetVerified = true
+                        }
+                    }
+
+                    // Enforce draft-first target verification BEFORE typing draft payload
+                    if (planned.action == AgentActionType.TYPE_TEXT &&
+                        expectedTarget.isNotBlank() &&
+                        !targetVerified
+                    ) {
+                        val isSearchBox = AgentSafetyGuard.isSearchOrLookupFieldStep(planned, batchObs)
+                        val typedLower = planned.text.trim().lowercase(Locale.US)
+                        val targetLower = expectedTarget.lowercase(Locale.US)
+                        val draftLower = draftText.lowercase(Locale.US)
+                        val typingTargetForLookup = typedLower == targetLower || targetLower.contains(typedLower)
+                        val typingDraftEarly = draftLower.isNotBlank() &&
+                            typedLower.contains(draftLower) &&
+                            draftLower != targetLower
+                        if (typingDraftEarly || (!isSearchBox && !typingTargetForLookup)) {
+                            lastStepFeedback = "TARGET UNVERIFIED: Verify and open '$expectedTarget' on screen BEFORE typing draft content."
+                            logs += AgentStepLogEntry(
+                                stepNumber = stepNumber,
+                                actionLabel = "VERIFY TARGET",
+                                targetSummary = expectedTarget.take(40),
+                                outcome = "Blocked typing draft before target verified",
+                                screenChanged = false,
+                                observeMs = if (batchIdx == 0) stepObserveMs else 0L,
+                                planMs = if (batchIdx == 0) stepPlanMs else 0L,
+                                visionUsed = batchObs.hasScreenshot,
+                                batchSize = stepBatchSize,
+                            )
+                            cachedObs = batchObs
+                            shouldStopAfterBatch = true
+                            break
+                        }
+                    }
+
+                    val plannedWithHash = if (planned.expectedNodeHash.isBlank()) {
+                        val matchingNode = if (planned.nodeId.isNotBlank()) {
+                            batchObs.nodes.firstOrNull { it.id == planned.nodeId }
+                        } else if (planned.targetLabel.isNotBlank()) {
+                            val needle = planned.targetLabel.lowercase(Locale.US)
+                            batchObs.nodes.firstOrNull { it.label.lowercase(Locale.US) == needle }
+                                ?: batchObs.nodes.firstOrNull { it.label.lowercase(Locale.US).contains(needle) }
+                        } else {
+                            null
+                        }
+                        if (matchingNode != null && matchingNode.nodeHash.isNotBlank()) {
+                            planned.copy(
+                                expectedNodeHash = matchingNode.nodeHash,
+                                nodeId = if (planned.nodeId.isBlank()) matchingNode.id else planned.nodeId,
+                            )
+                        } else {
+                            planned
+                        }
+                    } else {
+                        planned
+                    }
+
+                    val isSearchStep = AgentSafetyGuard.isSearchOrLookupFieldStep(plannedWithHash, batchObs)
+                    val effectivePlanned = if (requirePermissionBeforeSubmit &&
+                        !sendApprovedByUser &&
+                        plannedWithHash.action == AgentActionType.TYPE_TEXT &&
+                        !isSearchStep &&
+                        plannedWithHash.submit
+                    ) {
+                        plannedWithHash.copy(submit = false)
+                    } else {
+                        plannedWithHash
+                    }
+
                     _state.update {
                         it.copy(
                             currentStep = stepNumber,
-                            lastThought = planned.reasoning.ifBlank { planned.messageToUser },
-                            currentBadge = planned.badge,
+                            lastThought = effectivePlanned.reasoning.ifBlank { effectivePlanned.messageToUser },
+                            currentBadge = effectivePlanned.badge,
                             stepLog = logs.toList(),
                         )
                     }
-                    onStepUpdate?.invoke(stepNumber, maxSteps, planned.badge, planned.reasoning)
+                    onStepUpdate?.invoke(stepNumber, maxSteps, effectivePlanned.badge, effectivePlanned.reasoning)
 
                     // Terminal planner actions
-                    when (planned.action) {
+                    when (effectivePlanned.action) {
                         AgentActionType.DONE -> {
+                            // If draft is ready & permission was requested before sending, ask user now before failing verification.
+                            if (requirePermissionBeforeSubmit && draftPrepared && !sendApprovedByUser) {
+                                val permApp = draftSpec?.appName?.ifBlank { fastLaunchApp.orEmpty() }
+                                    ?: batchObs.packageName.substringAfterLast('.')
+                                val permTarget = expectedTarget.ifBlank { effectivePlanned.targetLabel }
+                                val permContent = draftText
+                                val promptMsg = buildDraftPermissionPrompt(permApp, permTarget, permContent)
+                                adapter.onCursorStatus("CONFIRM?", isAlert = true)
+                                _state.update {
+                                    it.copy(
+                                        status = AgentMissionStatus.AWAITING_CONFIRMATION,
+                                        currentBadge = "CONFIRM?",
+                                        pendingConfirmationPrompt = promptMsg,
+                                        pendingPermissionApp = permApp,
+                                        pendingPermissionTarget = permTarget,
+                                        pendingPermissionContent = permContent,
+                                        lastThought = promptMsg,
+                                    )
+                                }
+                                adapter.onSpeakProgress(promptMsg)
+                                val approved = if (awaitUserConfirmation != null) {
+                                    awaitUserConfirmation(promptMsg)
+                                } else {
+                                    val deferred = CompletableDeferred<Boolean>()
+                                    pendingConfirmationDeferred = deferred
+                                    deferred.await()
+                                }
+                                pendingConfirmationDeferred = null
+                                _state.update {
+                                    it.copy(
+                                        pendingConfirmationPrompt = null,
+                                        pendingPermissionApp = "",
+                                        pendingPermissionTarget = "",
+                                        pendingPermissionContent = "",
+                                    )
+                                }
+                                if (!approved || shouldAbort(adapter)) {
+                                    adapter.clearStagedDraftInPlace()
+                                    val msg = "Draft removed and action cancelled by user."
+                                    logs += AgentStepLogEntry(
+                                        stepNumber = stepNumber,
+                                        actionLabel = "CANCEL DRAFT",
+                                        targetSummary = permTarget.ifBlank { permApp }.take(40),
+                                        outcome = msg,
+                                        screenChanged = true,
+                                    )
+                                    return finishAborted(cleanGoal, missionId, stepNumber, maxSteps, logs, isPcInitiated, adapter, reason = msg)
+                                }
+                                sendApprovedByUser = true
+                                lastStepFeedback = "Permission GRANTED by user. Execute the Send/Submit action now and verify before returning done."
+                                cachedObs = batchObs
+                                shouldStopAfterBatch = true
+                                break
+                            }
+
                             val verification = AgentGoalVerifier.verifyBeforeDone(
                                 goal = cleanGoal,
                                 verifyGoal = config.verifyGoal,
@@ -392,6 +575,11 @@ object UniversalVisionAgentEngine {
                                 obs = batchObs,
                                 logs = logs,
                                 executedUiActions = executedUiActions,
+                                requirePermissionBeforeSubmit = requirePermissionBeforeSubmit,
+                                sendApprovedByUser = sendApprovedByUser,
+                                sendActionExecuted = sendActionExecuted,
+                                draftText = draftText,
+                                draftPrepared = draftPrepared,
                             )
                             if (!verification.approved) {
                                 prematureDoneCount++
@@ -435,8 +623,8 @@ object UniversalVisionAgentEngine {
                                 shouldStopAfterBatch = true
                                 break
                             }
-                            val summary = planned.messageToUser.ifBlank { "Mission completed." }
-                            if (!executedAnyHighRisk) {
+                            val summary = effectivePlanned.messageToUser.ifBlank { "Mission completed." }
+                            if (!executedAnyHighRisk && !requirePermissionBeforeSubmit) {
                                 recipeMem?.recordVerifiedMission(
                                     goal = cleanGoal,
                                     recordedSteps = recordedMissionSteps,
@@ -452,7 +640,7 @@ object UniversalVisionAgentEngine {
                                 currentStep = stepNumber,
                                 maxSteps = maxSteps,
                                 currentBadge = "COMPLETE",
-                                lastThought = planned.reasoning,
+                                lastThought = effectivePlanned.reasoning,
                                 activePackage = batchObs.packageName,
                                 stepLog = (logs + AgentStepLogEntry(
                                     stepNumber = stepNumber,
@@ -473,21 +661,21 @@ object UniversalVisionAgentEngine {
                         }
 
                         AgentActionType.FAIL -> {
-                            val err = planned.messageToUser.ifBlank { "Agent stopped because the goal could not be completed." }
+                            val err = effectivePlanned.messageToUser.ifBlank { "Agent stopped because the goal could not be completed." }
                             adapter.onCursorStatus("AGENT FAILED", isAlert = true)
                             adapter.onSpeakProgress(err)
                             return finishFailed(cleanGoal, missionId, stepNumber, maxSteps, batchObs.packageName, err, logs, isPcInitiated)
                         }
 
                         AgentActionType.ASK_USER -> {
-                            val question = planned.messageToUser.ifBlank { "I need your input to continue." }
+                            val question = effectivePlanned.messageToUser.ifBlank { "I need your input to continue." }
                             adapter.onCursorStatus("INPUT?", isAlert = true)
                             _state.update {
                                 it.copy(
                                     status = AgentMissionStatus.AWAITING_USER_INPUT,
                                     currentBadge = "INPUT NEEDED",
                                     pendingUserQuestion = question,
-                                    lastThought = planned.reasoning.ifBlank { question },
+                                    lastThought = effectivePlanned.reasoning.ifBlank { question },
                                 )
                             }
                             adapter.onSpeakProgress(question)
@@ -527,24 +715,41 @@ object UniversalVisionAgentEngine {
                         else -> Unit
                     }
 
-                    // 4. SAFETY GATE (Context-Aware High-Risk Confirmation)
+                    // 4. SAFETY GATE (Context-Aware High-Risk & Draft-Submit Confirmation)
                     val risk = AgentSafetyGuard.classifyRisk(
-                        step = planned,
+                        step = effectivePlanned,
                         activePackage = batchObs.packageName,
                         obs = batchObs,
                     )
                     if (risk == AgentRiskLevel.HIGH_RISK) {
                         executedAnyHighRisk = true
                     }
-                    if (config.confirmHighRisk && risk == AgentRiskLevel.HIGH_RISK) {
-                        val promptMsg = AgentSafetyGuard.buildConfirmationPrompt(planned, batchObs.packageName)
+                    val needsDraftSubmitGate = requirePermissionBeforeSubmit &&
+                        !sendApprovedByUser &&
+                        AgentSafetyGuard.isLikelySendOrSubmitAction(effectivePlanned, batchObs)
+                    val needsConfirmGate = needsDraftSubmitGate ||
+                        (config.confirmHighRisk && risk == AgentRiskLevel.HIGH_RISK && !(requirePermissionBeforeSubmit && sendApprovedByUser))
+                    if (needsConfirmGate) {
+                        val permApp = draftSpec?.appName?.ifBlank { fastLaunchApp.orEmpty() }
+                            ?.ifBlank { batchObs.packageName.substringAfterLast('.') }
+                            ?: batchObs.packageName.substringAfterLast('.')
+                        val permTarget = expectedTarget.ifBlank { effectivePlanned.targetLabel }
+                        val permContent = draftText.ifBlank { effectivePlanned.text }
+                        val promptMsg = if (needsDraftSubmitGate && (permTarget.isNotBlank() || permContent.isNotBlank())) {
+                            buildDraftPermissionPrompt(permApp, permTarget, permContent)
+                        } else {
+                            AgentSafetyGuard.buildConfirmationPrompt(effectivePlanned, batchObs.packageName)
+                        }
                         adapter.onCursorStatus("CONFIRM?", isAlert = true)
                         _state.update {
                             it.copy(
                                 status = AgentMissionStatus.AWAITING_CONFIRMATION,
                                 currentBadge = "CONFIRM?",
                                 pendingConfirmationPrompt = promptMsg,
-                                lastThought = planned.reasoning.ifBlank { promptMsg },
+                                pendingPermissionApp = permApp,
+                                pendingPermissionTarget = permTarget,
+                                pendingPermissionContent = permContent,
+                                lastThought = effectivePlanned.reasoning.ifBlank { promptMsg },
                             )
                         }
                         adapter.onSpeakProgress(promptMsg)
@@ -556,48 +761,116 @@ object UniversalVisionAgentEngine {
                             deferred.await()
                         }
                         pendingConfirmationDeferred = null
-                        _state.update { it.copy(pendingConfirmationPrompt = null) }
+                        _state.update {
+                            it.copy(
+                                pendingConfirmationPrompt = null,
+                                pendingPermissionApp = "",
+                                pendingPermissionTarget = "",
+                                pendingPermissionContent = "",
+                            )
+                        }
                         if (!approved || shouldAbort(adapter)) {
-                            val msg = "High-risk action cancelled by user."
+                            if (draftSpec != null || draftPrepared) {
+                                adapter.clearStagedDraftInPlace()
+                            }
+                            val msg = if (needsDraftSubmitGate) {
+                                "Draft removed and action cancelled by user."
+                            } else {
+                                "High-risk action cancelled by user."
+                            }
                             logs += AgentStepLogEntry(
                                 stepNumber = stepNumber,
-                                actionLabel = planned.action.badgeLabel,
-                                targetSummary = planned.targetLabel.ifBlank { planned.pcAction },
+                                actionLabel = effectivePlanned.action.badgeLabel,
+                                targetSummary = effectivePlanned.targetLabel.ifBlank { effectivePlanned.pcAction },
                                 outcome = msg,
                                 screenChanged = false,
                             )
                             return finishAborted(cleanGoal, missionId, stepNumber, maxSteps, logs, isPcInitiated, adapter, reason = msg)
                         }
+                        if (requirePermissionBeforeSubmit) {
+                            sendApprovedByUser = true
+                        }
                     }
 
                     // 5. ACT
-                    val isPcAction = planned.action == AgentActionType.DELEGATE_PC
+                    val isPcAction = effectivePlanned.action == AgentActionType.DELEGATE_PC
                     _state.update {
                         it.copy(
                             status = if (isPcAction) AgentMissionStatus.WAITING_PC else AgentMissionStatus.ACTING,
-                            currentBadge = planned.badge,
+                            currentBadge = effectivePlanned.badge,
                         )
                     }
-                    adapter.onCursorStatus(planned.badge)
-                    onStepUpdate?.invoke(stepNumber, maxSteps, planned.badge, planned.reasoning)
+                    adapter.onCursorStatus(effectivePlanned.badge)
+                    onStepUpdate?.invoke(stepNumber, maxSteps, effectivePlanned.badge, effectivePlanned.reasoning)
 
                     val actStartNs = System.nanoTime()
                     val execResult = if (isPcAction) {
-                        val pcRes = adapter.delegateToPc(planned.pcAction, planned.pcParamsJson)
+                        val pcRes = adapter.delegateToPc(effectivePlanned.pcAction, effectivePlanned.pcParamsJson)
                         AgentActionExecResult(
                             success = pcRes.ok,
                             outcomeSummary = pcRes.summary.ifBlank { if (pcRes.ok) "PC action succeeded." else "PC action failed." },
                         )
                     } else {
-                        adapter.executeAction(planned, batchObs)
+                        adapter.executeAction(effectivePlanned, batchObs)
                     }
                     val stepActMs = (System.nanoTime() - actStartNs) / 1_000_000L
+
+                    if (execResult.success) {
+                        if (effectivePlanned.action == AgentActionType.TYPE_TEXT) {
+                            val typedNorm = effectivePlanned.text.trim()
+                            val isDraftType = !isSearchStep && (
+                                (draftText.isNotBlank() && typedNorm.contains(draftText, ignoreCase = true)) ||
+                                    (targetVerified && draftText.isNotBlank())
+                                )
+                            if (isDraftType) {
+                                draftPrepared = true
+                            }
+                        }
+                        if ((!requirePermissionBeforeSubmit || sendApprovedByUser) &&
+                            AgentSafetyGuard.isLikelySendOrSubmitAction(effectivePlanned, batchObs)
+                        ) {
+                            sendActionExecuted = true
+                        }
+                    }
+
+                    if (!execResult.success && (
+                        execResult.outcomeSummary.contains("disappeared", ignoreCase = true) ||
+                        execResult.outcomeSummary.contains("changed", ignoreCase = true) ||
+                        execResult.outcomeSummary.contains("re-reading", ignoreCase = true) ||
+                        execResult.outcomeSummary.contains("re-read", ignoreCase = true)
+                    )) {
+                        cachedObs = null
+                        lastStepFeedback = execResult.outcomeSummary
+                        logs += AgentStepLogEntry(
+                            stepNumber = stepNumber,
+                            actionLabel = "NODE VERIFY",
+                            targetSummary = effectivePlanned.targetLabel.ifBlank { effectivePlanned.nodeId }.take(40),
+                            outcome = execResult.outcomeSummary.take(90),
+                            screenChanged = false,
+                            observeMs = if (batchIdx == 0) stepObserveMs else 0L,
+                            planMs = if (batchIdx == 0) stepPlanMs else 0L,
+                            actMs = stepActMs,
+                            settleMs = 0L,
+                            visionUsed = obs.hasScreenshot,
+                            batchSize = stepBatchSize,
+                        )
+                        _state.update {
+                            it.copy(
+                                currentBadge = "RE-PLANNING",
+                                lastThought = execResult.outcomeSummary,
+                                stepLog = logs.toList(),
+                            )
+                        }
+                        adapter.onCursorStatus("RE-PLANNING")
+                        shouldStopAfterBatch = true
+                        break
+                    }
 
                     if (shouldAbort(adapter)) {
                         return finishAborted(cleanGoal, missionId, stepNumber, maxSteps, logs, isPcInitiated, adapter)
                     }
 
-                    // 6. FAST DYNAMIC SETTLE & VERIFY
+                    // 6. EVENT-DRIVEN SETTLE & VERIFY (ZERO FIXED TIMERS)
                     _state.update {
                         it.copy(
                             status = AgentMissionStatus.VERIFYING,
@@ -609,31 +882,43 @@ object UniversalVisionAgentEngine {
                     val afterObs = awaitScreenSettle(
                         adapter = adapter,
                         beforeObs = batchObs,
-                        planned = planned,
+                        planned = effectivePlanned,
                         config = config,
                         isLastInBatch = !hasMoreInBatch,
                     )
                     val stepSettleMs = (System.nanoTime() - settleStartNs) / 1_000_000L
 
-                    if (execResult.success && planned.action != AgentActionType.WAIT) {
+                    if (!targetVerified && expectedTarget.isNotBlank() &&
+                        (fastLaunchApp.isNullOrBlank() || packageRoughlyMatchesApp(afterObs.packageName, fastLaunchApp))
+                    ) {
+                        if (AgentSafetyGuard.isTargetVerifiedOnScreen(afterObs, expectedTarget)) {
+                            targetVerified = true
+                        }
+                    }
+
+                    if (execResult.success && effectivePlanned.action != AgentActionType.WAIT) {
                         executedUiActions++
                         if (!stepWasRecipe &&
-                            planned.action !in setOf(AgentActionType.DONE, AgentActionType.FAIL, AgentActionType.ASK_USER, AgentActionType.DELEGATE_PC)
+                            effectivePlanned.action !in setOf(AgentActionType.DONE, AgentActionType.FAIL, AgentActionType.ASK_USER, AgentActionType.DELEGATE_PC)
                         ) {
                             recordedMissionSteps += RecordedMissionStep(
-                                plannedStep = planned,
+                                plannedStep = effectivePlanned,
                                 beforeObs = batchObs,
                                 riskLevel = risk,
                             )
                         }
                     }
                     val screenChanged = isPcAction || afterObs.uiSignature != batchObs.uiSignature
-                    if (!screenChanged && planned.action != AgentActionType.WAIT) {
+                    val isStaleNodeRecovery = execResult.usedFallback && execResult.outcomeSummary.contains("Stale node", ignoreCase = true)
+                    if (isStaleNodeRecovery) {
+                        cachedObs = null
+                        lastStepFeedback = execResult.outcomeSummary
+                    } else if (!screenChanged && effectivePlanned.action != AgentActionType.WAIT) {
                         stuckCount++
                         lastStepFeedback = if (stuckCount >= 2) {
-                            "STUCK ($stuckCount): '${planned.action.wireName}' on '${planned.targetLabel}' did not change screen. Dismiss popups, press BACK, scroll, or use tap_xy."
+                            "STUCK ($stuckCount): '${effectivePlanned.action.wireName}' on '${effectivePlanned.targetLabel}' did not change screen. Dismiss popups, press BACK, scroll, or use tap_xy."
                         } else {
-                            "No screen change after '${planned.action.wireName}' (${execResult.outcomeSummary}). Try different target or scroll."
+                            "No screen change after '${effectivePlanned.action.wireName}' (${execResult.outcomeSummary}). Try different target or scroll."
                         }
                     } else if (!execResult.success) {
                         stuckCount++
@@ -642,6 +927,8 @@ object UniversalVisionAgentEngine {
                         stuckCount = 0
                         lastStepFeedback = "OK: ${execResult.outcomeSummary}"
                     }
+
+                    val planned = effectivePlanned
 
                     logs += AgentStepLogEntry(
                         stepNumber = stepNumber,
@@ -682,6 +969,11 @@ object UniversalVisionAgentEngine {
                                     obs = afterObs,
                                     logs = logs,
                                     executedUiActions = executedUiActions,
+                                    requirePermissionBeforeSubmit = requirePermissionBeforeSubmit,
+                                    sendApprovedByUser = sendApprovedByUser,
+                                    sendActionExecuted = sendActionExecuted,
+                                    draftText = draftText,
+                                    draftPrepared = draftPrepared,
                                 )
                                 if (recipeVerify.approved) {
                                     recipeMem?.markRecipeReused(activeMatch.recipe.id)
@@ -761,7 +1053,33 @@ object UniversalVisionAgentEngine {
                 isPcInitiated = isPcInitiated,
             )
         } finally {
-            adapter.onCursorPinChanged(false, "")
+            if (!adapter.shouldKeepCursorPinnedOnExit()) {
+                adapter.onCursorPinChanged(false, "")
+            }
+        }
+    }
+
+    private fun buildDraftPermissionPrompt(
+        appName: String,
+        target: String,
+        content: String,
+    ): String {
+        val cleanApp = appName.trim()
+        val cleanTarget = target.trim()
+        val cleanContent = content.trim()
+        return buildString {
+            append("Allow ")
+            if (cleanApp.isNotBlank()) append("$cleanApp · ")
+            if (cleanTarget.isNotBlank()) {
+                append("to $cleanTarget")
+            } else {
+                append("action")
+            }
+            if (cleanContent.isNotBlank()) {
+                append(": \"$cleanContent\"?")
+            } else {
+                append("?")
+            }
         }
     }
 
@@ -772,48 +1090,19 @@ object UniversalVisionAgentEngine {
         config: AgentRunConfig,
         isLastInBatch: Boolean,
     ): AgentObservationSnapshot {
-        if (!config.dynamicSettle || config.stepDelayMs <= 0L) {
-            if (config.stepDelayMs > 0L) {
-                delay(config.stepDelayMs)
-            }
-            return adapter.observe()
+        if (!config.dynamicSettle) {
+            return adapter.observeFast()
         }
         if (planned.action == AgentActionType.DELEGATE_PC || planned.action == AgentActionType.WAIT) {
             return adapter.observeFast()
         }
         val maxWaitMs = when (planned.action) {
-            AgentActionType.OPEN_APP -> config.maxOpenAppWaitMs.coerceAtLeast(config.stepDelayMs)
-            AgentActionType.TYPE_TEXT -> if (planned.submit) maxOf(config.stepDelayMs, 650L) else minOf(config.stepDelayMs, 220L)
-            else -> if (isLastInBatch) config.stepDelayMs else minOf(config.stepDelayMs, 260L)
+            AgentActionType.OPEN_APP -> config.maxOpenAppWaitMs.coerceAtLeast(1_200L)
+            AgentActionType.TYPE_TEXT -> if (planned.submit) 900L else 350L
+            else -> if (isLastInBatch) 900L else 450L
         }
-        val pollMs = config.settlePollMs.coerceIn(35L, 120L)
-        var elapsed = 0L
-        var latest = beforeObs
-        while (elapsed < maxWaitMs) {
-            if (shouldAbort(adapter)) return latest
-            delay(pollMs)
-            elapsed += pollMs
-            latest = adapter.observeFast()
-            val changed = latest.uiSignature != beforeObs.uiSignature
-            val interactiveCount = latest.nodes.count { !it.isPassword && (it.clickable || it.editable) }
-            if (planned.action == AgentActionType.OPEN_APP) {
-                val pkgChanged = latest.packageName.isNotBlank() && latest.packageName != beforeObs.packageName
-                val matchesTarget = planned.appName.isNotBlank() && packageRoughlyMatchesApp(latest.packageName, planned.appName)
-                if ((pkgChanged || matchesTarget) && interactiveCount >= 3) {
-                    delay(120L)
-                    return adapter.observeFast()
-                }
-                if (pkgChanged && elapsed >= 650L) {
-                    // Package switched but screen is still sparse (e.g. WebView/game splash): give one short final settle.
-                    delay(180L)
-                    return adapter.observeFast()
-                }
-            } else if (changed) {
-                delay(60L)
-                return adapter.observeFast()
-            }
-        }
-        return latest
+        if (shouldAbort(adapter)) return beforeObs
+        return adapter.awaitScreenChange(beforeObs, planned, maxWaitMs)
     }
 
     private fun shouldEscalateToVision(
@@ -982,10 +1271,27 @@ object UniversalVisionAgentEngine {
         stuckCount: Int,
         pcAvailable: Boolean,
         verifyGoal: String = "",
+        draftSpec: AgentDraftSpec? = null,
+        targetVerified: Boolean = true,
+        draftPrepared: Boolean = true,
+        sendApprovedByUser: Boolean = true,
+        sendActionExecuted: Boolean = false,
     ): String = buildString {
         appendLine("GOAL: $goal")
         if (verifyGoal.isNotBlank()) {
             appendLine("VERIFY CRITERIA: $verifyGoal")
+        }
+        if (draftSpec != null && draftSpec.hasDraftProtocol) {
+            appendLine(
+                "DRAFT-FIRST PROTOCOL: expectedTarget=\"${draftSpec.expectedTarget}\" | targetVerified=$targetVerified | " +
+                    "draftText=\"${draftSpec.draftText}\" | draftPrepared=$draftPrepared | " +
+                    "requirePermission=${draftSpec.requirePermissionBeforeSubmit} | approved=$sendApprovedByUser | sent=$sendActionExecuted",
+            )
+            appendLine(
+                "DRAFT RULES: 1) Verify expectedTarget is open/selected in screen headers BEFORE typing draftText (only type expectedTarget in search/recipient lookup). " +
+                    "2) Stage draftText with submit=false. 3) Trigger send/submit only after draftPrepared=true so user permission card appears cleanly. " +
+                    "4) Never return done until sent=true when requirePermission=true.",
+            )
         }
         appendLine(
             "STEP: $stepNumber/$maxSteps | APP: ${obs.packageName.ifBlank { "unknown" }} | " +
@@ -1024,7 +1330,7 @@ object UniversalVisionAgentEngine {
         }
         appendLine("""Reply ONLY raw JSON. Single action OR up to 3 safe chained steps via "actions":[...]:""")
         appendLine("""{"action":"tap_node|tap_xy|double_tap_xy|long_press_xy|type_text|scroll|open_app|global_nav|wait|delegate_pc|ask_user|done|fail","node_id":"","target_label":"","x":500,"y":500,"text":"","submit":false,"append":false,"direction":"DOWN|UP|LEFT|RIGHT","nav_target":"HOME|BACK|RECENTS","app":"","wait_ms":400,"pc_action":"","pc_params":{},"risk":"low|high","badge":"TAG","reasoning":"brief","message":"summary"}""")
-        appendLine("SPEED RULES: Be fast and decisive. Set submit=true on type_text for search/chat boxes when pressing Enter should run it immediately. If you can tap a search bar AND type+submit right after when the field is already editable, batch them in \"actions\":[...]. Never return done before the requested result/action actually appears on screen. Mark payments, deletes, sends, purchases as risk=\"high\". Never type passwords/OTPs.")
+        appendLine("SPEED RULES: Be fast and decisive. Set submit=true on type_text ONLY for search bars (NOT when requirePermission=true draft mode). If you can tap a search bar AND type+submit right after when the field is already editable, batch them in \"actions\":[...]. Never return done before the requested result/action actually appears on screen. Mark payments, deletes, sends, purchases as risk=\"high\". Never type passwords/OTPs.")
     }
 }
 

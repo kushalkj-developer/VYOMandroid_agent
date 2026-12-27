@@ -154,9 +154,30 @@ class CloudAuthAndVersionTest {
     @Test
     fun geminiApiSettingsSubBranch_rendersRefreshAndModelSelectors() {
         val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences(com.example.voice.WakeWordContract.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val sampleModels = listOf(
+            com.example.voice.GeminiAvailableModel(
+                id = "api-text-alpha",
+                displayName = "API Text Alpha",
+                supportedMethods = listOf("generateContent"),
+                inputModalities = listOf("TEXT"),
+                outputModalities = listOf("TEXT"),
+            ),
+            com.example.voice.GeminiAvailableModel(
+                id = "api-imagen-one",
+                displayName = "API Imagen One",
+                supportedMethods = listOf("predict"),
+                inputModalities = listOf("TEXT"),
+                outputModalities = listOf("IMAGE"),
+            ),
+        )
+        prefs.edit().putString(
+            "ai_available_gemini_models_json",
+            com.example.voice.GeminiModelSelector.encodeModelsJson(sampleModels),
+        ).apply()
+
         val vm = VoiceEngineViewModel(app)
-        vm.setSelectedFastModelId("gemini-2.5-flash-lite")
-        vm.setSelectedHighModelId("gemini-2.5-pro")
+        vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "api-text-alpha")
 
         composeRule.setContent {
             VoiceOrbTheme {
@@ -169,12 +190,15 @@ class CloudAuthAndVersionTest {
         }
 
         composeRule.onNodeWithTag("refresh_models_button").assertExists()
-        composeRule.onNodeWithTag("fast_model_dropdown").assertExists()
-        composeRule.onNodeWithTag("high_model_dropdown").assertExists()
-        composeRule.onNodeWithTag("active_fast_model_label").assertTextEquals("gemini-2.5-flash-lite")
-        composeRule.onNodeWithTag("active_high_model_label").assertTextEquals("gemini-2.5-pro")
+        composeRule.onNodeWithTag("slot_dropdown_text").assertExists()
+        composeRule.onNodeWithTag("slot_dropdown_image_generation").assertExists()
+        composeRule.onNodeWithTag("slot_dropdown_video_generation").assertExists()
+        composeRule.onNodeWithTag("slot_dropdown_audio").assertExists()
+        composeRule.onNodeWithTag("slot_dropdown_transcription").assertExists()
+        composeRule.onNodeWithTag("slot_selected_id_text", useUnmergedTree = true)
+            .assertTextEquals("api-text-alpha")
 
-        vm.setSelectedFastModelId("")
-        vm.setSelectedHighModelId("")
+        vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "")
+        prefs.edit().remove("ai_available_gemini_models_json").apply()
     }
 }

@@ -561,53 +561,65 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `smart prompt router sends simple greetings and short facts to fast flash model`() {
-        val hi = com.example.voice.SmartPromptRouter.route("Hey Jarvis")
+    fun `smart prompt router preserves assigned text slot model across quick and complex routes`() {
+        val hi = com.example.voice.SmartPromptRouter.route("Hey VYOM", textSlotModelName = "api-text-a")
         assertEquals(com.example.voice.QueryRoute.FAST, hi.route)
-        assertEquals(com.example.voice.SmartPromptRouter.FAST_MODEL, hi.modelName)
+        assertEquals("api-text-a", hi.modelName)
         assertFalse(hi.useSearchGrounding)
         assertFalse(hi.forcedByUser)
 
-        val quick = com.example.voice.SmartPromptRouter.route("What is the capital of Japan?")
+        val quick = com.example.voice.SmartPromptRouter.route("What is the capital of Japan?", textSlotModelName = "api-text-a")
         assertEquals(com.example.voice.QueryRoute.FAST, quick.route)
-        assertEquals(com.example.voice.SmartPromptRouter.FAST_MODEL, quick.modelName)
+        assertEquals("api-text-a", quick.modelName)
         assertFalse(quick.useSearchGrounding)
     }
 
     @Test
-    fun `smart prompt router routes coding, planning, research, and long prompts to complex model with grounding`() {
-        val coding = com.example.voice.SmartPromptRouter.route("Write a Kotlin function to sort a list and explain complexity")
+    fun `smart prompt router routes coding, planning, research, and long prompts with grounding on assigned text model`() {
+        val coding = com.example.voice.SmartPromptRouter.route(
+            "Write a Kotlin function to sort a list and explain complexity",
+            textSlotModelName = "api-text-b",
+        )
         assertEquals(com.example.voice.QueryRoute.COMPLEX, coding.route)
-        assertEquals(com.example.voice.SmartPromptRouter.COMPLEX_MODEL, coding.modelName)
+        assertEquals("api-text-b", coding.modelName)
         assertTrue(coding.useSearchGrounding)
 
-        val planning = com.example.voice.SmartPromptRouter.route("Create a step by step roadmap to launch an Android app")
+        val planning = com.example.voice.SmartPromptRouter.route(
+            "Create a step by step roadmap to launch an Android app",
+            textSlotModelName = "api-text-b",
+        )
         assertEquals(com.example.voice.QueryRoute.COMPLEX, planning.route)
         assertTrue(planning.useSearchGrounding)
 
-        val liveNews = com.example.voice.SmartPromptRouter.route("What is the latest stock price of Google today?")
+        val liveNews = com.example.voice.SmartPromptRouter.route(
+            "What is the latest stock price of Google today?",
+            textSlotModelName = "api-text-b",
+        )
         assertEquals(com.example.voice.QueryRoute.COMPLEX, liveNews.route)
         assertTrue(liveNews.useSearchGrounding)
 
-        val multiQuestion = com.example.voice.SmartPromptRouter.route("Should I use Compose? Or XML? Explain both.")
+        val multiQuestion = com.example.voice.SmartPromptRouter.route(
+            "Should I use Compose? Or XML? Explain both.",
+            textSlotModelName = "api-text-b",
+        )
         assertEquals(com.example.voice.QueryRoute.COMPLEX, multiQuestion.route)
     }
 
     @Test
     fun `smart prompt router honors Deep Think voice prefix, multimodal flag, and manual Pro Mode toggle`() {
-        val prefixed = com.example.voice.SmartPromptRouter.route("Deep think: hello world")
+        val prefixed = com.example.voice.SmartPromptRouter.route("Deep think: hello world", textSlotModelName = "api-text-b")
         assertEquals(com.example.voice.QueryRoute.COMPLEX, prefixed.route)
         assertTrue(prefixed.forcedByUser)
         assertEquals("hello world", prefixed.cleanedPrompt)
         assertTrue(prefixed.useSearchGrounding)
 
-        val proToggle = com.example.voice.SmartPromptRouter.route("thanks", proModeEnabled = true)
+        val proToggle = com.example.voice.SmartPromptRouter.route("thanks", proModeEnabled = true, textSlotModelName = "api-text-b")
         assertEquals(com.example.voice.QueryRoute.COMPLEX, proToggle.route)
         assertTrue(proToggle.forcedByUser)
 
-        val multimodal = com.example.voice.SmartPromptRouter.route("What is this?", hasMultimodal = true)
+        val multimodal = com.example.voice.SmartPromptRouter.route("What is this?", hasMultimodal = true, textSlotModelName = "api-text-b")
         assertEquals(com.example.voice.QueryRoute.COMPLEX, multimodal.route)
-        assertEquals(com.example.voice.SmartPromptRouter.COMPLEX_MODEL, multimodal.modelName)
+        assertEquals("api-text-b", multimodal.modelName)
     }
 
     @Test
@@ -1991,12 +2003,13 @@ class ExampleRobolectricTest {
     fun `geminiDirectRestClient builds chat and TTS payloads and parses SSE and audio responses`() {
         val chatJson = org.json.JSONObject(
             com.example.voice.GeminiDirectRestClient.buildChatPayloadJson(
-                modelName = "gemini-4-hydrogen",
+                modelName = "api-pro-model",
                 thinkingLevel = "MINIMAL",
                 systemInstruction = "Be concise",
                 history = emptyList(),
                 userPrompt = "Explain coroutines",
                 useSearchGrounding = true,
+                thinkingSupported = true,
             ),
         )
         assertEquals(
@@ -2010,12 +2023,13 @@ class ExampleRobolectricTest {
 
         val liteJson = org.json.JSONObject(
             com.example.voice.GeminiDirectRestClient.buildChatPayloadJson(
-                modelName = "gemini-3.5-flash-lite",
+                modelName = "api-flash-lite",
                 thinkingLevel = "MINIMAL",
                 systemInstruction = "Be fast",
                 history = emptyList(),
                 userPrompt = "Hi",
                 useSearchGrounding = false,
+                thinkingSupported = true,
             ),
         )
         assertEquals(
@@ -2025,6 +2039,19 @@ class ExampleRobolectricTest {
                 .getString("thinkingLevel"),
         )
         assertFalse(liteJson.has("tools"))
+
+        val nonThinkingJson = org.json.JSONObject(
+            com.example.voice.GeminiDirectRestClient.buildChatPayloadJson(
+                modelName = "api-basic-model",
+                thinkingLevel = "MINIMAL",
+                systemInstruction = "Be fast",
+                history = emptyList(),
+                userPrompt = "Hi",
+                useSearchGrounding = false,
+                thinkingSupported = false,
+            ),
+        )
+        assertFalse(nonThinkingJson.has("generationConfig"))
 
         val ttsJson = org.json.JSONObject(
             com.example.voice.GeminiDirectRestClient.buildTtsPayloadJson(
@@ -2153,10 +2180,15 @@ class ExampleRobolectricTest {
         """.trimIndent()
 
         val parsed = com.example.voice.GeminiDirectRestClient.parseAvailableModelsJson(sampleJson)
-        assertEquals(2, parsed.size)
-        assertEquals(listOf("gemini-2.5-flash-lite", "gemini-2.5-pro"), parsed.map { it.id })
-        assertEquals("gemini-2.5-flash-lite", com.example.voice.GeminiModelSelector.pickDefaultFastModel(parsed))
-        assertEquals("gemini-2.5-pro", com.example.voice.GeminiModelSelector.pickDefaultHighModel(parsed))
+        assertEquals(3, parsed.size)
+        assertEquals(
+            listOf("gemini-2.5-flash-lite", "gemini-2.5-pro"),
+            com.example.voice.GeminiModelSelector.modelsForSlot(parsed, com.example.voice.ModelWorkSlot.TEXT).map { it.id },
+        )
+        assertEquals(
+            listOf("gemini-2.5-flash-preview-tts"),
+            com.example.voice.GeminiModelSelector.modelsForSlot(parsed, com.example.voice.ModelWorkSlot.AUDIO).map { it.id },
+        )
 
         val encoded = com.example.voice.GeminiModelSelector.encodeModelsJson(parsed)
         val decoded = com.example.voice.GeminiModelSelector.decodeModelsJson(encoded)
@@ -2167,42 +2199,37 @@ class ExampleRobolectricTest {
     fun `smart prompt router honors negations, casual news on Fast, and math or physics on High`() {
         val negated = com.example.voice.SmartPromptRouter.route(
             rawPrompt = "Don't do deep research, just explain quantum physics in one sentence",
-            fastModelName = "gemini-2.5-flash-lite",
-            complexModelName = "gemini-2.5-pro",
+            textSlotModelName = "api-text-main",
         )
         assertEquals(com.example.voice.QueryRoute.FAST, negated.route)
-        assertEquals("gemini-2.5-flash-lite", negated.modelName)
+        assertEquals("api-text-main", negated.modelName)
         assertTrue(negated.forcedByUser)
 
         val quickAnswer = com.example.voice.SmartPromptRouter.route(
             rawPrompt = "Quick answer, no deep research: what is today's news headlines?",
-            fastModelName = "gemini-2.5-flash-lite",
-            complexModelName = "gemini-2.5-pro",
+            textSlotModelName = "api-text-main",
         )
         assertEquals(com.example.voice.QueryRoute.FAST, quickAnswer.route)
         assertTrue(quickAnswer.useSearchGrounding)
 
         val casualNews = com.example.voice.SmartPromptRouter.route(
             rawPrompt = "What is the news today?",
-            fastModelName = "gemini-2.5-flash-lite",
-            complexModelName = "gemini-2.5-pro",
+            textSlotModelName = "api-text-main",
         )
         assertEquals(com.example.voice.QueryRoute.FAST, casualNews.route)
         assertTrue(casualNews.useSearchGrounding)
 
         val physicsDerivation = com.example.voice.SmartPromptRouter.route(
             rawPrompt = "Derive the time-independent quantum harmonic oscillator equation",
-            fastModelName = "gemini-2.5-flash-lite",
-            complexModelName = "gemini-2.5-pro",
+            textSlotModelName = "api-text-main",
         )
         assertEquals(com.example.voice.QueryRoute.COMPLEX, physicsDerivation.route)
-        assertEquals("gemini-2.5-pro", physicsDerivation.modelName)
+        assertEquals("api-text-main", physicsDerivation.modelName)
 
         val longContext = com.example.voice.SmartPromptRouter.route(
             rawPrompt = "Summarize what we discussed",
             historyCharCount = 5000,
-            fastModelName = "gemini-2.5-flash-lite",
-            complexModelName = "gemini-2.5-pro",
+            textSlotModelName = "api-text-main",
         )
         assertEquals(com.example.voice.QueryRoute.COMPLEX, longContext.route)
     }
@@ -2232,39 +2259,46 @@ class ExampleRobolectricTest {
         )
 
         val available = listOf(
-            com.example.voice.GeminiAvailableModel("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite"),
-            com.example.voice.GeminiAvailableModel("gemini-2.5-flash", "Gemini 2.5 Flash"),
-            com.example.voice.GeminiAvailableModel("gemini-2.5-pro", "Gemini 2.5 Pro"),
+            com.example.voice.GeminiAvailableModel("text-model-a", "Text Model A", supportedMethods = listOf("generateContent")),
+            com.example.voice.GeminiAvailableModel("text-model-b", "Text Model B", supportedMethods = listOf("generateContent")),
+            com.example.voice.GeminiAvailableModel("image-model-x", "Image Model X", supportedMethods = listOf("predict")),
+        )
+        // Missing/stale model returns null rather than silently substituting another model.
+        assertEquals(
+            null,
+            com.example.voice.ModelEscalationPolicy.resolveCustomModels(
+                configuredText = "missing-model",
+                available = available,
+            ),
         )
         val plan = com.example.voice.ModelEscalationPolicy.resolveCustomModels(
-            configuredFast = "gemini-1.5-flash", // stale unavailable model must not be blindly used
-            configuredHigh = "gemini-2.5-pro",
+            configuredText = "text-model-a",
             available = available,
         )
-        assertEquals("gemini-2.5-flash-lite", plan?.fastModel)
-        assertEquals("gemini-2.5-pro", plan?.highModel)
-        assertEquals("gemini-2.5-flash", plan?.otherAvailableModel)
-
-        val fastBadge = com.example.voice.StreamedAiResult("ok", com.example.voice.QueryRoute.FAST, "gemini-2.5-flash-lite", wasAutoUpgraded = false)
-        val upgradedBadge = com.example.voice.StreamedAiResult("ok", com.example.voice.QueryRoute.COMPLEX, "gemini-2.5-pro", wasAutoUpgraded = true)
-        val highBadge = com.example.voice.StreamedAiResult("ok", com.example.voice.QueryRoute.COMPLEX, "gemini-2.5-pro", wasAutoUpgraded = false)
-        assertEquals("Fast", fastBadge.routeBadge)
-        assertEquals("Auto-upgraded to High", upgradedBadge.routeBadge)
-        assertEquals("High", highBadge.routeBadge)
+        assertEquals("text-model-a", plan?.textModel)
+        assertEquals(listOf("text-model-b"), plan?.fallbackModels)
     }
 
     @Test
-    fun `viewModel persists selectedFastModelId and selectedHighModelId locally`() {
+    fun `viewModel persists five slot model selections independently`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences(com.example.voice.WakeWordContract.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+        val cached = listOf(
+            com.example.voice.GeminiAvailableModel("text-one", "Text One", supportedMethods = listOf("generateContent"), inputModalities = listOf("TEXT", "AUDIO"), outputModalities = listOf("TEXT")),
+            com.example.voice.GeminiAvailableModel("imagen-one", "Imagen One", supportedMethods = listOf("predict"), inputModalities = listOf("TEXT"), outputModalities = listOf("IMAGE")),
+        )
+        prefs.edit().putString("ai_available_gemini_models_json", com.example.voice.GeminiModelSelector.encodeModelsJson(cached)).apply()
+
         val vm = VoiceEngineViewModel(app)
-        vm.setSelectedFastModelId("gemini-2.5-flash-lite")
-        vm.setSelectedHighModelId("gemini-2.5-pro")
+        vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "text-one")
+        vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.IMAGE_GENERATION, "imagen-one")
 
         val recreated = VoiceEngineViewModel(app)
-        assertEquals("gemini-2.5-flash-lite", recreated.uiState.value.settings.selectedFastModelId)
-        assertEquals("gemini-2.5-pro", recreated.uiState.value.settings.selectedHighModelId)
+        assertEquals("text-one", recreated.uiState.value.settings.selectedTextModelId)
+        assertEquals("imagen-one", recreated.uiState.value.settings.selectedImageModelId)
 
-        recreated.setSelectedFastModelId("")
-        recreated.setSelectedHighModelId("")
+        recreated.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "")
+        recreated.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.IMAGE_GENERATION, "")
+        prefs.edit().remove("ai_available_gemini_models_json").apply()
     }
 }

@@ -150,6 +150,7 @@ object OnDeviceAiProvider {
         }
         val honorific = RespectEtiquetteEngine.effectiveHonorific(etiquetteConfig)
         return@withContext when (etiquetteConfig.respectLevel) {
+            RespectLevel.ADAPTIVE_MIRROR -> clean
             RespectLevel.ULTRA_RESPECTFUL -> {
                 val polished = clean.replaceFirstChar {
                     if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString()
