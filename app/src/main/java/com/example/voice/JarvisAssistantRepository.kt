@@ -267,6 +267,7 @@ class JarvisAssistantRepository(
     private val slotModelProvider: (ModelWorkSlot) -> String = { "" },
     private val availableModelsProvider: () -> List<GeminiAvailableModel> = { emptyList() },
     private val onModelsFetched: (List<GeminiAvailableModel>) -> Unit = {},
+    private val projectSlotKeyProvider: (com.example.vyomcore.VyomApiProjectSlot) -> String? = { null },
 ) {
 
     private var cachedSignature: String? = null
@@ -1328,101 +1329,75 @@ class JarvisAssistantRepository(
     }
 
     /**
-     * Generates an image strictly using [ModelWorkSlot.IMAGE_GENERATION] models and same-slot
-     * fallbacks only. Never falls back to a Text or Video model.
-     */
-    suspend fun generateImageForSlot(prompt: String): Pair<String, DirectGeneratedImage> {
-        val customKey = resolveActiveCustomKey()
-            ?: throw GeminiDirectApiException(401, "An API key is required for direct Image Generation.")
-        val slotPlan = requireSlotPlanOrThrow(ModelWorkSlot.IMAGE_GENERATION)
-        val slotModels = GeminiModelSelector.modelsForSlot(availableModelsProvider(), ModelWorkSlot.IMAGE_GENERATION)
-            .associateBy { it.id.lowercase(java.util.Locale.US) }
-        val candidates = listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
-        var lastError: Throwable? = null
-        for (modelId in candidates) {
-            val model = slotModels[modelId.lowercase(java.util.Locale.US)] ?: continue
-            try {
-                return modelId to GeminiDirectRestClient.generateImage(
-                    apiKey = customKey,
-                    model = model,
-                    prompt = prompt,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-                Log.w(TAG, "Image model '$modelId' failed; trying same-slot fallback", e)
-            }
-        }
-        throw (lastError as? GeminiDirectApiException)
-            ?: GeminiDirectApiException(502, lastError?.localizedMessage ?: "All Image Generation slot models failed.")
-    }
-
-    /**
-     * Generates a video strictly using [ModelWorkSlot.VIDEO_GENERATION] models and same-slot
-     * fallbacks only. Never falls back to a Text or Image model.
-     */
-    suspend fun generateVideoForSlot(prompt: String): Pair<String, DirectVideoOperation> {
-        val customKey = resolveActiveCustomKey()
-            ?: throw GeminiDirectApiException(401, "An API key is required for direct Video Generation.")
-        val slotPlan = requireSlotPlanOrThrow(ModelWorkSlot.VIDEO_GENERATION)
-        val slotModels = GeminiModelSelector.modelsForSlot(availableModelsProvider(), ModelWorkSlot.VIDEO_GENERATION)
-            .associateBy { it.id.lowercase(java.util.Locale.US) }
-        val candidates = listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
-        var lastError: Throwable? = null
-        for (modelId in candidates) {
-            val model = slotModels[modelId.lowercase(java.util.Locale.US)] ?: continue
-            try {
-                return modelId to GeminiDirectRestClient.generateVideo(
-                    apiKey = customKey,
-                    model = model,
-                    prompt = prompt,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-                Log.w(TAG, "Video model '$modelId' failed; trying same-slot fallback", e)
-            }
-        }
-        throw (lastError as? GeminiDirectApiException)
-            ?: GeminiDirectApiException(502, lastError?.localizedMessage ?: "All Video Generation slot models failed.")
-    }
-
-    /**
-     * Transcribes audio strictly using [ModelWorkSlot.TRANSCRIPTION] models and same-slot
-     * fallbacks only.
+     * Transcribes audio routed through API-4 (Chat) first, with automatic fallback to
+     * API-2 (Device) if API-4 is missing, fails, or hits HTTP 429. Uses no separate 6th key.
      */
     suspend fun transcribeAudioForSlot(
         audioBytes: ByteArray,
         audioMimeType: String,
         prompt: String = "Transcribe this audio accurately.",
+        transcribeCall: suspend (apiKey: String, model: GeminiAvailableModel, bytes: ByteArray, mimeType: String, prompt: String) -> String = { key, model, bytes, mime, p ->
+            GeminiDirectRestClient.transcribeAudio(
+                apiKey = key,
+                model = model,
+                audioBytes = bytes,
+                audioMimeType = mime,
+                prompt = p,
+            )
+        },
     ): Pair<String, String> {
-        val customKey = resolveActiveCustomKey()
-            ?: throw GeminiDirectApiException(401, "An API key is required for audio transcription.")
-        val slotPlan = requireSlotPlanOrThrow(ModelWorkSlot.TRANSCRIPTION)
+        val routedKeys = listOfNotNull(
+            projectSlotKeyProvider(com.example.vyomcore.VyomApiProjectSlot.CHAT)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { com.example.vyomcore.VyomApiProjectSlot.CHAT to it },
+            projectSlotKeyProvider(com.example.vyomcore.VyomApiProjectSlot.DEVICE)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { com.example.vyomcore.VyomApiProjectSlot.DEVICE to it },
+        )
+        if (routedKeys.isEmpty()) {
+            throw GeminiDirectApiException(
+                401,
+                "Set API-4 (Chat) or API-2 (Device) key in Settings for audio transcription.",
+            )
+        }
+
         val slotModels = GeminiModelSelector.modelsForSlot(availableModelsProvider(), ModelWorkSlot.TRANSCRIPTION)
             .associateBy { it.id.lowercase(java.util.Locale.US) }
-        val candidates = listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
+        val slotPlan = runCatching { requireSlotPlanOrThrow(ModelWorkSlot.TRANSCRIPTION) }.getOrNull()
+        val configuredModels = if (slotPlan != null) {
+            (listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds)
+                .mapNotNull { slotModels[it.lowercase(java.util.Locale.US)] }
+        } else {
+            emptyList()
+        }
+        val candidateModels = configuredModels.ifEmpty {
+            listOf(
+                GeminiAvailableModel(
+                    id = com.example.vyomcore.VyomApiClient.DEFAULT_FREE_MODEL,
+                    displayName = "Gemini 2.5 Flash",
+                    description = "Multimodal audio transcription fallback",
+                    supportedMethods = listOf("generateContent"),
+                    inputModalities = listOf("TEXT", "AUDIO"),
+                    outputModalities = listOf("TEXT"),
+                ),
+            )
+        }
+
         var lastError: Throwable? = null
-        for (modelId in candidates) {
-            val model = slotModels[modelId.lowercase(java.util.Locale.US)] ?: continue
-            try {
-                return modelId to GeminiDirectRestClient.transcribeAudio(
-                    apiKey = customKey,
-                    model = model,
-                    audioBytes = audioBytes,
-                    audioMimeType = audioMimeType,
-                    prompt = prompt,
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-                Log.w(TAG, "Transcription model '$modelId' failed; trying same-slot fallback", e)
+        for ((slot, apiKey) in routedKeys) {
+            for (model in candidateModels) {
+                try {
+                    val text = transcribeCall(apiKey, model, audioBytes, audioMimeType, prompt)
+                    return "${slot.badge}:${model.id}" to text
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    runCatching { Log.w(TAG, "Transcription via ${slot.badge} (${model.id}) failed; trying fallback", e) }
+                }
             }
         }
         throw (lastError as? GeminiDirectApiException)
-            ?: GeminiDirectApiException(502, lastError?.localizedMessage ?: "All Transcription slot models failed.")
+            ?: GeminiDirectApiException(502, lastError?.localizedMessage ?: "Audio transcription failed on API-4 and API-2.")
     }
 }

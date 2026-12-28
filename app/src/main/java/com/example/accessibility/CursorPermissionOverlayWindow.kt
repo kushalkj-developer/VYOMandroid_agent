@@ -64,7 +64,7 @@ class CursorPermissionOverlayWindow(
 
     private fun syncOnMain(cursorState: AgentCursorState) {
         val prompt = cursorState.permissionPrompt
-        if (prompt == null || cursorState.airMouseOwnsReticle || VyomForegroundTracker.isInForeground.value) {
+        if (prompt == null || !shouldShowOverlay(prompt = prompt, vyomInForeground = VyomForegroundTracker.isInForeground.value)) {
             detachOnMain()
             return
         }
@@ -289,5 +289,14 @@ class CursorPermissionOverlayWindow(
     companion object {
         const val TAG_ALLOW_BUTTON = "cursor_permission_allow_button"
         const val TAG_DENY_BUTTON = "cursor_permission_deny_button"
+
+        /**
+         * Permission confirmation cards must remain visible whenever VYOM is in the background,
+         * even if Air Hand Mouse owns the pointer reticle, so the user is never stuck waiting.
+         */
+        fun shouldShowOverlay(
+            prompt: CursorPermissionPrompt?,
+            vyomInForeground: Boolean,
+        ): Boolean = prompt != null && !vyomInForeground
     }
 }

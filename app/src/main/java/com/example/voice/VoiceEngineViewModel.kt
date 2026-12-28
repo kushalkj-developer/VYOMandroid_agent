@@ -259,24 +259,43 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private var activeTurnSyncToBackend: Boolean = false
 
     private val prefs = application.getSharedPreferences(WakeWordContract.PREFS_NAME, Context.MODE_PRIVATE)
+    private val accountScope: String = com.example.firebase.AccountStorageScope.sanitizeScope(
+        try {
+            if (com.google.firebase.FirebaseApp.getApps(application).isNotEmpty()) {
+                com.google.firebase.Firebase.auth.currentUser?.uid
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        },
+    )
+    private val accountDataPrefs = application.getSharedPreferences(
+        com.example.firebase.AccountStorageScope.scopedPrefsName("vyom_account_vault", accountScope),
+        Context.MODE_PRIVATE,
+    )
     private val initialSettings = loadSettings()
     private val initialNotes = loadSavedNotes()
     private val initialTasks = loadTasks()
     private val initialShoppingList = loadShoppingList()
     private val initialRoutines = loadRoutines()
-    private val consoleStore = ConsoleArchiveStore(application)
+    private val consoleStore = ConsoleArchiveStore(application, accountScope)
     private val initialConsoleBranches = consoleStore.load()
     private val proactiveStore = ProactiveContextStore(application)
     private val initialProactive = proactiveStore.load()
-    private val episodicStore = EpisodicMemoryStore(application)
+    private val episodicStore = EpisodicMemoryStore(application, accountScope)
     private val initialEpisodicMemories = episodicStore.load()
-    private val chatHistoryStore = PersistentChatHistoryStore(application)
+    private val chatHistoryStore = PersistentChatHistoryStore(application, accountScope)
     private var activeChatSession = ActiveChatSession()
-    private val standingRuleStore = StandingRuleStore(application)
+    private val standingRuleStore = StandingRuleStore(application, accountScope)
     private val initialStandingRules = standingRuleStore.load()
     private val apiKeyStore = EncryptedApiKeyStore(application)
     private val initialHasCustomKey = apiKeyStore.hasKey()
     private val initialMaskedKey = if (initialHasCustomKey) apiKeyStore.getMaskedPreview() else ""
+    private val initialProjectApiKeyPreviews: Map<com.example.vyomcore.VyomApiProjectSlot, String> =
+        com.example.vyomcore.VyomApiProjectSlot.entries.associateWith { slot ->
+            apiKeyStore.getSlotMaskedPreview(slot.slotId)
+        }
     private val initialAvailableModels = GeminiModelSelector.deduplicateModels(
         GeminiModelSelector.decodeModelsJson(
             prefs.getString(KEY_AVAILABLE_GEMINI_MODELS_JSON, null),
@@ -313,6 +332,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 applyFetchedModels(fetched)
             }
         },
+        projectSlotKeyProvider = { slot -> apiKeyStore.loadSlotKey(slot.slotId) },
     )
     private var apiKeyTestJob: Job? = null
     private var modelRefreshJob: Job? = null
@@ -430,6 +450,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             accessibilityServiceEnabled = ScreenControlBus.isServiceEnabledInSystem(application),
             hasCustomApiKey = initialHasCustomKey,
             maskedApiKeyPreview = initialMaskedKey,
+            projectApiKeyPreviews = initialProjectApiKeyPreviews,
             apiKeyTestStatus = if (initialHasCustomKey) ApiKeyTestStatus.ReadyUntested else ApiKeyTestStatus.Unset,
             availableGeminiModels = initialAvailableModels,
             modelsLastRefreshedMillis = initialModelsLastRefreshed,
@@ -445,6 +466,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
      */
     private val _liveAudioLevel = MutableStateFlow(0f)
     val liveAudioLevel: StateFlow<Float> = _liveAudioLevel.asStateFlow()
+
+    private val stopMicOnCursorPermissionAllow: () -> Unit = {
+        handleCursorPermissionAllowMicStop()
+    }
 
     private val _navigateHomeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val navigateHomeEvents: SharedFlow<Unit> = _navigateHomeEvents.asSharedFlow()
@@ -596,8 +621,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         },
-        customApiKeyProvider = { apiKeyStore.loadKey() },
-        engineModeProvider = { _uiState.value.settings.apiEngineMode },
+        api4KeyProvider = { apiKeyStore.loadSlotKey(com.example.vyomcore.VyomApiProjectSlot.CHAT.slotId) },
         audioSlotPlanProvider = { assistantRepo.resolveSlotPlan(ModelWorkSlot.AUDIO) },
     )
 
@@ -972,8 +996,23 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private val vyomCoreOrchestrator: com.example.vyomcore.VyomCoreOrchestrator by lazy {
+        com.example.vyomcore.VyomCoreOrchestrator.createLive(
+            slotKeyProvider = { slot -> apiKeyStore.loadSlotKey(slot.slotId) },
+            fallbackKeyProvider = { _ -> apiKeyStore.loadKey() },
+            modelForSlot = { _ ->
+                _uiState.value.settings.selectedTextModelId.ifBlank {
+                    com.example.vyomcore.VyomApiClient.DEFAULT_FREE_MODEL
+                }
+            },
+        )
+    }
+
     init {
         com.example.agent.VyomApiIntentRouter.textSlotPlanProvider = { resolveTextSlotPlan() }
+        com.example.agent.VyomApiIntentRouter.customKeyOnlyProvider = {
+            _uiState.value.settings.apiEngineMode == ApiEngineMode.CUSTOM_KEY_ONLY
+        }
         com.example.agent.AgenticTaskPlanner.textSlotPlanProvider = { resolveTextSlotPlan() }
         LiveSessionController.setOverlaySettings(
             LiveOverlaySettings(
@@ -1045,6 +1084,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         ReplyHistoryStore.loadFromPrefs(prefs)
         FocusGuardEngine.loadFromPrefs(prefs)
         ZioAppFunctionRegistry.registerHost(appFunctionHost)
+        com.example.accessibility.AgentCursorController.registerPermissionAllowMicStopListener(
+            stopMicOnCursorPermissionAllow,
+        )
         val initialOnDeviceAi = OnDeviceAiProvider.probeStatus(application)
         val initialQuickCall = QuickCallContactsStore.load(application)
         val initialBiometricConfig = BiometricCommandGuard.loadConfig(application)
@@ -1291,7 +1333,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
-        val savedLastSync = prefs.getLong(KEY_CLOUD_LAST_SYNC, 0L)
+        val savedLastSync = accountDataPrefs.getLong(KEY_CLOUD_LAST_SYNC, 0L)
         if (savedLastSync > 0L) {
             _uiState.update { it.copy(cloudLastSyncedMillis = savedLastSync) }
         }
@@ -1374,7 +1416,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                         prefs.edit().putString(KEY_USER_NAME, googleName).apply()
                         _uiState.update { it.copy(settings = it.settings.copy(userName = googleName)) }
                     }
-                    syncAllDataToCloud()
+                    val st = _uiState.value
+                    val hasLocalAccountData = st.savedNotes.isNotEmpty() ||
+                        st.tasks.isNotEmpty() ||
+                        st.routines.isNotEmpty() ||
+                        st.shoppingList.isNotEmpty() ||
+                        st.episodicMemories.isNotEmpty() ||
+                        st.consoleBranches.isNotEmpty()
+                    if (hasLocalAccountData) {
+                        syncAllDataToCloud()
+                    }
                 }
             }.onFailure { err ->
                 _uiState.update {
@@ -1425,7 +1476,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
             result.onSuccess { count ->
                 val now = System.currentTimeMillis()
-                prefs.edit().putLong(KEY_CLOUD_LAST_SYNC, now).apply()
+                accountDataPrefs.edit().putLong(KEY_CLOUD_LAST_SYNC, now).apply()
                 _uiState.update {
                     it.copy(
                         cloudSyncBusy = false,
@@ -1458,7 +1509,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             result.onSuccess { snap ->
                 applyCloudSnapshot(snap)
                 val now = System.currentTimeMillis()
-                prefs.edit().putLong(KEY_CLOUD_LAST_SYNC, now).apply()
+                accountDataPrefs.edit().putLong(KEY_CLOUD_LAST_SYNC, now).apply()
                 val restoredCount = snap.memories.size + snap.tasks.size + snap.routines.size +
                     snap.shopping.size + snap.episodicMemories.size + snap.customMacros.size +
                     snap.consoleBranches.size + (if (snap.profile != null) 1 else 0)
@@ -2533,6 +2584,32 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         return true
     }
 
+    fun getProjectApiKey(slot: com.example.vyomcore.VyomApiProjectSlot): String? {
+        return apiKeyStore.loadSlotKey(slot.slotId)
+    }
+
+    fun saveProjectApiKey(
+        slot: com.example.vyomcore.VyomApiProjectSlot,
+        rawKey: String,
+    ): Boolean {
+        val clean = GeminiApiKeyHelper.sanitizeInput(rawKey)
+        if (!GeminiApiKeyHelper.isPlausibleKey(clean)) return false
+        val saved = apiKeyStore.saveSlotKey(slot.slotId, clean)
+        if (!saved) return false
+        val masked = apiKeyStore.getSlotMaskedPreview(slot.slotId)
+        _uiState.update { st ->
+            st.copy(projectApiKeyPreviews = st.projectApiKeyPreviews + (slot to masked))
+        }
+        return true
+    }
+
+    fun clearProjectApiKey(slot: com.example.vyomcore.VyomApiProjectSlot) {
+        apiKeyStore.clearSlotKey(slot.slotId)
+        _uiState.update { st ->
+            st.copy(projectApiKeyPreviews = st.projectApiKeyPreviews + (slot to ""))
+        }
+    }
+
     fun clearGeminiApiKey() {
         apiKeyTestJob?.cancel()
         modelRefreshJob?.cancel()
@@ -2556,8 +2633,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 slotSelectionNotices = emptyMap(),
                 settings = it.settings.copy(
                     selectedTextModelId = "",
-                    selectedImageModelId = "",
-                    selectedVideoModelId = "",
                     selectedAudioModelId = "",
                     selectedTranscriptionModelId = "",
                 ),
@@ -5769,7 +5844,143 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun hasAnyFiveProjectApiKey(): Boolean =
+        _uiState.value.projectApiKeyPreviews.values.any { it.isNotBlank() }
+
+    private fun shouldRouteViaFiveProjectVyomCore(rawUtterance: String): Boolean {
+        val clean = rawUtterance.trim()
+        if (clean.isEmpty()) return false
+        val st = _uiState.value
+        if (st.isEffectivelyOffline || st.pcControlModeEnabled) return false
+        if (pendingSendConfirmAction != null || st.pendingPlayStoreApp != null) return false
+        if (DocumentStudyEngine.state.value.quizQuestions.isNotEmpty()) return false
+        if (!hasAnyFiveProjectApiKey()) return false
+        // Preserve explicit standing rules, matched rules, and memory-save commands inside TurnCoordinator.
+        val fastIntent = ZioRequestPipeline.parseInputIntent(
+            rawText = clean,
+            activeRules = st.standingRules,
+            whatsappMacroEnabled = st.settings.whatsappMacroEnabled,
+            youtubeMacroEnabled = st.settings.youtubeMacroEnabled,
+            genericSearchMacroEnabled = st.settings.genericAppSearchMacroEnabled,
+        )
+        return when (fastIntent) {
+            is PipelineIntent.ExplicitRuleSave,
+            is PipelineIntent.MatchedStandingRule,
+            is PipelineIntent.ExplicitMemorySave,
+            -> false
+            else -> true
+        }
+    }
+
+    private fun runViaFiveProjectVyomCore(
+        rawUtterance: String,
+        confirmed: Boolean = false,
+    ) {
+        val clean = rawUtterance.trim()
+        val isVoice = lastTurnWasVoice
+        val inputKind = if (isVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT
+        val autoListen = _uiState.value.settings.autoListenAfterReply
+        if (!confirmed) {
+            appendTranscriptLine("You: $clean")
+            recordConsoleEntry(kind = inputKind, text = clean)
+            appendLiveMessage(sender = LiveMessageSender.USER, text = clean, viaVoice = isVoice)
+        }
+        thinkingNow = true
+        _uiState.update { it.copy(status = VoiceEngineStatus.THINKING, interim = clean, aiError = null) }
+
+        viewModelScope.launch {
+            val outcome = runCatching {
+                vyomCoreOrchestrator.handleTurn(userMessage = clean, confirmed = confirmed)
+            }.getOrElse { err ->
+                thinkingNow = false
+                val msg = err.message?.takeIf { it.isNotBlank() } ?: "VYOM 5-project request failed."
+                _uiState.update { it.copy(lastRouteBadge = "VYOM · ERR", aiError = msg) }
+                speakLocalReply(
+                    replyText = msg,
+                    resumeListeningAfter = autoListen,
+                    routeLabel = "VYOM · ERR",
+                )
+                return@launch
+            }
+
+            thinkingNow = false
+            when (outcome) {
+                is com.example.vyomcore.VyomTurnOutcome.DirectDeviceOpen -> {
+                    val launchRes = capabilities.findAndLaunchApp(outcome.appTarget)
+                    val displayText = if (launchRes.isSuccess) {
+                        outcome.reply.shortText
+                    } else {
+                        launchRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                            ?: "${outcome.appTarget} nahi mila."
+                    }
+                    val spokenText = if (launchRes.isSuccess) outcome.reply.voiceLine else displayText
+                    _uiState.update { it.copy(lastRouteBadge = "FAST · OPEN") }
+                    appendHistoryWithRetention(clean, displayText)
+                    speakLocalReply(
+                        replyText = displayText,
+                        resumeListeningAfter = autoListen,
+                        spokenOverride = spokenText,
+                        routeLabel = "FAST · OPEN",
+                    )
+                }
+
+                is com.example.vyomcore.VyomTurnOutcome.ConfirmationRequired -> {
+                    val slotBadge = outcome.decision.route.projectSlot.badge
+                    pendingSendConfirmAction = {
+                        runViaFiveProjectVyomCore(rawUtterance = clean, confirmed = true)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            pendingSendConfirmationPrompt = outcome.reply.shortText,
+                            lastRouteBadge = "CONFIRM · $slotBadge",
+                        )
+                    }
+                    missionCoordinator.syncCursorPermissionPrompt()
+                    speakLocalReply(
+                        replyText = outcome.reply.shortText,
+                        resumeListeningAfter = true,
+                        spokenOverride = outcome.reply.voiceLine,
+                        routeLabel = "CONFIRM · $slotBadge",
+                    )
+                }
+
+                is com.example.vyomcore.VyomTurnOutcome.Completed -> {
+                    val slotBadge = outcome.usedSlot.badge
+                    val badge = when {
+                        outcome.fromCache -> "CACHE · $slotBadge"
+                        outcome.usedFallbackKey -> "$slotBadge · FB"
+                        else -> slotBadge
+                    }
+                    _uiState.update { it.copy(lastRouteBadge = badge) }
+                    appendHistoryWithRetention(clean, outcome.reply.shortText)
+                    speakLocalReply(
+                        replyText = outcome.reply.shortText,
+                        resumeListeningAfter = autoListen,
+                        spokenOverride = outcome.reply.voiceLine,
+                        routeLabel = badge,
+                    )
+                }
+
+                is com.example.vyomcore.VyomTurnOutcome.Failed -> {
+                    val slotBadge = outcome.decision.route.projectSlot.badge
+                    val badge = "$slotBadge · ERR"
+                    _uiState.update { it.copy(lastRouteBadge = badge, aiError = outcome.reason) }
+                    speakLocalReply(
+                        replyText = outcome.reply.shortText,
+                        resumeListeningAfter = autoListen,
+                        spokenOverride = outcome.reply.voiceLine,
+                        routeLabel = badge,
+                    )
+                }
+            }
+        }
+    }
+
     private fun handleUserUtterance(rawUtterance: String) {
+        if (shouldRouteViaFiveProjectVyomCore(rawUtterance)) {
+            runViaFiveProjectVyomCore(rawUtterance)
+            return
+        }
         turnCoordinator.processUtterance(rawUtterance = rawUtterance, isVoice = lastTurnWasVoice)
     }
 
@@ -9440,6 +9651,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         resumeListeningAfter: Boolean,
         skipLiveAppend: Boolean = false,
         forceSpeak: Boolean = false,
+        spokenOverride: String? = null,
+        routeLabel: String = "LOCAL",
     ) {
         val cleanDisplayReply = ZioA2uiSchema.sanitizeStreamingPreview(replyText).ifBlank { replyText.trim('\r', '\n') }
         restartJob?.cancel()
@@ -9466,7 +9679,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         recordConsoleEntry(
             kind = ConsoleEntryKind.JARVIS_REPLY,
             text = cleanDisplayReply,
-            routeLabel = "LOCAL",
+            routeLabel = routeLabel,
         )
         if (!skipLiveAppend) {
             appendLiveMessage(sender = LiveMessageSender.JARVIS, text = cleanDisplayReply)
@@ -9482,7 +9695,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
         val useTts = forceSpeak || canUseVoiceOutput()
         if (useTts) {
-            val spoken = SpeechTextChunker.cleanForSpeech(cleanDisplayReply)
+            val spoken = SpeechTextChunker.cleanForSpeech(
+                spokenOverride?.takeIf { it.isNotBlank() } ?: cleanDisplayReply,
+            )
             transitionToSpeaking()
             beginVoiceStream()
             enqueueVoiceChunk(spoken, flushExisting = true)
@@ -10319,39 +10534,39 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun loadSavedNotes(): List<String> {
-        val raw = prefs.getString(KEY_SAVED_NOTES, "").orEmpty()
+        val raw = accountDataPrefs.getString(KEY_SAVED_NOTES, "").orEmpty()
         if (raw.isEmpty()) return emptyList()
         return raw.split(NOTE_DELIM).map { it.trim() }.filter { it.isNotEmpty() }
     }
 
     private fun saveNotes(notes: List<String>) {
-        prefs.edit().putString(KEY_SAVED_NOTES, notes.joinToString(NOTE_DELIM)).apply()
+        accountDataPrefs.edit().putString(KEY_SAVED_NOTES, notes.joinToString(NOTE_DELIM)).apply()
     }
 
     private fun loadRoutines(): List<JarvisRoutine> {
-        return JarvisRoutinesCodec.decodeJson(prefs.getString(KEY_ROUTINES_JSON, null))
+        return JarvisRoutinesCodec.decodeJson(accountDataPrefs.getString(KEY_ROUTINES_JSON, null))
     }
 
     private fun saveRoutines(routines: List<JarvisRoutine>) {
-        prefs.edit().putString(KEY_ROUTINES_JSON, JarvisRoutinesCodec.encodeJson(routines)).apply()
+        accountDataPrefs.edit().putString(KEY_ROUTINES_JSON, JarvisRoutinesCodec.encodeJson(routines)).apply()
     }
 
     private fun loadTasks(): List<JarvisTask> {
-        return JarvisTasksCodec.decodeJson(prefs.getString(KEY_TASKS_JSON, null))
+        return JarvisTasksCodec.decodeJson(accountDataPrefs.getString(KEY_TASKS_JSON, null))
     }
 
     private fun saveTasks(tasks: List<JarvisTask>) {
-        prefs.edit().putString(KEY_TASKS_JSON, JarvisTasksCodec.encodeJson(tasks)).apply()
+        accountDataPrefs.edit().putString(KEY_TASKS_JSON, JarvisTasksCodec.encodeJson(tasks)).apply()
     }
 
     private fun loadShoppingList(): List<String> {
-        val raw = prefs.getString(KEY_SHOPPING_LIST, "").orEmpty()
+        val raw = accountDataPrefs.getString(KEY_SHOPPING_LIST, "").orEmpty()
         if (raw.isEmpty()) return emptyList()
         return raw.split(NOTE_DELIM).map { it.trim() }.filter { it.isNotEmpty() }
     }
 
     private fun saveShoppingList(items: List<String>) {
-        prefs.edit().putString(KEY_SHOPPING_LIST, items.joinToString(NOTE_DELIM)).apply()
+        accountDataPrefs.edit().putString(KEY_SHOPPING_LIST, items.joinToString(NOTE_DELIM)).apply()
     }
 
     private fun loadSettings(): JarvisSettings {
@@ -10383,7 +10598,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             wakeWordEnabled = false,
             wakePhrase = wakePhrase,
             ttsEnabled = prefs.getBoolean(KEY_TTS_ENABLED, true),
-            neuralVoiceEnabled = prefs.getBoolean(KEY_NEURAL_VOICE_ENABLED, true),
+            neuralVoiceEnabled = prefs.getBoolean(KEY_NEURAL_VOICE_ENABLED, false),
             autoListenAfterReply = prefs.getBoolean(KEY_AUTO_LISTEN, true),
             speechRate = prefs.getFloat(KEY_SPEECH_RATE, SpeechRatePreset.CRISP.rate).coerceIn(0.75f, 1.5f),
             voiceStyle = voiceStyle,
@@ -10446,8 +10661,6 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             customAppMacros = CustomAppMacrosCodec.decodeJson(prefs.getString(KEY_CUSTOM_MACROS_JSON, null)),
             apiEngineMode = apiEngineMode,
             selectedTextModelId = GeminiModelSelector.normalizeModelId(prefs.getString(ModelWorkSlot.TEXT.storageKey, "").orEmpty()),
-            selectedImageModelId = GeminiModelSelector.normalizeModelId(prefs.getString(ModelWorkSlot.IMAGE_GENERATION.storageKey, "").orEmpty()),
-            selectedVideoModelId = GeminiModelSelector.normalizeModelId(prefs.getString(ModelWorkSlot.VIDEO_GENERATION.storageKey, "").orEmpty()),
             selectedAudioModelId = GeminiModelSelector.normalizeModelId(prefs.getString(ModelWorkSlot.AUDIO.storageKey, "").orEmpty()),
             selectedTranscriptionModelId = GeminiModelSelector.normalizeModelId(prefs.getString(ModelWorkSlot.TRANSCRIPTION.storageKey, "").orEmpty()),
             activeVoiceName = prefs.getString(KEY_ACTIVE_VOICE_NAME, "Charon").orEmpty().ifBlank { "Charon" },
@@ -10895,6 +11108,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private fun handleCursorPermissionAllowMicStop() {
+        if (speechRecognizer != null || _uiState.value.isListening) {
+            stopSpeechRecognizer()
+            _uiState.update { st ->
+                if (st.isListening) st.copy(isListening = false, interim = "") else st
+            }
+            _liveAudioLevel.value = 0f
+        }
+    }
+
     private fun stopSpeechRecognizer() {
         val rec = speechRecognizer
         speechRecognizer = null
@@ -11257,6 +11480,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             runCatching { getApplication<Application>().unregisterReceiver(r) }
         }
         ambientContextReceiver = null
+        com.example.accessibility.AgentCursorController.unregisterPermissionAllowMicStopListener(
+            stopMicOnCursorPermissionAllow,
+        )
         ZioAppFunctionRegistry.unregisterHost(appFunctionHost)
         LiveSessionController.detachHostBridge(liveHostBridge)
         liveInterpreterEngine.release()

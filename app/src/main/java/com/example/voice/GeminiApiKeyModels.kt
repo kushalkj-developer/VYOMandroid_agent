@@ -31,16 +31,6 @@ enum class ModelWorkSlot(
         displayLabel = "Text",
         description = "Chat, coding, reasoning, web search & screen agent text tasks",
     ),
-    IMAGE_GENERATION(
-        storageKey = "ai_slot_image_generation_model",
-        displayLabel = "Image Generation",
-        description = "Creating or editing images from prompts",
-    ),
-    VIDEO_GENERATION(
-        storageKey = "ai_slot_video_generation_model",
-        displayLabel = "Video Generation",
-        description = "Generating video clips from text or visual prompts",
-    ),
     AUDIO(
         storageKey = "ai_slot_audio_model",
         displayLabel = "Audio",
@@ -140,6 +130,11 @@ data class GeminiAvailableModel(
     val supportsThinking: Boolean = false,
 )
 
+enum class GeminiModelTier(val badge: String) {
+    FREE("FREE"),
+    BILLING("BILLING"),
+}
+
 data class SlotValidationResult(
     val validatedSelections: Map<ModelWorkSlot, String>,
     val clearedNotices: Map<ModelWorkSlot, String>,
@@ -228,8 +223,7 @@ object GeminiModelSelector {
      * using its returned methods, modalities, id, displayName, and description.
      *
      * Rules:
-     * - Video generation models belong ONLY to [ModelWorkSlot.VIDEO_GENERATION].
-     * - Image generation models belong ONLY to [ModelWorkSlot.IMAGE_GENERATION].
+     * - Video and image generation models are excluded (return emptySet()).
      * - Dedicated TTS/native-audio synthesis models belong ONLY to [ModelWorkSlot.AUDIO]
      *   (plus [ModelWorkSlot.TRANSCRIPTION] only if they also accept AUDIO input).
      * - Dedicated speech-to-text/ASR models belong ONLY to [ModelWorkSlot.TRANSCRIPTION].
@@ -257,7 +251,7 @@ object GeminiModelSelector {
             "text-to-video" in desc ||
             "image-to-video" in desc
         if (isVideoGen) {
-            return setOf(ModelWorkSlot.VIDEO_GENERATION)
+            return emptySet()
         }
 
         val isImageGen = "IMAGE" in outMods ||
@@ -273,7 +267,7 @@ object GeminiModelSelector {
             "text-to-image" in desc ||
             "image editing" in desc
         if (isImageGen) {
-            return setOf(ModelWorkSlot.IMAGE_GENERATION)
+            return emptySet()
         }
 
         val hasGenerateContent = "generatecontent" in methods
@@ -378,11 +372,32 @@ object GeminiModelSelector {
         return byKey.values.toList()
     }
 
+    fun classifyBillingTier(model: GeminiAvailableModel): GeminiModelTier {
+        val text = "${model.id} ${model.displayName} ${model.description}".lowercase(Locale.US)
+        val paidMarkers = listOf(
+            "imagen", "veo", "lyria", "deep-research", "ultra",
+            "computer-use", "robotics", "billing", "paid only", "paid-only",
+        )
+        if (paidMarkers.any { text.contains(it) }) return GeminiModelTier.BILLING
+        // Match standalone "pro" token (e.g. gemini-2.5-pro, pro-preview) without matching "prompt"/"improved".
+        if (PRO_TIER_REGEX.containsMatchIn(text)) return GeminiModelTier.BILLING
+
+        val freeMarkers = listOf("flash-lite", "flash", "gemma", "embedding", "aqa", "nano")
+        if (freeMarkers.any { text.contains(it) }) return GeminiModelTier.FREE
+
+        return GeminiModelTier.BILLING
+    }
+
+    fun sortFreeTierFirst(models: List<GeminiAvailableModel>): List<GeminiAvailableModel> =
+        models.sortedBy { if (classifyBillingTier(it) == GeminiModelTier.FREE) 0 else 1 }
+
     fun modelsForSlot(
         models: List<GeminiAvailableModel>,
         slot: ModelWorkSlot,
     ): List<GeminiAvailableModel> =
-        deduplicateModels(models).filter { slot in supportedSlotsForModel(it) }
+        sortFreeTierFirst(deduplicateModels(models).filter { slot in supportedSlotsForModel(it) })
+
+    private val PRO_TIER_REGEX = Regex("(^|[^a-z])pro([^a-z]|$)")
 
     fun validateSelectionsAgainstApiList(
         selections: Map<ModelWorkSlot, String>,

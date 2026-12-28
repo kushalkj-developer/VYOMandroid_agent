@@ -222,9 +222,10 @@ class ZioAccessibilityService : AccessibilityService() {
     }
 
     private fun syncPermissionOverlay(cursorState: AgentCursorState) {
-        if (cursorState.permissionPrompt != null &&
-            !cursorState.airMouseOwnsReticle &&
-            !VyomForegroundTracker.isInForeground.value
+        if (CursorPermissionOverlayWindow.shouldShowOverlay(
+                prompt = cursorState.permissionPrompt,
+                vyomInForeground = VyomForegroundTracker.isInForeground.value,
+            )
         ) {
             val win = permissionOverlayWindow
                 ?: CursorPermissionOverlayWindow(this).also { permissionOverlayWindow = it }
@@ -565,15 +566,24 @@ class ZioAccessibilityService : AccessibilityService() {
         target: UiNodeSnapshot,
         showHighlight: Boolean = true,
     ): AccessibilityActionOutcome {
-        val (_, nodeMap) = collectTree()
-        val node = nodeMap[target.id]
-        ScreenControlBus.emitTapHighlight(TapHighlightPulse(target.centerX, target.centerY), showHighlight)
-        if (node != null && performClickOnSelfOrAncestor(node, AccessibilityNodeInfo.ACTION_CLICK)) {
-            val lbl = target.primaryLabel.ifEmpty { "target" }
+        val (freshSnapshots, nodeMap) = collectTree()
+        val verified = UiNodeSnapshot.resolveVerifiedNodeForTap(target, freshSnapshots)
+        val node = verified?.let { nodeMap[it.id] }
+        if (verified == null || node == null) {
+            val lbl = target.primaryLabel.ifEmpty { target.id }
+            return AccessibilityActionOutcome(
+                success = false,
+                message = "Target node '$lbl' changed or disappeared before tap; refusing blind click.",
+                stepTag = "NODE CHANGED",
+            )
+        }
+        ScreenControlBus.emitTapHighlight(TapHighlightPulse(verified.centerX, verified.centerY), showHighlight)
+        val lbl = verified.primaryLabel.ifEmpty { "target" }
+        if (performClickOnSelfOrAncestor(node, AccessibilityNodeInfo.ACTION_CLICK)) {
             AgentCursorController.triggerClickPulse(
                 badge = "TAP ${lbl.uppercase(Locale.US).take(14)}",
-                x = target.centerX.toFloat(),
-                y = target.centerY.toFloat(),
+                x = verified.centerX.toFloat(),
+                y = verified.centerY.toFloat(),
                 autoHideMs = 1800L,
             )
             return AccessibilityActionOutcome(
@@ -583,13 +593,12 @@ class ZioAccessibilityService : AccessibilityService() {
             )
         }
         val gestured = tapAt(
-            x = target.centerX,
-            y = target.centerY,
+            x = verified.centerX,
+            y = verified.centerY,
             doubleTap = false,
             longPress = false,
             showHighlight = showHighlight,
         )
-        val lbl = target.primaryLabel.ifEmpty { "target" }
         return AccessibilityActionOutcome(
             success = gestured,
             message = if (gestured) "Tapped $lbl." else "Tap gesture failed for $lbl.",

@@ -174,4 +174,21 @@ class VyomApiIntentRouterSpecTest {
         assertEquals(ApiRouteDecisionType.BROWSING, compound.decisions[1].route)
         assertEquals("LOCAL · PC + BROWSING", compound.toRouteBadge())
     }
+
+    @Test
+    fun classifyWithThinking_customKeyOnlySkipsFirebaseAndUsesFallback() =
+        kotlinx.coroutines.runBlocking {
+            val prev = VyomApiIntentRouter.customKeyOnlyProvider
+            try {
+                VyomApiIntentRouter.customKeyOnlyProvider = { true }
+                val res = VyomApiIntentRouter.classifyWithThinking(
+                    rawInput = "What is the weather in Delhi today?",
+                    pcOnline = false,
+                )
+                assertEquals(ApiRouteDecisionType.BROWSING, res.primaryRoute)
+                assertEquals("LOCAL · BROWSING", res.toRouteBadge())
+            } finally {
+                VyomApiIntentRouter.customKeyOnlyProvider = prev
+            }
+        }
 }

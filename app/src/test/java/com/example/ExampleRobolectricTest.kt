@@ -550,14 +550,14 @@ class ExampleRobolectricTest {
     fun `viewModel persists neuralVoiceEnabled toggle`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = VoiceEngineViewModel(app)
-        assertTrue(vm.uiState.value.settings.neuralVoiceEnabled)
+        assertFalse(vm.uiState.value.settings.neuralVoiceEnabled)
 
-        vm.setNeuralVoiceEnabled(false)
+        vm.setNeuralVoiceEnabled(true)
         val recreated = VoiceEngineViewModel(app)
-        assertFalse(recreated.uiState.value.settings.neuralVoiceEnabled)
+        assertTrue(recreated.uiState.value.settings.neuralVoiceEnabled)
 
-        recreated.setNeuralVoiceEnabled(true)
-        assertTrue(VoiceEngineViewModel(app).uiState.value.settings.neuralVoiceEnabled)
+        recreated.setNeuralVoiceEnabled(false)
+        assertFalse(VoiceEngineViewModel(app).uiState.value.settings.neuralVoiceEnabled)
     }
 
     @Test
@@ -2280,25 +2280,25 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `viewModel persists five slot model selections independently`() {
+    fun `viewModel persists active slot model selections independently`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val prefs = app.getSharedPreferences(com.example.voice.WakeWordContract.PREFS_NAME, android.content.Context.MODE_PRIVATE)
         val cached = listOf(
             com.example.voice.GeminiAvailableModel("text-one", "Text One", supportedMethods = listOf("generateContent"), inputModalities = listOf("TEXT", "AUDIO"), outputModalities = listOf("TEXT")),
-            com.example.voice.GeminiAvailableModel("imagen-one", "Imagen One", supportedMethods = listOf("predict"), inputModalities = listOf("TEXT"), outputModalities = listOf("IMAGE")),
+            com.example.voice.GeminiAvailableModel("audio-tts-one", "Audio TTS One", supportedMethods = listOf("generateContent"), inputModalities = listOf("TEXT"), outputModalities = listOf("AUDIO")),
         )
         prefs.edit().putString("ai_available_gemini_models_json", com.example.voice.GeminiModelSelector.encodeModelsJson(cached)).apply()
 
         val vm = VoiceEngineViewModel(app)
         vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "text-one")
-        vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.IMAGE_GENERATION, "imagen-one")
+        vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.AUDIO, "audio-tts-one")
 
         val recreated = VoiceEngineViewModel(app)
         assertEquals("text-one", recreated.uiState.value.settings.selectedTextModelId)
-        assertEquals("imagen-one", recreated.uiState.value.settings.selectedImageModelId)
+        assertEquals("audio-tts-one", recreated.uiState.value.settings.selectedAudioModelId)
 
         recreated.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "")
-        recreated.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.IMAGE_GENERATION, "")
+        recreated.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.AUDIO, "")
         prefs.edit().remove("ai_available_gemini_models_json").apply()
     }
 }

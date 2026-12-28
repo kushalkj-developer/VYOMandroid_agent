@@ -4,20 +4,27 @@ import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Looper
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import org.robolectric.Shadows
 import androidx.test.core.app.ApplicationProvider
 import com.example.hub.VyomCommandExecution
 import com.example.hub.VyomCommandPhase
 import com.example.hub.VyomDeviceStatus
+import com.example.hub.VyomHealthErrorKind
 import com.example.hub.VyomHttpResult
 import com.example.hub.VyomHubAssistantEngine
 import com.example.hub.VyomHubClient
@@ -30,6 +37,7 @@ import com.example.hub.VyomMemory
 import com.example.hub.VyomCommandRegistry
 import com.example.hub.VyomMessage
 import com.example.hub.VyomPendingQueueStore
+import com.example.hub.VyomSecretStore
 import com.example.hub.VyomSocketState
 import com.example.ui.screens.HubSection
 import com.example.ui.screens.JarvisHomeScreen
@@ -45,11 +53,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -59,11 +69,16 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class VyomHubSpecTest {
+
+    private fun freshTestAesKey() = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
 
     @get:Rule
     val composeRule = createComposeRule()
@@ -73,12 +88,15 @@ class VyomHubSpecTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val client = VyomHubClient(
             scope = scope,
-            baseUrlProvider = { VyomHubDefaults.BASE_URL },
+            baseUrlProvider = { "https://hub.example.org" },
             secretProvider = { "my-secret+123" },
         )
-        val wsUrl = client.buildWebSocketUrl(VyomHubDefaults.BASE_URL, "my-secret+123")
+        assertEquals("", VyomHubDefaults.BASE_URL)
+        assertEquals("", client.buildWebSocketUrl("", "my-secret+123"))
+        assertEquals("", client.buildWebSocketUrl(VyomHubDefaults.PLACEHOLDER_URL, "my-secret+123"))
+        val wsUrl = client.buildWebSocketUrl("https://hub.example.org", "my-secret+123")
         assertEquals(
-            "wss://your-hub.example.com/ws?device=mobile&token=my-secret%2B123",
+            "wss://hub.example.org/ws?device=mobile&token=my-secret%2B123",
             wsUrl,
         )
         client.release()
@@ -1244,5 +1262,261 @@ class VyomHubSpecTest {
         assertFalse(outcome.summary.contains("in mobile", ignoreCase = true))
         assertFalse(outcome.error.orEmpty().contains("in mobile", ignoreCase = true))
         executor.shutdown()
+    }
+
+    @Test
+    fun testConnection_hitsHealthOnlyWithBearerSecret_andNeverHitsContext() = runBlocking<Unit> {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("vyom_hub_secure_vault", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        val healthHits = AtomicInteger(0)
+        val contextHits = AtomicInteger(0)
+        var capturedAuth: String? = null
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/health") { ex ->
+            healthHits.incrementAndGet()
+            capturedAuth = ex.requestHeaders.getFirst("Authorization")
+            val body = """{"ok":true,"service":"vyom-hub","pcOnline":true,"mobileOnline":false}"""
+                .toByteArray(StandardCharsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/context") { ex ->
+            contextHits.incrementAndGet()
+            val body = """{"ok":true,"messages":[],"memories":[],"status":{"pcOnline":true,"mobileOnline":false}}"""
+                .toByteArray(StandardCharsets.UTF_8)
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+
+        val hubVm = VyomHubViewModel(app)
+        hubVm.ownerAccessChecker = { true }
+        hubVm.installTestSecretKeyForRobolectric(freshTestAesKey())
+        try {
+            hubVm.saveSettings("my-probe-secret", "http://127.0.0.1:${server.address.port}")
+            // Wait briefly for saveSettings background syncContext to settle, then reset counters.
+            val settleDeadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < settleDeadline && healthHits.get() == 0) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(20)
+            }
+            delay(150)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            healthHits.set(0)
+            contextHits.set(0)
+            capturedAuth = null
+
+            hubVm.testConnection()
+            val probeDeadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < probeDeadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                if (!hubVm.uiState.value.testConnectionInProgress &&
+                    hubVm.uiState.value.testConnectionResult.isNotBlank()
+                ) {
+                    break
+                }
+                delay(20)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals("Test Connection must hit GET /health exactly once", 1, healthHits.get())
+            assertEquals("Test Connection must NEVER hit /context", 0, contextHits.get())
+            assertEquals("Bearer my-probe-secret", capturedAuth)
+            val result = hubVm.uiState.value.testConnectionResult
+            assertTrue("Expected OK /health result, got: $result", result.contains("OK", ignoreCase = true) && result.contains("/health"))
+            assertFalse(hubVm.uiState.value.isUnauthorized)
+        } finally {
+            hubVm.clearSecret()
+            prefs.edit().clear().commit()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun testConnection_showsDistinctMessagesFor401TimeoutUnreachableHostAndMissingUrl() = runBlocking<Unit> {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("vyom_hub_secure_vault", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        suspend fun runProbeAndAwait(vm: VyomHubViewModel, timeoutMs: Long? = null): String {
+            vm.testConnection(probeTimeoutMs = timeoutMs)
+            val deadline = System.currentTimeMillis() + 4_000L
+            while (System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                val st = vm.uiState.value
+                if (!st.testConnectionInProgress && st.testConnectionResult.isNotBlank()) {
+                    return st.testConnectionResult
+                }
+                delay(20)
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            return vm.uiState.value.testConnectionResult
+        }
+
+        // 1. Missing URL
+        val missingUrlVm = VyomHubViewModel(app)
+        missingUrlVm.ownerAccessChecker = { true }
+        val missingMsg = runProbeAndAwait(missingUrlVm)
+        assertEquals(VyomHealthErrorKind.MISSING_URL, missingUrlVm.uiState.value.health.errorKind)
+        assertTrue("Expected Missing URL message, got: $missingMsg", missingMsg.contains("Missing URL", ignoreCase = true))
+
+        // 2. 401 Wrong Secret on /health
+        val server401 = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server401.createContext("/health") { ex ->
+            val err = """{"error":"unauthorized"}""".toByteArray(StandardCharsets.UTF_8)
+            ex.sendResponseHeaders(401, err.size.toLong())
+            ex.responseBody.use { it.write(err) }
+        }
+        server401.start()
+        val msg401: String
+        try {
+            missingUrlVm.saveSettings("wrong-secret", "http://127.0.0.1:${server401.address.port}")
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            msg401 = runProbeAndAwait(missingUrlVm)
+            assertEquals(VyomHealthErrorKind.UNAUTHORIZED, missingUrlVm.uiState.value.health.errorKind)
+            assertTrue(missingUrlVm.uiState.value.isUnauthorized)
+            assertTrue("Expected 401 message, got: $msg401", msg401.contains("401") || msg401.contains("Wrong secret", ignoreCase = true))
+        } finally {
+            server401.stop(0)
+        }
+
+        // 3. Timeout on silent /health socket
+        val silentSocket = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val acceptThread = Thread {
+            try {
+                silentSocket.accept().use { Thread.sleep(2_000L) }
+            } catch (_: Exception) {
+            }
+        }.apply { isDaemon = true; start() }
+        val msgTimeout: String
+        try {
+            missingUrlVm.saveSettings("secret-1", "http://127.0.0.1:${silentSocket.localPort}")
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            msgTimeout = runProbeAndAwait(missingUrlVm, timeoutMs = 200L)
+            assertEquals(VyomHealthErrorKind.TIMEOUT, missingUrlVm.uiState.value.health.errorKind)
+            assertTrue("Expected timeout message, got: $msgTimeout", msgTimeout.contains("Timed out", ignoreCase = true))
+        } finally {
+            silentSocket.close()
+            acceptThread.interrupt()
+        }
+
+        // 4. Unreachable host (closed ephemeral port)
+        val probeSocket = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val closedPort = probeSocket.localPort
+        probeSocket.close()
+        missingUrlVm.saveSettings("secret-1", "http://127.0.0.1:$closedPort")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val msgUnreachable = runProbeAndAwait(missingUrlVm)
+        assertEquals(VyomHealthErrorKind.UNREACHABLE_HOST, missingUrlVm.uiState.value.health.errorKind)
+        assertTrue("Expected unreachable message, got: $msgUnreachable", msgUnreachable.contains("Host unreachable", ignoreCase = true))
+
+        // Verify all 4 messages are distinct
+        assertEquals(4, setOf(missingMsg, msg401, msgTimeout, msgUnreachable).size)
+
+        missingUrlVm.clearSecret()
+        prefs.edit().clear().commit()
+    }
+
+    @Test
+    fun vyomSettingsTab_masksSecretPermanently_editsUrl_andRedactsLogs() {
+        var savedSecret = ""
+        var savedUrl = ""
+        val state = VyomHubUiState(
+            baseUrl = "",
+            hasSecret = false,
+            maskedSecretPreview = "",
+            deviceStatus = VyomDeviceStatus(pcOnline = false, mobileOnline = false),
+        )
+
+        composeRule.setContent {
+            VoiceOrbTheme {
+                VyomSettingsTab(
+                    state = state,
+                    onSaveSettings = { s, u ->
+                        savedSecret = s
+                        savedUrl = u
+                    },
+                    onClearSecret = {},
+                    onTestConnection = {},
+                    onSpeakRepliesChanged = {},
+                    onVibrateChanged = {},
+                    onOpenClassicOrb = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // No visibility eye toggle exists
+        assertEquals(0, composeRule.onAllNodesWithContentDescription("Toggle secret visibility").fetchSemanticsNodes().size)
+
+        // Secret stays masked (Password semantics enforced and rendered text never shows raw secret)
+        composeRule.onNodeWithTag("vyom_secret_input")
+            .performScrollTo()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        composeRule.onNodeWithTag("vyom_secret_input").performTextInput("super-secret-xyz")
+        val renderedTexts = composeRule.onNodeWithTag("vyom_secret_input")
+            .fetchSemanticsNode()
+            .config
+            .getOrNull(SemanticsProperties.Text)
+            .orEmpty()
+            .joinToString("") { it.text }
+        assertFalse("Rendered Text must not expose raw secret", renderedTexts.contains("super-secret-xyz"))
+
+        // URL is editable inside Settings and saved together with masked secret
+        composeRule.onNodeWithTag("vyom_base_url_input").performScrollTo().performTextReplacement("https://custom-hub.workers.dev")
+        composeRule.onNodeWithTag("vyom_secret_save_btn").performScrollTo().performClick()
+
+        assertEquals("super-secret-xyz", savedSecret)
+        assertEquals("https://custom-hub.workers.dev", savedUrl)
+
+        // Verify log/error redaction strips WS query tokens and Bearer headers
+        assertEquals(
+            "wss://hub.example/ws?device=mobile&token=[REDACTED]",
+            VyomHubClient.redactSecrets("wss://hub.example/ws?device=mobile&token=mySecretToken99"),
+        )
+        assertEquals(
+            "Authorization: Bearer [REDACTED]",
+            VyomHubClient.redactSecrets("Authorization: Bearer topSecretBearer"),
+        )
+    }
+
+    @Test
+    fun vyomHubViewModel_saveSettings_validatesUrlAndRequiresNonBlankUrl() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences("vyom_hub_secure_vault", Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+
+        val hubVm = VyomHubViewModel(app)
+        hubVm.ownerAccessChecker = { true }
+        hubVm.installTestSecretKeyForRobolectric(freshTestAesKey())
+
+        // Blank default URL -> not configured
+        assertEquals("", VyomSecretStore(app).loadBaseUrl())
+        assertFalse(hubVm.isConfigured())
+
+        // Malformed URL rejected without saving
+        hubVm.saveSettings("sec-123", "not-a-valid-url")
+        assertFalse(hubVm.isConfigured())
+        assertTrue(hubVm.uiState.value.testConnectionResult.contains("Invalid Worker Base URL"))
+        assertEquals("", hubVm.uiState.value.baseUrl)
+
+        // Example placeholder URL rejected
+        hubVm.saveSettings("sec-123", VyomHubDefaults.PLACEHOLDER_URL)
+        assertFalse(hubVm.isConfigured())
+        assertTrue(hubVm.uiState.value.testConnectionResult.contains("Invalid Worker Base URL"))
+        assertEquals("", hubVm.uiState.value.baseUrl)
+
+        // Valid custom URL normalized & saved -> configured (and secret stored encrypted, never plaintext)
+        hubVm.saveSettings("sec-123", "https://real-hub.workers.dev/health")
+        assertEquals("https://real-hub.workers.dev", hubVm.uiState.value.baseUrl)
+        assertTrue(hubVm.isConfigured())
+        assertNotEquals(VyomHubDefaults.PLACEHOLDER_URL, hubVm.uiState.value.baseUrl)
+        assertFalse(prefs.all.values.any { it.toString().contains("sec-123") })
+
+        hubVm.clearSecret()
+        prefs.edit().clear().commit()
     }
 }

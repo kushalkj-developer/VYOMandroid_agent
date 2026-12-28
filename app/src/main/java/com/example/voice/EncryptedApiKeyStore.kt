@@ -80,6 +80,73 @@ class EncryptedApiKeyStore(context: Context) {
             .apply()
     }
 
+    fun hasSlotKey(slotId: String): Boolean {
+        val p = slotPrefix(slotId)
+        return !prefs.getString("${p}_ciphertext", null).isNullOrBlank() &&
+            !prefs.getString("${p}_masked_preview", null).isNullOrBlank()
+    }
+
+    fun getSlotMaskedPreview(slotId: String): String {
+        val p = slotPrefix(slotId)
+        return prefs.getString("${p}_masked_preview", "").orEmpty()
+    }
+
+    fun loadSlotKey(slotId: String): String? {
+        cachedSlotPlaintext[slotId]?.let { return it }
+        val p = slotPrefix(slotId)
+        val encodedCipher = prefs.getString("${p}_ciphertext", null) ?: return null
+        val encodedIv = prefs.getString("${p}_iv", null) ?: return null
+        val mode = prefs.getString("${p}_scheme", SCHEME_KEYSTORE) ?: SCHEME_KEYSTORE
+        return try {
+            val decrypted = when (mode) {
+                SCHEME_KEYSTORE -> decryptWithKeystore(
+                    Base64.decode(encodedCipher, Base64.NO_WRAP),
+                    Base64.decode(encodedIv, Base64.NO_WRAP),
+                )
+                else -> null
+            }
+            decrypted?.takeIf { it.isNotBlank() }?.also { cachedSlotPlaintext[slotId] = it }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveSlotKey(slotId: String, rawKey: String): Boolean {
+        val clean = GeminiApiKeyHelper.sanitizeInput(rawKey)
+        if (!GeminiApiKeyHelper.isPlausibleKey(clean)) return false
+        val p = slotPrefix(slotId)
+        return try {
+            val (cipherBytes, ivBytes) = encryptWithKeystore(clean.toByteArray(StandardCharsets.UTF_8))
+            val preview = GeminiApiKeyHelper.maskForDisplay(clean)
+            prefs.edit()
+                .putString("${p}_scheme", SCHEME_KEYSTORE)
+                .putString("${p}_ciphertext", Base64.encodeToString(cipherBytes, Base64.NO_WRAP))
+                .putString("${p}_iv", Base64.encodeToString(ivBytes, Base64.NO_WRAP))
+                .putString("${p}_masked_preview", preview)
+                .apply()
+            cachedSlotPlaintext[slotId] = clean
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun clearSlotKey(slotId: String) {
+        cachedSlotPlaintext.remove(slotId)
+        val p = slotPrefix(slotId)
+        prefs.edit()
+            .remove("${p}_scheme")
+            .remove("${p}_ciphertext")
+            .remove("${p}_iv")
+            .remove("${p}_masked_preview")
+            .apply()
+    }
+
+    private fun slotPrefix(slotId: String): String =
+        "slot_${slotId.replace(Regex("[^A-Za-z0-9_]"), "_")}"
+
+    private val cachedSlotPlaintext = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey

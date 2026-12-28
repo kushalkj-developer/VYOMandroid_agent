@@ -191,8 +191,8 @@ class CloudAuthAndVersionTest {
 
         composeRule.onNodeWithTag("refresh_models_button").assertExists()
         composeRule.onNodeWithTag("slot_dropdown_text").assertExists()
-        composeRule.onNodeWithTag("slot_dropdown_image_generation").assertExists()
-        composeRule.onNodeWithTag("slot_dropdown_video_generation").assertExists()
+        composeRule.onNodeWithTag("slot_dropdown_image_generation").assertDoesNotExist()
+        composeRule.onNodeWithTag("slot_dropdown_video_generation").assertDoesNotExist()
         composeRule.onNodeWithTag("slot_dropdown_audio").assertExists()
         composeRule.onNodeWithTag("slot_dropdown_transcription").assertExists()
         composeRule.onNodeWithTag("slot_selected_id_text", useUnmergedTree = true)

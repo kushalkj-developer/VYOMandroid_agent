@@ -398,7 +398,7 @@ class LiveVoiceForegroundService : Service() {
                     standaloneTts?.enqueueChunk(fallback, flushExisting = false)
                 }
             },
-            customApiKeyProvider = { keyStore.loadKey() },
+            api4KeyProvider = { keyStore.loadSlotKey(com.example.vyomcore.VyomApiProjectSlot.CHAT.slotId) },
         )
     }
 

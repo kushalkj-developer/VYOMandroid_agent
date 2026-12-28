@@ -10,15 +10,6 @@ import android.media.PlaybackParams
 import android.os.Build
 import android.util.Log
 import com.example.live.VoiceStylePreset
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.InlineDataPart
-import com.google.firebase.ai.type.PublicPreviewAPI
-import com.google.firebase.ai.type.ResponseModality
-import com.google.firebase.ai.type.SpeechConfig
-import com.google.firebase.ai.type.Voice
-import com.google.firebase.ai.type.generationConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +33,7 @@ import kotlin.math.sqrt
 private const val TAG = "JarvisNeuralTts"
 private const val TTS_REQUEST_TIMEOUT_MS = 7_500L
 private const val DEFAULT_PCM_RATE_HZ = 24_000
+private const val DEFAULT_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
 
 /**
  * Pure audio helpers exposed for unit testing.
@@ -114,10 +106,10 @@ object NeuralAudioCodec {
 }
 
 /**
- * Natural cloud TTS powered by the user's selected [ModelWorkSlot.AUDIO] model.
- * Synthesizes 24kHz PCM speech, plays via AudioTrack with explicit USAGE_MEDIA + transient audio
- * focus, and delegates cleanly to [onFallbackSpeak] (device TTS) if no Audio slot model is
- * assigned/available in the API list or if synthesis fails.
+ * Optional natural cloud TTS powered strictly by the API-4 (Chat) Gemini key via direct REST.
+ * Zero Firebase AI Logic dependency. Synthesizes 24kHz PCM speech, plays via AudioTrack, and
+ * silently delegates to [onFallbackSpeak] (free on-device TTS) if no API-4 key is set or if
+ * synthesis fails/times out/hits 429.
  */
 class JarvisNeuralTtsClient(
     context: Context,
@@ -125,8 +117,7 @@ class JarvisNeuralTtsClient(
     private val onAudioLevel: (Float) -> Unit,
     private val onQueueFinished: () -> Unit,
     private val onFallbackSpeak: (String) -> Unit,
-    private val customApiKeyProvider: () -> String? = { null },
-    private val engineModeProvider: () -> ApiEngineMode = { ApiEngineMode.AUTO_PREFER_KEY },
+    private val api4KeyProvider: () -> String? = { null },
     private val audioSlotPlanProvider: () -> SlotExecutionPlan? = { null },
 ) {
     private data class QueuedSentence(val text: String, val epoch: Int)
@@ -135,8 +126,6 @@ class JarvisNeuralTtsClient(
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var cachedStyle: VoiceStylePreset? = null
-    private var cachedModel: GenerativeModel? = null
     private var voiceStyle: VoiceStylePreset = VoiceStylePreset.US_CRISP
 
     @Volatile
@@ -201,45 +190,14 @@ class JarvisNeuralTtsClient(
     }
 
     private var customVoiceName: String? = null
-    private var cachedModelName: String? = null
-
-    @OptIn(PublicPreviewAPI::class)
-    private fun modelFor(preset: VoiceStylePreset, modelName: String): GenerativeModel {
-        val existing = cachedModel
-        val currentVoice = customVoiceName ?: NeuralAudioCodec.voiceNameForStyle(preset)
-        if (cachedStyle == preset && existing != null && cachedVoiceName == currentVoice && cachedModelName == modelName) {
-            return existing
-        }
-        val model = Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.AUDIO)
-                speechConfig = SpeechConfig(voice = Voice(currentVoice))
-            },
-        )
-        cachedStyle = preset
-        cachedVoiceName = currentVoice
-        cachedModelName = modelName
-        cachedModel = model
-        return model
-    }
-
-    private var cachedVoiceName: String? = null
 
     fun setVoiceName(name: String?) {
-        val clean = name?.trim()?.takeIf { it.isNotBlank() }
-        if (customVoiceName != clean) {
-            customVoiceName = clean
-            cachedModel = null
-            cachedStyle = null
-        }
+        customVoiceName = name?.trim()?.takeIf { it.isNotBlank() }
     }
 
     fun setVoiceStyle(preset: VoiceStylePreset) {
         voiceStyle = preset
         customVoiceName = preset.geminiVoiceName
-        cachedModel = null
-        cachedStyle = null
     }
 
     fun setSpeechRate(rate: Float) {
@@ -306,71 +264,38 @@ class JarvisNeuralTtsClient(
     }
 
     private suspend fun synthesizeAndPlay(item: QueuedSentence): Boolean {
-        val customKey = customApiKeyProvider()?.takeIf { it.isNotBlank() }
-        val resolved = GeminiApiKeyHelper.resolveEngine(
-            mode = engineModeProvider(),
-            hasCustomKey = customKey != null,
-        )
-        if (resolved.errorMessage != null) {
-            // Strict custom-key mode with no key saved: do not hit built-in Firebase AI Logic.
-            Log.w(TAG, "Skipping built-in neural TTS because custom key mode requires a saved key")
-            return false
-        }
+        val api4Key = api4KeyProvider()?.trim()?.takeIf { it.isNotBlank() } ?: return false
 
         val audioPlan = audioSlotPlanProvider()
-        if (audioPlan == null) {
-            // No valid Audio-slot model returned by the API is currently assigned; fall back to device TTS.
-            return false
-        }
-        val audioCandidates = listOf(audioPlan.primaryModelId) + audioPlan.sameSlotFallbackIds
-
-        if (resolved.useCustomKey && customKey != null) {
-            for (modelId in audioCandidates) {
-                if (item.epoch != epochCounter.get()) return true
-                val audio = runCatching {
-                    withTimeout(TTS_REQUEST_TIMEOUT_MS + 3_000L) {
-                        GeminiDirectRestClient.synthesizeSpeechAudio(
-                            apiKey = customKey,
-                            modelName = modelId,
-                            text = item.text,
-                            voiceName = customVoiceName ?: NeuralAudioCodec.voiceNameForStyle(voiceStyle),
-                            timeoutMs = (TTS_REQUEST_TIMEOUT_MS + 2_500L).toInt(),
-                        )
-                    }
-                }.getOrNull() ?: continue
-                if (item.epoch != epochCounter.get()) return true
-                val sampleRate = NeuralAudioCodec.parseSampleRate(audio.mimeType)
-                val pcmBytes = NeuralAudioCodec.extractPcm16(audio.bytes, audio.mimeType)
-                if (pcmBytes.isNotEmpty()) {
-                    playPcm(pcmBytes, sampleRate, item.epoch)
-                    return true
-                }
-            }
-            return false
+        val audioCandidates = if (audioPlan != null) {
+            (listOf(audioPlan.primaryModelId) + audioPlan.sameSlotFallbackIds)
+                .filter { it.isNotBlank() }
+                .ifEmpty { listOf(DEFAULT_GEMINI_TTS_MODEL) }
+        } else {
+            listOf(DEFAULT_GEMINI_TTS_MODEL)
         }
 
+        val voiceName = customVoiceName ?: NeuralAudioCodec.voiceNameForStyle(voiceStyle)
         for (modelId in audioCandidates) {
             if (item.epoch != epochCounter.get()) return true
-            val played = runCatching {
-                val model = modelFor(voiceStyle, modelId)
-                val response = withTimeout(TTS_REQUEST_TIMEOUT_MS) {
-                    model.generateContent(item.text)
+            val audio = runCatching {
+                withTimeout(TTS_REQUEST_TIMEOUT_MS + 3_000L) {
+                    GeminiDirectRestClient.synthesizeSpeechAudio(
+                        apiKey = api4Key,
+                        modelName = modelId,
+                        text = item.text,
+                        voiceName = voiceName,
+                        timeoutMs = (TTS_REQUEST_TIMEOUT_MS + 2_500L).toInt(),
+                    )
                 }
-                if (item.epoch != epochCounter.get()) return true
-                val audioPart = response.candidates
-                    .firstOrNull()
-                    ?.content
-                    ?.parts
-                    ?.filterIsInstance<InlineDataPart>()
-                    ?.firstOrNull { part -> part.mimeType.startsWith("audio/", ignoreCase = true) || part.inlineData.isNotEmpty() }
-                    ?: return@runCatching false
-                val sampleRate = NeuralAudioCodec.parseSampleRate(audioPart.mimeType)
-                val pcmBytes = NeuralAudioCodec.extractPcm16(audioPart.inlineData, audioPart.mimeType)
-                if (pcmBytes.isEmpty()) return@runCatching false
+            }.getOrNull() ?: continue
+            if (item.epoch != epochCounter.get()) return true
+            val sampleRate = NeuralAudioCodec.parseSampleRate(audio.mimeType)
+            val pcmBytes = NeuralAudioCodec.extractPcm16(audio.bytes, audio.mimeType)
+            if (pcmBytes.isNotEmpty()) {
                 playPcm(pcmBytes, sampleRate, item.epoch)
-                true
-            }.getOrDefault(false)
-            if (played) return true
+                return true
+            }
         }
         return false
     }

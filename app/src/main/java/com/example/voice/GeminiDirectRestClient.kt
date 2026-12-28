@@ -40,16 +40,6 @@ data class DirectTtsAudio(
     val mimeType: String,
 )
 
-data class DirectGeneratedImage(
-    val bytes: ByteArray,
-    val mimeType: String,
-)
-
-data class DirectVideoOperation(
-    val operationName: String,
-    val rawJson: String,
-)
-
 class GeminiDirectApiException(
     val statusCode: Int,
     override val message: String,
@@ -523,147 +513,6 @@ object GeminiDirectRestClient {
     }
 
     /**
-     * Generates an image using an API-returned model from [ModelWorkSlot.IMAGE_GENERATION].
-     */
-    suspend fun generateImage(
-        apiKey: String,
-        model: GeminiAvailableModel,
-        prompt: String,
-        timeoutMs: Int = 45_000,
-    ): DirectGeneratedImage = withContext(Dispatchers.IO) {
-        val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
-        if (cleanKey.isEmpty()) {
-            throw GeminiDirectApiException(401, "No Gemini API key is configured.", isInvalidKey = true)
-        }
-        val targetModel = GeminiModelSelector.normalizeModelId(model.id)
-        if (targetModel.isEmpty() || ModelWorkSlot.IMAGE_GENERATION !in GeminiModelSelector.supportedSlotsForModel(model)) {
-            throw GeminiDirectApiException(400, "Model '$targetModel' does not support Image Generation.")
-        }
-        val usesPredict = model.supportedMethods.any { it.equals("predict", ignoreCase = true) } &&
-            !model.supportedMethods.any { it.equals("generateContent", ignoreCase = true) }
-        val actionSuffix = if (usesPredict) "predict" else "generateContent"
-        val payload = if (usesPredict) {
-            JSONObject()
-                .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
-                .put("parameters", JSONObject().put("sampleCount", 1))
-                .toString()
-        } else {
-            JSONObject()
-                .put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
-                    ),
-                )
-                .put(
-                    "generationConfig",
-                    JSONObject().put("responseModalities", JSONArray().put("IMAGE")),
-                )
-                .toString()
-        }
-        var conn: HttpURLConnection? = null
-        try {
-            val endpoint = URL("$BASE_URL/$targetModel:$actionSuffix")
-            conn = (endpoint.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 10_000
-                readTimeout = timeoutMs
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("x-goog-api-key", cleanKey)
-            }
-            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
-                writer.write(payload)
-                writer.flush()
-            }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val errBody = runCatching {
-                    conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                }.getOrNull()
-                throw GeminiDirectApiException(code, GeminiApiKeyHelper.mapHttpFailure(code, extractErrorMessage(errBody)))
-            }
-            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            parseImageResponse(body)
-                ?: throw GeminiDirectApiException(502, "No image payload returned by '$targetModel'.")
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    /**
-     * Initiates video generation using an API-returned model from [ModelWorkSlot.VIDEO_GENERATION].
-     */
-    suspend fun generateVideo(
-        apiKey: String,
-        model: GeminiAvailableModel,
-        prompt: String,
-        timeoutMs: Int = 45_000,
-    ): DirectVideoOperation = withContext(Dispatchers.IO) {
-        val cleanKey = GeminiApiKeyHelper.sanitizeInput(apiKey)
-        if (cleanKey.isEmpty()) {
-            throw GeminiDirectApiException(401, "No Gemini API key is configured.", isInvalidKey = true)
-        }
-        val targetModel = GeminiModelSelector.normalizeModelId(model.id)
-        if (targetModel.isEmpty() || ModelWorkSlot.VIDEO_GENERATION !in GeminiModelSelector.supportedSlotsForModel(model)) {
-            throw GeminiDirectApiException(400, "Model '$targetModel' does not support Video Generation.")
-        }
-        val actionSuffix = if (model.supportedMethods.any { it.equals("predictLongRunning", ignoreCase = true) }) {
-            "predictLongRunning"
-        } else {
-            "generateContent"
-        }
-        val payload = if (actionSuffix == "predictLongRunning") {
-            JSONObject()
-                .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
-                .toString()
-        } else {
-            JSONObject()
-                .put(
-                    "contents",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
-                    ),
-                )
-                .toString()
-        }
-        var conn: HttpURLConnection? = null
-        try {
-            val endpoint = URL("$BASE_URL/$targetModel:$actionSuffix")
-            conn = (endpoint.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                connectTimeout = 10_000
-                readTimeout = timeoutMs
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("x-goog-api-key", cleanKey)
-            }
-            OutputStreamWriter(conn.outputStream, StandardCharsets.UTF_8).use { writer ->
-                writer.write(payload)
-                writer.flush()
-            }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                val errBody = runCatching {
-                    conn.errorStream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }
-                }.getOrNull()
-                throw GeminiDirectApiException(code, GeminiApiKeyHelper.mapHttpFailure(code, extractErrorMessage(errBody)))
-            }
-            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            val opName = runCatching { JSONObject(body).optString("name", "") }.getOrDefault("")
-            DirectVideoOperation(operationName = opName, rawJson = body)
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    /**
      * Transcribes an audio byte payload using an API-returned model from [ModelWorkSlot.TRANSCRIPTION].
      */
     suspend fun transcribeAudio(
@@ -731,38 +580,6 @@ object GeminiDirectRestClient {
                 ?: throw GeminiDirectApiException(502, "No transcription text returned by '$targetModel'.")
         } finally {
             conn?.disconnect()
-        }
-    }
-
-    private fun parseImageResponse(jsonBody: String): DirectGeneratedImage? {
-        return try {
-            val root = JSONObject(jsonBody)
-            val predictions = root.optJSONArray("predictions")
-            if (predictions != null && predictions.length() > 0) {
-                val pred = predictions.optJSONObject(0)
-                val b64 = pred?.optString("bytesBase64Encoded", "").orEmpty()
-                if (b64.isNotBlank()) {
-                    val mime = pred?.optString("mimeType", "image/png").orEmpty().ifBlank { "image/png" }
-                    return DirectGeneratedImage(Base64.decode(b64, Base64.DEFAULT), mime)
-                }
-            }
-            val parts = root.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?: return null
-            for (i in 0 until parts.length()) {
-                val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
-                val mime = inline.optString("mimeType", "image/png")
-                val dataB64 = inline.optString("data", "")
-                if (dataB64.isNotBlank() && mime.startsWith("image/", ignoreCase = true)) {
-                    val decoded = Base64.decode(dataB64, Base64.DEFAULT)
-                    if (decoded.isNotEmpty()) return DirectGeneratedImage(decoded, mime)
-                }
-            }
-            null
-        } catch (_: Exception) {
-            null
         }
     }
 

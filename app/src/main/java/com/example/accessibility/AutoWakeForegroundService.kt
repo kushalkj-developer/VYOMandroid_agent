@@ -73,10 +73,16 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private val stopMicOnPermissionAllow: () -> Unit = {
+        stopSpeechRecognizer(keepAllowed = false)
+        AutoWakeController.reportSensorState(voiceListening = false)
+    }
+
     override fun onCreate() {
         super.onCreate()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         ensureNotificationChannel()
+        AgentCursorController.registerPermissionAllowMicStopListener(stopMicOnPermissionAllow)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -196,6 +202,7 @@ class AutoWakeForegroundService : Service(), LifecycleOwner {
     }
 
     override fun onDestroy() {
+        AgentCursorController.unregisterPermissionAllowMicStopListener(stopMicOnPermissionAllow)
         releaseAllResources()
         if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)

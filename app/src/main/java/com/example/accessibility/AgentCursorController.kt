@@ -270,9 +270,21 @@ object AgentCursorController {
         ScreenControlBus.currentService()?.refreshAgentCursor()
     }
 
+    private val permissionAllowMicStopListeners =
+        java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    fun registerPermissionAllowMicStopListener(listener: () -> Unit) {
+        permissionAllowMicStopListeners.addIfAbsent(listener)
+    }
+
+    fun unregisterPermissionAllowMicStopListener(listener: () -> Unit) {
+        permissionAllowMicStopListeners.remove(listener)
+    }
+
     /**
      * Resolves and dismisses the active permission box (invoked by overlay button tap or voice).
-     * Guarantees the callback fires at most once.
+     * Guarantees the callback fires at most once. When allowed, auto-stops any mic that was
+     * opened to listen for the permission decision.
      */
     fun resolvePermission(allowed: Boolean): Boolean {
         val callbacks = activePermissionCallbacks.getAndSet(null)
@@ -280,6 +292,11 @@ object AgentCursorController {
         if (callbacks == null && currentPrompt == null) return false
         clearPermissionPromptStateOnly()
         ScreenControlBus.currentService()?.refreshAgentCursor()
+        if (allowed) {
+            permissionAllowMicStopListeners.forEach { listener ->
+                runCatching { listener() }
+            }
+        }
         if (callbacks != null) {
             if (allowed) callbacks.onAllow() else callbacks.onDeny()
         }

@@ -238,40 +238,40 @@ class VyomTurnCoordinator(
             }
         }
 
-        val onlineAiFirst = !uiBefore.isEffectivelyOffline && VyomApiIntentRouter.isFirebaseReady()
-        if (!onlineAiFirst) {
-            if (AgentSafetyGuard.isOutboundMessageOrEmailCommand(activeUtterance)) {
-                lastResolvedPath = UnifiedTurnPath.SAFETY_CONFIRM_GATE
-                val verifyPrompt = AgentSafetyGuard.buildSendVerificationPrompt(activeUtterance)
-                logFullUserTurn(inputKind, cleaned, isVoice)
-                host.pendingSendConfirmAction = {
-                    if (pcControlModeOn && !isMobileOverride) {
-                        brainDispatcher.dispatchDirectPcControl(
-                            rawUtterance = cleaned,
-                            isVoice = isVoice,
-                            inputKind = inputKind,
-                        )
-                    } else {
-                        brainDispatcher.dispatchViaThinkingBrain(
-                            rawUtterance = activeUtterance,
-                            isVoice = isVoice,
-                            inputKind = inputKind,
-                            forceMobileLocal = isMobileOverride,
-                            skipSendConfirm = true,
-                        )
-                    }
-                }
-                host.updateUiState {
-                    it.copy(
-                        pendingSendConfirmationPrompt = verifyPrompt,
-                        lastRouteBadge = "VERIFY · SEND",
+        if (AgentSafetyGuard.isOutboundMessageOrEmailCommand(activeUtterance)) {
+            lastResolvedPath = UnifiedTurnPath.SAFETY_CONFIRM_GATE
+            val verifyPrompt = AgentSafetyGuard.buildSendVerificationPrompt(activeUtterance)
+            logFullUserTurn(inputKind, cleaned, isVoice)
+            host.pendingSendConfirmAction = {
+                if (pcControlModeOn && !isMobileOverride) {
+                    brainDispatcher.dispatchDirectPcControl(
+                        rawUtterance = cleaned,
+                        isVoice = isVoice,
+                        inputKind = inputKind,
+                    )
+                } else {
+                    brainDispatcher.dispatchViaThinkingBrain(
+                        rawUtterance = activeUtterance,
+                        isVoice = isVoice,
+                        inputKind = inputKind,
+                        forceMobileLocal = isMobileOverride,
+                        skipSendConfirm = true,
                     )
                 }
-                host.missionCoordinator.syncCursorPermissionPrompt()
-                host.speakLocalReply(verifyPrompt, resumeListeningAfter = true)
-                return
             }
+            host.updateUiState {
+                it.copy(
+                    pendingSendConfirmationPrompt = verifyPrompt,
+                    lastRouteBadge = "VERIFY · SEND",
+                )
+            }
+            host.missionCoordinator.syncCursorPermissionPrompt()
+            host.speakLocalReply(verifyPrompt, resumeListeningAfter = true)
+            return
+        }
 
+        val onlineAiFirst = !uiBefore.isEffectivelyOffline && VyomApiIntentRouter.isFirebaseReady()
+        if (!onlineAiFirst) {
             if (pcControlModeOn && !isMobileOverride) {
                 lastResolvedPath = UnifiedTurnPath.DIRECT_PC
                 brainDispatcher.dispatchDirectPcControl(
@@ -317,93 +317,93 @@ class VyomTurnCoordinator(
             }
         }
 
-        if (!onlineAiFirst) {
-            val sFast = uiBefore.settings
-            val pipelineIntent = ZioRequestPipeline.parseInputIntent(
-                rawText = cleaned,
-                activeRules = uiBefore.standingRules,
-                whatsappMacroEnabled = sFast.whatsappMacroEnabled,
-                youtubeMacroEnabled = sFast.youtubeMacroEnabled,
-                genericSearchMacroEnabled = sFast.genericAppSearchMacroEnabled,
-            )
-            val honorific = RespectEtiquetteEngine.effectiveHonorific(sFast.etiquette)
-            when (pipelineIntent) {
-                is PipelineIntent.ExplicitRuleSave -> {
-                    lastResolvedPath = UnifiedTurnPath.STANDING_RULE
+        val sFast = uiBefore.settings
+        val pipelineIntent = ZioRequestPipeline.parseInputIntent(
+            rawText = cleaned,
+            activeRules = uiBefore.standingRules,
+            whatsappMacroEnabled = sFast.whatsappMacroEnabled,
+            youtubeMacroEnabled = sFast.youtubeMacroEnabled,
+            genericSearchMacroEnabled = sFast.genericAppSearchMacroEnabled,
+        )
+        val honorific = RespectEtiquetteEngine.effectiveHonorific(sFast.etiquette)
+        when (pipelineIntent) {
+            is PipelineIntent.ExplicitRuleSave -> {
+                lastResolvedPath = UnifiedTurnPath.STANDING_RULE
+                logFullUserTurn(inputKind, cleaned, isVoice)
+                val saved = host.addStandingRule(pipelineIntent.trigger, pipelineIntent.actionOrReply)
+                val confirm = if (saved != null) {
+                    "Rule saved${if (honorific.isNotBlank()) ", $honorific" else ""}. Whenever you say ${saved.trigger}, I will ${saved.actionOrReply}."
+                } else {
+                    "I couldn't save that rule because it looked empty or sensitive${if (honorific.isNotBlank()) ", $honorific" else ""}."
+                }
+                host.updateUiState { st ->
+                    st.copy(
+                        lastPipelineTrace = buildTurnTrace(
+                            state = st,
+                            rawInput = cleaned,
+                            intentLabel = "SAVE RULE",
+                            engineLabel = "Local Pipeline",
+                            outputSummary = confirm,
+                            stages = listOf(PipelineStage.INPUT, PipelineStage.MEMORY, PipelineStage.OUTPUT),
+                            matchedRuleLabel = saved?.let { r -> "${r.trigger} -> ${r.actionOrReply}" }.orEmpty(),
+                        ),
+                    )
+                }
+                host.speakLocalReply(confirm, sFast.autoListenAfterReply)
+                return
+            }
+
+            is PipelineIntent.MatchedStandingRule -> {
+                lastResolvedPath = UnifiedTurnPath.STANDING_RULE
+                val webhook = pipelineIntent.rule.webhookConfig
+                if (webhook != null) {
                     logFullUserTurn(inputKind, cleaned, isVoice)
-                    val saved = host.addStandingRule(pipelineIntent.trigger, pipelineIntent.actionOrReply)
-                    val confirm = if (saved != null) {
-                        "Rule saved${if (honorific.isNotBlank()) ", $honorific" else ""}. Whenever you say ${saved.trigger}, I will ${saved.actionOrReply}."
-                    } else {
-                        "I couldn't save that rule because it looked empty or sensitive${if (honorific.isNotBlank()) ", $honorific" else ""}."
-                    }
+                    host.triggerRuleWebhook(pipelineIntent.rule, cleaned, webhook)
+                    return
+                }
+                val cmd = pipelineIntent.deviceCommand
+                if (cmd != null && host.isSkillEnabledForCommand(cmd)) {
+                    logFullUserTurn(inputKind, cleaned, isVoice)
                     host.updateUiState { st ->
                         st.copy(
                             lastPipelineTrace = buildTurnTrace(
                                 state = st,
                                 rawInput = cleaned,
-                                intentLabel = "SAVE RULE",
-                                engineLabel = "Local Pipeline",
-                                outputSummary = confirm,
-                                stages = listOf(PipelineStage.INPUT, PipelineStage.MEMORY, PipelineStage.OUTPUT),
-                                matchedRuleLabel = saved?.let { r -> "${r.trigger} -> ${r.actionOrReply}" }.orEmpty(),
+                                intentLabel = "RULE ACTION",
+                                engineLabel = "Local Device Action",
+                                outputSummary = "Executed rule action: ${pipelineIntent.rule.actionOrReply}",
+                                stages = PipelineStage.entries,
+                                customPromptApplied = sFast.applyCustomPromptEnabled && sFast.customMasterPrompt.isNotBlank(),
+                                matchedRuleLabel = "${pipelineIntent.rule.trigger} -> ${pipelineIntent.rule.actionOrReply}",
                             ),
                         )
                     }
-                    host.speakLocalReply(confirm, sFast.autoListenAfterReply)
+                    host.executeLocalDeviceCommand(cmd)
                     return
                 }
-
-                is PipelineIntent.MatchedStandingRule -> {
-                    lastResolvedPath = UnifiedTurnPath.STANDING_RULE
-                    val webhook = pipelineIntent.rule.webhookConfig
-                    if (webhook != null) {
-                        logFullUserTurn(inputKind, cleaned, isVoice)
-                        host.triggerRuleWebhook(pipelineIntent.rule, cleaned, webhook)
-                        return
-                    }
-                    val cmd = pipelineIntent.deviceCommand
-                    if (cmd != null && host.isSkillEnabledForCommand(cmd)) {
-                        logFullUserTurn(inputKind, cleaned, isVoice)
-                        host.updateUiState { st ->
-                            st.copy(
-                                lastPipelineTrace = buildTurnTrace(
-                                    state = st,
-                                    rawInput = cleaned,
-                                    intentLabel = "RULE ACTION",
-                                    engineLabel = "Local Device Action",
-                                    outputSummary = "Executed rule action: ${pipelineIntent.rule.actionOrReply}",
-                                    stages = PipelineStage.entries,
-                                    customPromptApplied = sFast.applyCustomPromptEnabled && sFast.customMasterPrompt.isNotBlank(),
-                                    matchedRuleLabel = "${pipelineIntent.rule.trigger} -> ${pipelineIntent.rule.actionOrReply}",
-                                ),
-                            )
-                        }
-                        host.executeLocalDeviceCommand(cmd)
-                        return
-                    }
-                    host.sendQueryToAi(transcriptDisplay = cleaned, aiPrompt = cleaned, matchedRule = pipelineIntent.rule)
-                    return
-                }
-
-                is PipelineIntent.ExplicitMemorySave -> {
-                    lastResolvedPath = UnifiedTurnPath.STANDING_RULE
-                    logFullUserTurn(inputKind, cleaned, isVoice)
-                    val savedOk = host.addManualEpisodicMemory(pipelineIntent.fact, category = EpisodicCategory.FACT)
-                    val confirm = if (savedOk) {
-                        "Got it${if (honorific.isNotBlank()) ", $honorific" else ""}. I'll remember: ${pipelineIntent.fact}."
-                    } else {
-                        "For your security, I won't store sensitive credentials or secrets${if (honorific.isNotBlank()) ", $honorific" else ""}."
-                    }
-                    host.speakLocalReply(confirm, sFast.autoListenAfterReply)
-                    return
-                }
-
-                is PipelineIntent.FastLocalCommand,
-                PipelineIntent.StandardQuery,
-                -> Unit
+                host.sendQueryToAi(transcriptDisplay = cleaned, aiPrompt = cleaned, matchedRule = pipelineIntent.rule)
+                return
             }
 
+            is PipelineIntent.ExplicitMemorySave -> {
+                lastResolvedPath = UnifiedTurnPath.STANDING_RULE
+                logFullUserTurn(inputKind, cleaned, isVoice)
+                val savedOk = host.addManualEpisodicMemory(pipelineIntent.fact, category = EpisodicCategory.FACT)
+                val confirm = if (savedOk) {
+                    "Got it${if (honorific.isNotBlank()) ", $honorific" else ""}. I'll remember: ${pipelineIntent.fact}."
+                } else {
+                    "For your security, I won't store sensitive credentials or secrets${if (honorific.isNotBlank()) ", $honorific" else ""}."
+                }
+                host.speakLocalReply(confirm, sFast.autoListenAfterReply)
+                return
+            }
+
+            is PipelineIntent.FastLocalCommand,
+            PipelineIntent.StandardQuery,
+            -> Unit
+        }
+
+        if (!onlineAiFirst) {
             if (VyomApiIntentRouter.isAtomicLocalControl(routedUtterance)) {
                 val fastCmd = VoiceDeviceCommandHandler.parse(
                     rawUtterance = routedUtterance,

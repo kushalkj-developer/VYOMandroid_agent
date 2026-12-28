@@ -284,4 +284,67 @@ class PermissionAndCursorButtonSpecTest {
         assertEquals("cursor_permission_allow_button", CursorPermissionOverlayWindow.TAG_ALLOW_BUTTON)
         assertEquals("cursor_permission_deny_button", CursorPermissionOverlayWindow.TAG_DENY_BUTTON)
     }
+
+    @Test
+    fun `CursorPermissionOverlayWindow stays visible in background even while Air Hand Mouse is active`() {
+        val prompt = com.example.accessibility.CursorPermissionPrompt(
+            id = "perm_air_mouse_1",
+            title = "ALLOW SEND?",
+            allowLabel = "ALLOW",
+            denyLabel = "CANCEL",
+        )
+        AgentCursorController.updateAirMouseOwnership(true)
+        try {
+            assertTrue(
+                CursorPermissionOverlayWindow.shouldShowOverlay(
+                    prompt = prompt,
+                    vyomInForeground = false,
+                ),
+            )
+            assertFalse(
+                CursorPermissionOverlayWindow.shouldShowOverlay(
+                    prompt = prompt,
+                    vyomInForeground = true,
+                ),
+            )
+            assertFalse(
+                CursorPermissionOverlayWindow.shouldShowOverlay(
+                    prompt = null,
+                    vyomInForeground = false,
+                ),
+            )
+        } finally {
+            AgentCursorController.updateAirMouseOwnership(false)
+        }
+    }
+
+    @Test
+    fun `allowing cursor permission prompt auto-stops active mic listener`() {
+        var micStoppedCount = 0
+        var allowFired = false
+        val micStopper: () -> Unit = { micStoppedCount++ }
+        AgentCursorController.registerPermissionAllowMicStopListener(micStopper)
+        try {
+            AgentCursorController.showPermissionPrompt(
+                id = "perm_mic_deny_test",
+                title = "ALLOW SEND?",
+                onAllow = { allowFired = true },
+                onDeny = {},
+            )
+            AgentCursorController.resolvePermission(allowed = false)
+            assertEquals(0, micStoppedCount)
+
+            AgentCursorController.showPermissionPrompt(
+                id = "perm_mic_allow_test",
+                title = "ALLOW SEND?",
+                onAllow = { allowFired = true },
+                onDeny = {},
+            )
+            AgentCursorController.resolvePermission(allowed = true)
+            assertTrue(allowFired)
+            assertEquals(1, micStoppedCount)
+        } finally {
+            AgentCursorController.unregisterPermissionAllowMicStopListener(micStopper)
+        }
+    }
 }

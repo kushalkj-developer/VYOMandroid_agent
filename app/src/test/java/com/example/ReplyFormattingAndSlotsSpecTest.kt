@@ -164,7 +164,7 @@ class ReplyFormattingAndSlotsSpecTest {
         )
         prefs.edit()
             .putString("ai_available_gemini_models_json", GeminiModelSelector.encodeModelsJson(apiModels))
-            .putString(ModelWorkSlot.VIDEO_GENERATION.storageKey, "deleted-veo-model")
+            .putString(ModelWorkSlot.AUDIO.storageKey, "deleted-audio-model")
             .apply()
 
         val vm = VoiceEngineViewModel(app)
@@ -183,8 +183,8 @@ class ReplyFormattingAndSlotsSpecTest {
             }
         }
 
-        // Stale VIDEO_GENERATION selection was cleared and displays user prompt notice.
-        composeRule.onNodeWithTag("slot_notice_video_generation").performScrollTo().assertExists()
+        // Stale AUDIO selection was cleared and displays user prompt notice.
+        composeRule.onNodeWithTag("slot_notice_audio").performScrollTo().assertExists()
 
         // Open TEXT dropdown: must contain api-chat-1 and NEVER api-imagen-1 / api-veo-1 / api-tts-1 / api-stt-1.
         composeRule.onNodeWithTag("slot_dropdown_text").performScrollTo().performClick()
@@ -199,7 +199,7 @@ class ReplyFormattingAndSlotsSpecTest {
         vm.setSelectedModelForSlot(ModelWorkSlot.TEXT, "")
         prefs.edit()
             .remove("ai_available_gemini_models_json")
-            .remove(ModelWorkSlot.VIDEO_GENERATION.storageKey)
+            .remove(ModelWorkSlot.AUDIO.storageKey)
             .apply()
     }
 }

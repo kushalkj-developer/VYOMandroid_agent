@@ -29,12 +29,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WifiTethering
@@ -85,6 +83,7 @@ import com.example.voice.ApiKeyTestStatus
 import com.example.voice.GeminiApiKeyHelper
 import com.example.voice.GeminiAvailableModel
 import com.example.voice.GeminiModelSelector
+import com.example.voice.GeminiModelTier
 import com.example.voice.ModelWorkSlot
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VoiceUiState
@@ -204,6 +203,12 @@ fun GeminiApiSettingsSubBranch(
                 }
             }
         }
+
+        FiveProjectApiKeysCard(
+            savedPreviews = state.projectApiKeyPreviews,
+            onSaveSlotKey = viewModel::saveProjectApiKey,
+            onClearSlotKey = viewModel::clearProjectApiKey,
+        )
 
         HudSectionLabel(stringResource(R.string.api_engine_section_key))
         HudGlassCard {
@@ -592,6 +597,11 @@ private fun LiveModelSelectionCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = TextMuted,
             )
+            Text(
+                text = stringResource(R.string.api_engine_tier_note),
+                style = MaterialTheme.typography.labelSmall,
+                color = TextDim,
+            )
 
             if (!state.modelsRefreshError.isNullOrBlank()) {
                 Text(
@@ -622,18 +632,6 @@ private fun LiveModelSelectionCard(
                         label = stringResource(R.string.api_engine_slot_text_label),
                         desc = stringResource(R.string.api_engine_slot_text_desc),
                         icon = Icons.Rounded.AutoAwesome,
-                        accent = palette.accent,
-                    )
-                    ModelWorkSlot.IMAGE_GENERATION -> SlotPresentation(
-                        label = stringResource(R.string.api_engine_slot_image_label),
-                        desc = stringResource(R.string.api_engine_slot_image_desc),
-                        icon = Icons.Rounded.Image,
-                        accent = palette.primary,
-                    )
-                    ModelWorkSlot.VIDEO_GENERATION -> SlotPresentation(
-                        label = stringResource(R.string.api_engine_slot_video_label),
-                        desc = stringResource(R.string.api_engine_slot_video_desc),
-                        icon = Icons.Rounded.Videocam,
                         accent = palette.accent,
                     )
                     ModelWorkSlot.AUDIO -> SlotPresentation(
@@ -814,14 +812,25 @@ private fun ModelSlotDropdownSelector(
                             modifier = Modifier.testTag("slot_selected_title_$slotKey"),
                         )
                         if (selectedModelId.isNotBlank()) {
-                            Text(
-                                text = selectedModelId,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = accentColor.copy(alpha = 0.9f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("slot_selected_id_$slotKey"),
-                            )
+                            val selectedTier = selectedObj?.let { GeminiModelSelector.classifyBillingTier(it) }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = selectedModelId,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = accentColor.copy(alpha = 0.9f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .testTag("slot_selected_id_$slotKey"),
+                                )
+                                if (selectedTier != null) {
+                                    ModelTierPill(tier = selectedTier)
+                                }
+                            }
                         } else if (hasAnyApiModels && models.isEmpty()) {
                             Text(
                                 text = stringResource(R.string.api_engine_slot_no_capable_models, label),
@@ -861,51 +870,146 @@ private fun ModelSlotDropdownSelector(
                         modifier = Modifier.testTag("slot_clear_$slotKey"),
                     )
                 }
-                models.forEach { model ->
-                    val isSelected = model.id.equals(selectedModelId, ignoreCase = true)
-                    DropdownMenuItem(
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = model.displayName,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                    color = if (isSelected) accentColor else TextBody,
-                                )
-                                val ctxLabel = if (model.inputTokenLimit > 0) {
-                                    " · ${model.inputTokenLimit / 1000}K ctx"
-                                } else {
-                                    ""
-                                }
-                                Text(
-                                    text = "${model.id}$ctxLabel",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = TextMuted,
-                                )
-                            }
-                        },
-                        trailingIcon = if (isSelected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = accentColor,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onClick = {
-                            expanded = false
-                            onSelectModel(model.id)
-                        },
-                        modifier = Modifier.testTag("$optionTagPrefix${model.id}"),
+                val freeModels = remember(models) {
+                    models.filter { GeminiModelSelector.classifyBillingTier(it) == GeminiModelTier.FREE }
+                }
+                val billingModels = remember(models) {
+                    models.filter { GeminiModelSelector.classifyBillingTier(it) == GeminiModelTier.BILLING }
+                }
+                if (freeModels.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.api_engine_tier_free_header).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            letterSpacing = 1.1.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = Color(0xFF4ADE80),
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("slot_tier_free_header_$slotKey"),
                     )
+                    freeModels.forEach { model ->
+                        val isSelected = model.id.equals(selectedModelId, ignoreCase = true)
+                        ModelDropdownItem(
+                            model = model,
+                            tier = GeminiModelTier.FREE,
+                            isSelected = isSelected,
+                            accentColor = accentColor,
+                            testTag = "$optionTagPrefix${model.id}",
+                            onClick = {
+                                expanded = false
+                                onSelectModel(model.id)
+                            },
+                        )
+                    }
+                }
+                if (billingModels.isNotEmpty()) {
+                    if (freeModels.isNotEmpty()) {
+                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+                    }
+                    Text(
+                        text = stringResource(R.string.api_engine_tier_billing_header).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            letterSpacing = 1.1.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = Color(0xFFFBBF24),
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .testTag("slot_tier_billing_header_$slotKey"),
+                    )
+                    billingModels.forEach { model ->
+                        val isSelected = model.id.equals(selectedModelId, ignoreCase = true)
+                        ModelDropdownItem(
+                            model = model,
+                            tier = GeminiModelTier.BILLING,
+                            isSelected = isSelected,
+                            accentColor = accentColor,
+                            testTag = "$optionTagPrefix${model.id}",
+                            onClick = {
+                                expanded = false
+                                onSelectModel(model.id)
+                            },
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ModelTierPill(tier: GeminiModelTier) {
+    val tint = if (tier == GeminiModelTier.FREE) Color(0xFF4ADE80) else Color(0xFFFBBF24)
+    Text(
+        text = tier.badge,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.6.sp,
+        ),
+        color = tint,
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(tint.copy(alpha = 0.14f))
+            .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    )
+}
+
+@Composable
+private fun ModelDropdownItem(
+    model: GeminiAvailableModel,
+    tier: GeminiModelTier,
+    isSelected: Boolean,
+    accentColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = model.displayName,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        ),
+                        color = if (isSelected) accentColor else TextBody,
+                    )
+                    ModelTierPill(tier = tier)
+                }
+                val ctxLabel = if (model.inputTokenLimit > 0) {
+                    " · ${model.inputTokenLimit / 1000}K ctx"
+                } else {
+                    ""
+                }
+                Text(
+                    text = "${model.id}$ctxLabel",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    color = TextMuted,
+                )
+            }
+        },
+        trailingIcon = if (isSelected) {
+            {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        } else {
+            null
+        },
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
+    )
 }
 

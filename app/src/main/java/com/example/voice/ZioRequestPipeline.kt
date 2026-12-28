@@ -142,8 +142,12 @@ object StandingRuleCodec {
     }
 }
 
-class StandingRuleStore(context: Context) {
-    private val file = File(context.applicationContext.filesDir, FILE_NAME)
+class StandingRuleStore(
+    context: Context,
+    accountScope: String = com.example.firebase.AccountStorageScope.OFFLINE_SCOPE,
+) {
+    private val scopedFileName = com.example.firebase.AccountStorageScope.scopedFileName(FILE_NAME, accountScope)
+    private val file = File(context.applicationContext.filesDir, scopedFileName)
 
     fun load(): List<StandingRule> {
         return try {
@@ -157,7 +161,7 @@ class StandingRuleStore(context: Context) {
     fun save(rules: List<StandingRule>) {
         try {
             val encoded = StandingRuleCodec.encode(rules)
-            val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+            val tmp = File(file.parentFile, "$scopedFileName.tmp")
             tmp.writeText(encoded)
             if (!tmp.renameTo(file)) {
                 file.writeText(encoded)

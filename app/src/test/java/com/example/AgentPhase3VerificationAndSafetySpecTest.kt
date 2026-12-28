@@ -323,4 +323,81 @@ class AgentPhase3VerificationAndSafetySpecTest {
         assertTrue(state.lastError.contains("Goal verification failed", ignoreCase = true))
         assertEquals(2, state.stepLog.count { it.actionLabel == "VERIFY REJECT" })
     }
+
+    @Test
+    fun verifyBeforeDone_blocksPrematureDoneWhileStillInRealVyomHostPackage() {
+        val selfObs = AgentObservationSnapshot(
+            packageName = "com.aistudio.jarvisvoice.kjrvsx",
+            screenWidth = 1080,
+            screenHeight = 2400,
+            nodes = listOf(
+                AgentObservationNode("n1", "Speak", clickable = true),
+                AgentObservationNode("n2", "Settings", clickable = true),
+            ),
+            screenKind = AgentScreenKind.APP,
+        )
+        val result = AgentGoalVerifier.verifyBeforeDone(
+            goal = "Open YouTube",
+            verifyGoal = "",
+            fastLaunchTargetApp = "YouTube",
+            obs = selfObs,
+            logs = emptyList(),
+            executedUiActions = 1,
+        )
+        assertFalse(result.approved)
+        assertTrue(result.reason.contains("com.aistudio.jarvisvoice.kjrvsx"))
+    }
+
+    @Test
+    fun resolveVerifiedNodeForTap_rejectsShiftedOrMutatedNodeWithSameSequentialId() {
+        val originalHash = com.example.accessibility.UiNodeSnapshot.computeHash(
+            id = "n_2",
+            res = "com.example.app:id/btn_ok",
+            bounds = "100,200,400,300",
+            flags = "true,false,false,false",
+            label = "Confirm",
+        )
+        val target = com.example.accessibility.UiNodeSnapshot(
+            id = "n_2",
+            text = "Confirm",
+            viewIdResourceName = "com.example.app:id/btn_ok",
+            boundsLeft = 100,
+            boundsTop = 200,
+            boundsRight = 400,
+            boundsBottom = 300,
+            clickable = true,
+            nodeHash = originalHash,
+        )
+        val sameFresh = target.copy()
+        val resolved = com.example.accessibility.UiNodeSnapshot.resolveVerifiedNodeForTap(
+            target = target,
+            freshSnapshots = listOf(sameFresh),
+        )
+        assertEquals("Confirm", resolved?.primaryLabel)
+
+        val shiftedHash = com.example.accessibility.UiNodeSnapshot.computeHash(
+            id = "n_2",
+            res = "com.example.app:id/btn_delete",
+            bounds = "100,200,400,300",
+            flags = "true,false,false,false",
+            label = "Delete Account",
+        )
+        val shiftedFresh = target.copy(
+            text = "Delete Account",
+            viewIdResourceName = "com.example.app:id/btn_delete",
+            nodeHash = shiftedHash,
+        )
+        val rejected = com.example.accessibility.UiNodeSnapshot.resolveVerifiedNodeForTap(
+            target = target,
+            freshSnapshots = listOf(shiftedFresh),
+        )
+        assertEquals(null, rejected)
+
+        val unhashedTarget = target.copy(nodeHash = "")
+        val rejectedUnhashed = com.example.accessibility.UiNodeSnapshot.resolveVerifiedNodeForTap(
+            target = unhashedTarget,
+            freshSnapshots = listOf(shiftedFresh.copy(nodeHash = "")),
+        )
+        assertEquals(null, rejectedUnhashed)
+    }
 }

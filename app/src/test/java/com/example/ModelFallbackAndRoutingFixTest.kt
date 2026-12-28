@@ -95,13 +95,11 @@ class ModelFallbackAndRoutingFixTest {
         val parsed = GeminiDirectRestClient.parseAvailableModelsJson(sampleJson)
         val ids = parsed.map { it.id }
         assertEquals(
-            listOf("chat-primary", "imagen-studio", "veo-cinema", "voice-tts-pro", "asr-transcribe"),
+            listOf("chat-primary", "voice-tts-pro", "asr-transcribe"),
             ids,
         )
 
         val textSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.TEXT).map { it.id }
-        val imageSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.IMAGE_GENERATION).map { it.id }
-        val videoSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.VIDEO_GENERATION).map { it.id }
         val audioSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.AUDIO).map { it.id }
         val transcriptionSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.TRANSCRIPTION).map { it.id }
 
@@ -111,10 +109,12 @@ class ModelFallbackAndRoutingFixTest {
         assertFalse(textSlot.contains("voice-tts-pro"))
         assertFalse(textSlot.contains("asr-transcribe"))
 
-        assertEquals(listOf("imagen-studio"), imageSlot)
-        assertEquals(listOf("veo-cinema"), videoSlot)
         assertEquals(listOf("voice-tts-pro"), audioSlot)
         assertEquals(listOf("asr-transcribe"), transcriptionSlot)
+        assertFalse(audioSlot.contains("imagen-studio"))
+        assertFalse(audioSlot.contains("veo-cinema"))
+        assertFalse(transcriptionSlot.contains("imagen-studio"))
+        assertFalse(transcriptionSlot.contains("veo-cinema"))
     }
 
     @Test
@@ -213,12 +213,12 @@ class ModelFallbackAndRoutingFixTest {
         prefs.edit()
             .putString("ai_available_gemini_models_json", GeminiModelSelector.encodeModelsJson(initialApiModels))
             .putString(ModelWorkSlot.TEXT.storageKey, "removed-api-model")
-            .putString(ModelWorkSlot.IMAGE_GENERATION.storageKey, "text-new") // wrong slot capability
+            .putString(ModelWorkSlot.AUDIO.storageKey, "text-new") // wrong slot capability
             .apply()
 
         val vm = VoiceEngineViewModel(app)
         assertEquals("", vm.uiState.value.settings.selectedTextModelId)
-        assertEquals("", vm.uiState.value.settings.selectedImageModelId)
+        assertEquals("", vm.uiState.value.settings.selectedAudioModelId)
         assertTrue(vm.uiState.value.slotSelectionNotices.containsKey(ModelWorkSlot.TEXT))
         assertTrue(vm.uiState.value.slotSelectionNotices[ModelWorkSlot.TEXT].orEmpty().contains("pick another model", ignoreCase = true))
 

@@ -100,7 +100,7 @@ data class JarvisSettings(
     val wakeWordEnabled: Boolean = false,
     val wakePhrase: String = WakeWordContract.DEFAULT_WAKE_PHRASE,
     val ttsEnabled: Boolean = true,
-    val neuralVoiceEnabled: Boolean = true,
+    val neuralVoiceEnabled: Boolean = false,
     val autoListenAfterReply: Boolean = true,
     val speechRate: Float = SpeechRatePreset.CRISP.rate,
     val voiceStyle: VoiceStylePreset = VoiceStylePreset.US_CRISP,
@@ -160,8 +160,6 @@ data class JarvisSettings(
     val customAppMacros: List<CustomAppMacro> = emptyList(),
     val apiEngineMode: ApiEngineMode = ApiEngineMode.AUTO_PREFER_KEY,
     val selectedTextModelId: String = "",
-    val selectedImageModelId: String = "",
-    val selectedVideoModelId: String = "",
     val selectedAudioModelId: String = "",
     val selectedTranscriptionModelId: String = "",
     val activeVoiceName: String = "Puck",
@@ -222,16 +220,12 @@ data class JarvisSettings(
 ) {
     fun selectedModelForSlot(slot: ModelWorkSlot): String = when (slot) {
         ModelWorkSlot.TEXT -> selectedTextModelId
-        ModelWorkSlot.IMAGE_GENERATION -> selectedImageModelId
-        ModelWorkSlot.VIDEO_GENERATION -> selectedVideoModelId
         ModelWorkSlot.AUDIO -> selectedAudioModelId
         ModelWorkSlot.TRANSCRIPTION -> selectedTranscriptionModelId
     }
 
     fun withModelForSlot(slot: ModelWorkSlot, modelId: String): JarvisSettings = when (slot) {
         ModelWorkSlot.TEXT -> copy(selectedTextModelId = modelId)
-        ModelWorkSlot.IMAGE_GENERATION -> copy(selectedImageModelId = modelId)
-        ModelWorkSlot.VIDEO_GENERATION -> copy(selectedVideoModelId = modelId)
         ModelWorkSlot.AUDIO -> copy(selectedAudioModelId = modelId)
         ModelWorkSlot.TRANSCRIPTION -> copy(selectedTranscriptionModelId = modelId)
     }
@@ -311,6 +305,7 @@ data class VoiceUiState(
     val macroProgressBanner: String = "",
     val hasCustomApiKey: Boolean = false,
     val maskedApiKeyPreview: String = "",
+    val projectApiKeyPreviews: Map<com.example.vyomcore.VyomApiProjectSlot, String> = emptyMap(),
     val apiKeyTestStatus: ApiKeyTestStatus = ApiKeyTestStatus.Unset,
     val availableGeminiModels: List<GeminiAvailableModel> = emptyList(),
     val slotSelectionNotices: Map<ModelWorkSlot, String> = emptyMap(),

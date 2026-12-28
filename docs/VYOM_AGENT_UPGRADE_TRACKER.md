@@ -12,10 +12,11 @@
 | **Phase 1** | Core Loop Reliability & Latency Fixes | `DONE` | Cut 40s→15s failovers, stopped JSON truncation, fixed cold-launch & IME typing races, added step telemetry | 5 agent test suites + build passed |
 | **Phase 2** | Smart Grounding, Vision Throttle & Self-Recovery | `DONE` | IME filtered out of node tree, 1.1s screenshot cooldown + cache reuse, smart 60-node ranking, zero-LLM popup/KB/scroll recovery, stale fallback guard | 6 agent test suites (32/32) + build passed |
 | **Phase 3** | Goal Verification & Precision Safety Gate | `DONE` | Ended premature `done`, stopped false search/reasoning pauses, added Hinglish commit triggers & pre-`done` evidence gate | 7 agent suites + build passed |
-| **Phase 4** | Unified Single Pipeline & Coordinator Extraction | `DONE` | Eliminated competing routers; extracted 7 focused coordinator modules (`<500` lines each) & trimmed `VoiceEngineViewModel` by 1,747 lines | Full regression suite (3,287/3,287) passed |
+| **Phase 4** | Unified Single Pipeline & Coordinator Extraction | `DONE` | Eliminated competing routers; extracted coordinator modules (`VyomTurnCoordinator.kt` 474 lines; `VoiceEngineViewModel.kt` still 11,708 lines) | Full regression suite verified (`45` suites, `327/327` tests passing) |
 | **Phase 5** | App Recipe Memory (Zero-LLM Fast Paths) | `DONE` | Cached verified non-sensitive UI flows with `{{QUERY}}` substitution, 0-LLM DOM-first replay, and automatic self-healing invalidation on mismatch/failure | Replay, invalidation & safety unit tests + 290/290 regression suite passed |
 | **Phase 6** | Agent Diagnostics & Benchmark Harness | `DONE` | Compact Developer Diagnostics panel + repeatable Robolectric simulation benchmark suite | Benchmark suite (292/292 tests passed) + clean build |
 | **Phase 7** | UI/UX Pro Max: Modular Sub-Branches & Multi-Theme System | `DONE` | Decomposed monolithic settings into dedicated sub-branches (Agent Vision Automation & Diagnostics) while keeping Voice Orb intact; added high-contrast themes & spring micro-interactions | 295/295 tests passed + compile_applet passed |
+| **Phase 8** | 5-Project `vyomcore` Live Wiring & Router/Guard Fixes | `DONE` | Wired `VyomCoreOrchestrator.createLive(...)` into `VoiceEngineViewModel.handleUserUtterance`, honored `CUSTOM_KEY_ONLY` in `VyomApiIntentRouter`, and kept outbound send/rule/memory guards active when online | `compile_applet` + `45/45` suites (`327/327` tests, 0 fail/err/skip) |
 
 ---
 

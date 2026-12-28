@@ -18,13 +18,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,7 +39,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -130,7 +126,6 @@ fun VyomHubSettingsCards(
     val palette = LocalOrbPalette.current
     var secretDraft by rememberSaveable { mutableStateOf("") }
     var baseUrlDraft by rememberSaveable(state.baseUrl) { mutableStateOf(state.baseUrl) }
-    var showSecret by rememberSaveable { mutableStateOf(false) }
 
     HudGlassCard {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -182,17 +177,8 @@ fun VyomHubSettingsCards(
                 onValueChange = { secretDraft = it },
                 label = { Text(stringResource(R.string.vyom_hub_secret_hint)) },
                 singleLine = true,
-                visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                trailingIcon = {
-                    IconButton(onClick = { showSecret = !showSecret }) {
-                        Icon(
-                            imageVector = if (showSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = stringResource(R.string.vyom_hub_cd_toggle_secret),
-                            tint = TextMuted,
-                        )
-                    }
-                },
                 colors = hudTextFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -203,6 +189,7 @@ fun VyomHubSettingsCards(
                 value = baseUrlDraft,
                 onValueChange = { baseUrlDraft = it },
                 label = { Text(stringResource(R.string.vyom_hub_base_url_label)) },
+                placeholder = { Text(com.example.hub.VyomHubDefaults.PLACEHOLDER_URL, color = TextMuted.copy(alpha = 0.65f)) },
                 singleLine = true,
                 colors = hudTextFieldColors(),
                 modifier = Modifier

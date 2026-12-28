@@ -892,7 +892,7 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
             busyContext = doc.getString("busyContext").orEmpty(),
             urgentKeywords = doc.getString("urgentKeywords").orEmpty(),
             ttsEnabled = doc.getBoolean("ttsEnabled") ?: true,
-            neuralVoiceEnabled = doc.getBoolean("neuralVoiceEnabled") ?: true,
+            neuralVoiceEnabled = doc.getBoolean("neuralVoiceEnabled") ?: false,
             autoListenAfterReply = doc.getBoolean("autoListenAfterReply") ?: true,
             proModeEnabled = doc.getBoolean("proModeEnabled") ?: false,
             lowLatencyLiveMode = doc.getBoolean("lowLatencyLiveMode") ?: true,

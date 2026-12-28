@@ -119,6 +119,15 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var lastTurnQualifiedForSync = false
 
+    @Volatile
+    internal var ownerAccessChecker: () -> Boolean = {
+        com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()
+    }
+
+    internal fun installTestSecretKeyForRobolectric(key: javax.crypto.SecretKey) {
+        secretStore.testSecretKeyOverride = key
+    }
+
     init {
         observeSocketEvents()
         bootstrapConnection()
@@ -126,13 +135,23 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
 
     private fun bootstrapConnection() {
         viewModelScope.launch {
-            refreshHealth()
-            if (secretStore.hasSecret()) {
-                syncContext(showSpinner = true)
-                client.connectWebSocket()
-            } else {
-                _uiState.update {
-                    it.copy(statusBanner = "Set VYOM_SECRET in Settings to connect.")
+            val baseUrl = secretStore.loadBaseUrl()
+            when {
+                baseUrl.isBlank() -> {
+                    _uiState.update {
+                        it.copy(statusBanner = "Set Worker Base URL and VYOM_SECRET in Settings to connect.")
+                    }
+                }
+                secretStore.hasSecret() -> {
+                    refreshHealth()
+                    syncContext(showSpinner = true)
+                    client.connectWebSocket()
+                }
+                else -> {
+                    refreshHealth()
+                    _uiState.update {
+                        it.copy(statusBanner = "Set VYOM_SECRET in Settings to connect.")
+                    }
                 }
             }
         }
@@ -223,6 +242,7 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshHealth() {
+        if (secretStore.loadBaseUrl().isBlank()) return
         viewModelScope.launch {
             val health = client.fetchHealth()
             _uiState.update { cur ->
@@ -238,7 +258,7 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun syncContext(showSpinner: Boolean = true) {
-        if (!secretStore.hasSecret()) return
+        if (!secretStore.hasSecret() || secretStore.loadBaseUrl().isBlank()) return
         viewModelScope.launch {
             if (showSpinner) {
                 _uiState.update { it.copy(isSyncing = true, chatError = null) }
@@ -759,7 +779,7 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
         return reply
     }
 
-    fun isConfigured(): Boolean = secretStore.hasSecret()
+    fun isConfigured(): Boolean = secretStore.hasSecret() && secretStore.loadBaseUrl().isNotBlank()
 
     fun isPcOnline(): Boolean = _uiState.value.deviceStatus.pcOnline
 
@@ -767,15 +787,15 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveSharedMemoryFromVoice(content: String, key: String? = null) {
         val clean = content.trim()
-        if (clean.isEmpty() || !secretStore.hasSecret()) return
+        if (clean.isEmpty() || !isConfigured()) return
         viewModelScope.launch {
             saveMemoryFromRemote(key = key, content = clean)
         }
     }
 
     fun shouldHandleViaHub(query: String): Boolean {
-        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) return false
-        if (!secretStore.hasSecret()) return false
+        if (!ownerAccessChecker()) return false
+        if (!isConfigured()) return false
         return isHubRouteQuery(query)
     }
 
@@ -1170,15 +1190,27 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
      * Cloudflare Worker /health reports mobileOnline strictly based on an active /ws socket.
      */
     fun ensureSocketConnected() {
-        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) return
-        if (!secretStore.hasSecret() || _uiState.value.isUnauthorized) return
+        if (!ownerAccessChecker()) return
+        if (!secretStore.hasSecret() || secretStore.loadBaseUrl().isBlank() || _uiState.value.isUnauthorized) return
         if (!client.isSocketActive() && _uiState.value.socketState != VyomSocketState.CONNECTING) {
             client.connectWebSocket()
         }
     }
 
     fun saveSettings(secretInput: String, baseUrlInput: String) {
-        if (!com.example.firebase.OwnerFeatureAccess.isOwnerCurrentUser()) return
+        if (!ownerAccessChecker()) return
+        if (!secretStore.isUrlInputValidOrEmpty(baseUrlInput)) {
+            val urlErr = "Invalid Worker Base URL. Enter an http:// or https:// URL."
+            _uiState.update {
+                it.copy(
+                    authErrorMessage = urlErr,
+                    testConnectionResult = urlErr,
+                    statusBanner = urlErr,
+                )
+            }
+            return
+        }
+
         val savedUrl = secretStore.saveBaseUrl(baseUrlInput)
         val cleanSecret = secretInput.trim()
         val attemptedNewSecret = cleanSecret.isNotEmpty()
@@ -1201,13 +1233,19 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
                 maskedSecretPreview = secretStore.getMaskedPreview(),
                 isUnauthorized = false,
                 authErrorMessage = errorMsg,
-                testConnectionResult = if (errorMsg.isNotEmpty()) errorMsg else it.testConnectionResult,
+                testConnectionResult = if (errorMsg.isNotEmpty()) errorMsg else "",
                 statusBanner = when {
                     errorMsg.isNotEmpty() -> errorMsg
+                    savedUrl.isBlank() -> "Enter Worker Base URL in Settings to connect."
                     secretSaved -> "Connecting to vyom-hub…"
                     else -> "Enter VYOM_SECRET to connect."
                 },
             )
+        }
+
+        if (savedUrl.isBlank()) {
+            client.disconnectWebSocket()
+            return
         }
 
         if (secretStore.hasSecret()) {
@@ -1232,43 +1270,50 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun testConnection() {
+    fun testConnection(probeTimeoutMs: Long? = null) {
         viewModelScope.launch {
             _uiState.update { it.copy(testConnectionInProgress = true, testConnectionResult = "") }
-            val health = client.fetchHealth()
-            val authMsg = if (!secretStore.hasSecret()) {
-                "Health: ${if (health.ok) "OK" else health.error ?: "Failed"} · Secret not saved"
-            } else {
-                when (val ctx = client.fetchContext(limit = 5)) {
-                    is VyomHttpResult.Success -> {
-                        _uiState.update {
-                            it.copy(
-                                isUnauthorized = false,
-                                authErrorMessage = "",
-                                health = health,
-                                deviceStatus = ctx.data.status,
-                            )
-                        }
-                        if (!client.isSocketActive()) {
-                            client.connectWebSocket()
-                        }
-                        if (pendingQueue.count() > 0) {
-                            flushPendingQueue(showToastOnSuccess = true)
-                        }
-                        val wsLabel = _uiState.value.socketState.name
-                        "OK · Auth verified · WS $wsLabel · Mobile ${if (health.mobileOnline || client.isSocketActive()) "ONLINE" else "OFFLINE"} · PC ${if (ctx.data.status.pcOnline) "ONLINE" else "OFFLINE"} · ${ctx.data.memories.size} memories"
+            val health = client.fetchHealth(sendSecret = true, timeoutMs = probeTimeoutMs)
+            val resultMessage = when {
+                health.ok -> {
+                    if (!client.isSocketActive() && secretStore.hasSecret() && secretStore.loadBaseUrl().isNotBlank()) {
+                        client.connectWebSocket()
                     }
-                    is VyomHttpResult.Error -> {
-                        handleHttpError(ctx, "Test connection")
-                        "Health ${if (health.ok) "OK" else "ERR"} · Auth failed (${ctx.code}): ${ctx.message}"
-                    }
+                    val secretNote = if (secretStore.hasSecret()) "" else " · Secret not saved"
+                    "OK · /health reachable (${health.service.ifBlank { "vyom-hub" }}) · Mobile ${if (health.mobileOnline || client.isSocketActive()) "ONLINE" else "OFFLINE"} · PC ${if (health.pcOnline) "ONLINE" else "OFFLINE"}$secretNote"
                 }
+                health.errorKind == VyomHealthErrorKind.MISSING_URL ->
+                    "Missing URL — enter your PC Hub Base URL in Settings first."
+                health.errorKind == VyomHealthErrorKind.UNAUTHORIZED ->
+                    "Wrong secret (HTTP 401/403) — VYOM_SECRET rejected by PC Hub."
+                health.errorKind == VyomHealthErrorKind.TIMEOUT ->
+                    "Timed out — PC Hub /health did not respond in time."
+                health.errorKind == VyomHealthErrorKind.UNREACHABLE_HOST ->
+                    "Host unreachable — ${VyomHubClient.redactSecrets(health.error ?: "check URL or network")}"
+                else ->
+                    "Hub error — ${VyomHubClient.redactSecrets(health.error ?: "HTTP or network failure")}"
             }
-            _uiState.update {
-                it.copy(
+            _uiState.update { cur ->
+                val isUnauth = health.errorKind == VyomHealthErrorKind.UNAUTHORIZED
+                cur.copy(
                     testConnectionInProgress = false,
                     health = health,
-                    testConnectionResult = authMsg,
+                    deviceStatus = if (health.ok) {
+                        cur.deviceStatus.copy(
+                            pcOnline = health.pcOnline,
+                            mobileOnline = health.mobileOnline,
+                        )
+                    } else {
+                        cur.deviceStatus
+                    },
+                    isUnauthorized = if (health.ok) false else isUnauth || cur.isUnauthorized,
+                    authErrorMessage = when {
+                        health.ok -> ""
+                        isUnauth -> "401 Unauthorized — check VYOM_SECRET in Settings."
+                        else -> cur.authErrorMessage
+                    },
+                    socketState = if (isUnauth) VyomSocketState.UNAUTHORIZED else cur.socketState,
+                    testConnectionResult = resultMessage,
                 )
             }
         }

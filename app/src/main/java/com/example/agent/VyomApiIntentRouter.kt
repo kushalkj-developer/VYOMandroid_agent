@@ -133,6 +133,9 @@ object VyomApiIntentRouter {
     @Volatile
     var textSlotPlanProvider: () -> com.example.voice.SlotExecutionPlan? = { null }
 
+    @Volatile
+    var customKeyOnlyProvider: () -> Boolean = { false }
+
     /**
      * Strict 1-word / instant device-control whitelist that bypasses the AI brain
      * for zero-latency hardware control. Every other input goes through VYOM's thinking brain.
@@ -425,6 +428,11 @@ object VyomApiIntentRouter {
                 decisions = listOf(ApiRouteDecision(ApiRouteDecisionType.BROWSING, "")),
                 reasoning = "Empty input defaulted to browsing/assistant.",
             )
+        }
+
+        if (customKeyOnlyProvider()) {
+            Log.w(TAG, "CUSTOM_KEY_ONLY mode active: skipping built-in Firebase AI Logic router.")
+            return fallbackClassify(clean, pcOnline)
         }
 
         if (!isFirebaseReady()) {

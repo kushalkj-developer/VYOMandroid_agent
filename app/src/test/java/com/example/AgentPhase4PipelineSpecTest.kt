@@ -328,4 +328,33 @@ class AgentPhase4PipelineSpecTest {
             assertTrue(systemMessages.isNotEmpty())
             assertTrue(systemMessages.last().contains("Confirm PC muted and Chrome searched"))
         }
+
+    @Test
+    fun turnCoordinator_onlineModeStillEnforcesSendConfirmRuleAndMemorySave() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = VoiceEngineViewModel(app)
+        vm.setManualOfflineMode(false)
+
+        vm.submitTextQuery("send an email to bob@example.com saying invoice attached")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(UnifiedTurnPath.SAFETY_CONFIRM_GATE, vm.turnCoordinator.lastResolvedPath)
+        assertNotNull(vm.uiState.value.pendingSendConfirmationPrompt)
+        assertEquals("VERIFY · SEND", vm.uiState.value.lastRouteBadge)
+
+        vm.submitTextQuery("no")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertNull(vm.uiState.value.pendingSendConfirmationPrompt)
+
+        vm.submitTextQuery("when I say evening recap, reply Checking your tasks")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(UnifiedTurnPath.STANDING_RULE, vm.turnCoordinator.lastResolvedPath)
+        assertTrue(vm.uiState.value.standingRules.any { it.trigger.contains("evening recap", ignoreCase = true) })
+
+        vm.submitTextQuery("remember that my desk lamp color is blue")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(UnifiedTurnPath.STANDING_RULE, vm.turnCoordinator.lastResolvedPath)
+        assertTrue(vm.uiState.value.episodicMemories.any { it.fact.contains("desk lamp", ignoreCase = true) })
+
+        vm.cancelAllMultitasks(speakNotice = false)
+    }
 }

@@ -468,11 +468,23 @@ object ConsoleArchiveCodec {
  *   `context.filesDir/console_blobs/<entryId>.txt` so documents of ANY length (100k+ chars,
  *   entire code files, massive AI outputs) never truncate or trigger 1MB IPC crashes.
  */
-class ConsoleArchiveStore(context: Context) {
+class ConsoleArchiveStore(
+    context: Context,
+    accountScope: String = com.example.firebase.AccountStorageScope.OFFLINE_SCOPE,
+) {
     private val appContext = context.applicationContext
-    private val indexFile = File(appContext.filesDir, "jarvis_console_archive.json")
-    private val blobsDir = File(appContext.filesDir, BLOBS_DIR_NAME).apply { mkdirs() }
-    private val exportsDir = File(appContext.filesDir, EXPORTS_DIR_NAME).apply { mkdirs() }
+    private val indexFile = File(
+        appContext.filesDir,
+        com.example.firebase.AccountStorageScope.scopedFileName("jarvis_console_archive.json", accountScope),
+    )
+    private val blobsDir = File(
+        appContext.filesDir,
+        com.example.firebase.AccountStorageScope.scopedDirName(BLOBS_DIR_NAME, accountScope),
+    ).apply { mkdirs() }
+    private val exportsDir = File(
+        appContext.filesDir,
+        com.example.firebase.AccountStorageScope.scopedDirName(EXPORTS_DIR_NAME, accountScope),
+    ).apply { mkdirs() }
 
     private fun safeEntryFileName(entryId: String): String {
         val safe = entryId.replace(INVALID_FILE_CHARS, "_").take(96).ifBlank { UUID.randomUUID().toString() }

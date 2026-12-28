@@ -90,6 +90,26 @@ data class UiNodeSnapshot(
             }
             return (h and 0xFFFFFFFFFFFFL).toString(16)
         }
+
+        /**
+         * Resolves [target] against a freshly collected tree snapshot.
+         * Refuses to return a node whose ID was reused after a DOM shift or whose hash changed.
+         */
+        fun resolveVerifiedNodeForTap(
+            target: UiNodeSnapshot,
+            freshSnapshots: List<UiNodeSnapshot>,
+        ): UiNodeSnapshot? {
+            val byId = freshSnapshots.firstOrNull { it.id == target.id } ?: return null
+            if (target.nodeHash.isNotBlank()) {
+                return if (byId.effectiveHash == target.effectiveHash) byId else null
+            }
+            val expectedLabel = target.primaryLabel
+            val actualLabel = byId.primaryLabel
+            val labelMatches = expectedLabel.isEmpty() || actualLabel.equals(expectedLabel, ignoreCase = true)
+            val resMatches = target.viewIdResourceName.isEmpty() ||
+                byId.viewIdResourceName == target.viewIdResourceName
+            return if (labelMatches && resMatches) byId else null
+        }
     }
 }
 

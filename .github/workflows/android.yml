@@ -274,7 +274,7 @@ jobs:
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: VoiceOrb-debug-apk
+          name: VoiceOrb-debug
           path: app/build/outputs/apk/debug/*.apk
 
       - name: Write build summary

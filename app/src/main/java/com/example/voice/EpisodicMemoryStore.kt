@@ -297,8 +297,12 @@ object EpisodicMemoryEngine {
     }
 }
 
-class EpisodicMemoryStore(context: Context) {
-    private val file = File(context.applicationContext.filesDir, FILE_NAME)
+class EpisodicMemoryStore(
+    context: Context,
+    accountScope: String = com.example.firebase.AccountStorageScope.OFFLINE_SCOPE,
+) {
+    private val scopedFileName = com.example.firebase.AccountStorageScope.scopedFileName(FILE_NAME, accountScope)
+    private val file = File(context.applicationContext.filesDir, scopedFileName)
 
     fun load(): List<EpisodicMemory> {
         return try {
@@ -311,7 +315,7 @@ class EpisodicMemoryStore(context: Context) {
 
     fun save(memories: List<EpisodicMemory>) {
         try {
-            val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+            val tmp = File(file.parentFile, "$scopedFileName.tmp")
             tmp.writeText(EpisodicMemoryEngine.encodeList(memories))
             if (!tmp.renameTo(file)) {
                 file.writeText(EpisodicMemoryEngine.encodeList(memories))

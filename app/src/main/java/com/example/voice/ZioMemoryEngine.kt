@@ -493,8 +493,12 @@ object ChatHistoryCodec {
     }
 }
 
-class PersistentChatHistoryStore(context: Context) {
-    private val file = File(context.applicationContext.filesDir, FILE_NAME)
+class PersistentChatHistoryStore(
+    context: Context,
+    accountScope: String = com.example.firebase.AccountStorageScope.OFFLINE_SCOPE,
+) {
+    private val scopedFileName = com.example.firebase.AccountStorageScope.scopedFileName(FILE_NAME, accountScope)
+    private val file = File(context.applicationContext.filesDir, scopedFileName)
 
     fun load(): ActiveChatSession {
         return try {
@@ -508,7 +512,7 @@ class PersistentChatHistoryStore(context: Context) {
     fun save(session: ActiveChatSession) {
         try {
             val encoded = ChatHistoryCodec.encodeSession(session)
-            val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+            val tmp = File(file.parentFile, "$scopedFileName.tmp")
             tmp.writeText(encoded)
             if (!tmp.renameTo(file)) {
                 file.writeText(encoded)

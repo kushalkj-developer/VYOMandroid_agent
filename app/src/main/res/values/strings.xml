@@ -669,6 +669,14 @@
     <string name="api_engine_section_mode">AI Engine Routing</string>
     <string name="api_engine_mode_desc">Choose whether VYOM uses your personal Gemini API key, the built-in AI, or strictly requires your key.</string>
     <string name="api_engine_section_key">Personal Gemini API Key</string>
+    <string name="api_engine_section_five_projects">5-Project API Keys</string>
+    <string name="api_engine_five_projects_title">Create 5 Separate Projects</string>
+    <string name="api_engine_five_projects_desc">Make 5 separate projects in Google AI Studio and paste each project\'s Gemini API key in its own box below. Keys stay encrypted on this device and never sync to cloud.</string>
+    <string name="api_engine_project_not_set">Not set</string>
+    <string name="api_engine_project_saved">Saved: %1$s</string>
+    <string name="api_engine_project_key_hint">Paste %1$s key (AIza…)</string>
+    <string name="api_engine_project_save">Save</string>
+    <string name="api_engine_project_clear">Clear</string>
     <string name="api_engine_key_desc">Optional. Stored encrypted inside Android Keystore on this device and sent only in HTTPS headers to Google Gemini.</string>
     <string name="api_engine_key_label">Gemini API Key</string>
     <string name="api_engine_key_hint">Paste key (AIza…)</string>
@@ -694,10 +702,6 @@
     <string name="api_engine_refreshing_models_btn">Refreshing…</string>
     <string name="api_engine_slot_text_label">Text</string>
     <string name="api_engine_slot_text_desc">Chat, reasoning, coding, summaries &amp; intent routing</string>
-    <string name="api_engine_slot_image_label">Image Generation</string>
-    <string name="api_engine_slot_image_desc">Creating or editing images from prompts</string>
-    <string name="api_engine_slot_video_label">Video Generation</string>
-    <string name="api_engine_slot_video_desc">Generating videos from text or images</string>
     <string name="api_engine_slot_audio_label">Audio</string>
     <string name="api_engine_slot_audio_desc">Neural speech synthesis &amp; native audio output</string>
     <string name="api_engine_slot_transcription_label">Transcription</string>
@@ -706,6 +710,9 @@
     <string name="api_engine_model_unselected">Not selected — choose from API list</string>
     <string name="api_engine_slot_no_capable_models">No %1$s models were returned by the API for this key.</string>
     <string name="api_engine_slot_clear_selection">Clear selection</string>
+    <string name="api_engine_tier_free_header">Free Tier (Top)</string>
+    <string name="api_engine_tier_billing_header">Billing / Paid</string>
+    <string name="api_engine_tier_note">Grouped by model family (Google\'s model list API does not return a billing flag). Check AI Studio for exact free-tier quotas.</string>
     <string name="reply_copy_code">Copy</string>
     <string name="reply_code_copied">Copied</string>
     <string name="reply_copy_code_cd">Copy code block</string>
@@ -854,7 +861,6 @@
     <string name="vyom_hub_settings_title">VYOM Hub Settings</string>
     <string name="vyom_hub_secret_label">VYOM_SECRET</string>
     <string name="vyom_hub_secret_hint">Enter VYOM_SECRET</string>
-    <string name="vyom_hub_cd_toggle_secret">Toggle secret visibility</string>
     <string name="vyom_hub_base_url_label">Worker Base URL</string>
     <string name="vyom_hub_secret_save">Save &amp; Connect</string>
     <string name="vyom_hub_secret_clear">Clear Secret</string>

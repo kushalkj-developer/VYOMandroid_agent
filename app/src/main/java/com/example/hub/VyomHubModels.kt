@@ -3,7 +3,8 @@ package com.example.hub
 import org.json.JSONObject
 
 object VyomHubDefaults {
-    const val BASE_URL = "https://your-hub.example.com"
+    const val PLACEHOLDER_URL = "https://your-hub.example.com"
+    const val BASE_URL = ""
     const val DEVICE_ID = "mobile"
     const val CONTEXT_LIMIT = 20
     const val COMMAND_TIMEOUT_MS = 15_000L
@@ -29,6 +30,16 @@ enum class VyomSocketState {
     UNAUTHORIZED,
 }
 
+enum class VyomHealthErrorKind {
+    NONE,
+    MISSING_URL,
+    UNAUTHORIZED,
+    TIMEOUT,
+    UNREACHABLE_HOST,
+    HTTP_ERROR,
+    NETWORK_ERROR,
+}
+
 data class VyomHealthStatus(
     val ok: Boolean = false,
     val service: String = "",
@@ -37,6 +48,7 @@ data class VyomHealthStatus(
     val timestamp: Long = 0L,
     val checkedAtMillis: Long = 0L,
     val error: String? = null,
+    val errorKind: VyomHealthErrorKind = VyomHealthErrorKind.NONE,
 )
 
 data class VyomDeviceStatus(

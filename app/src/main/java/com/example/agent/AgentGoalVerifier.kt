@@ -68,7 +68,7 @@ object AgentGoalVerifier {
     )
 
     private val LAUNCHER_OR_AGENT_HOST_PACKAGES = setOf(
-        "com.example.voice",
+        "com.aistudio.jarvisvoice.kjrvsx",
         "com.android.launcher",
         "com.android.launcher3",
         "com.google.android.apps.nexuslauncher",

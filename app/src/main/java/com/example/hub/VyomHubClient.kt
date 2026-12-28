@@ -21,7 +21,12 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -73,12 +78,12 @@ class VyomHubClient(
     private var pingJob: Job? = null
     private var reconnectJob: Job? = null
 
-    private fun normalizeBaseUrl(raw: String): String = raw.trim()
-        .trimEnd('/')
-        .removeSuffix("/health")
-        .removeSuffix("/ws")
-        .trimEnd('/')
-        .ifEmpty { VyomHubDefaults.BASE_URL }
+    private fun normalizeBaseUrl(raw: String): String {
+        val cleaned = VyomSecretStore.normalizeUrl(raw)
+        if (cleaned.isEmpty()) return ""
+        if (!VyomSecretStore.isValidBaseUrl(cleaned) || VyomSecretStore.isPlaceholderUrl(cleaned)) return ""
+        return cleaned
+    }
 
     private fun cleanBaseUrl(): String = normalizeBaseUrl(baseUrlProvider())
 
@@ -86,10 +91,11 @@ class VyomHubClient(
 
     fun buildWebSocketUrl(baseUrl: String, secret: String): String {
         val cleaned = normalizeBaseUrl(baseUrl)
+        if (cleaned.isEmpty()) return ""
         val wsBase = when {
             cleaned.startsWith("https://") -> "wss://" + cleaned.removePrefix("https://")
             cleaned.startsWith("http://") -> "ws://" + cleaned.removePrefix("http://")
-            else -> "wss://$cleaned"
+            else -> return ""
         }.trimEnd('/')
         val encodedToken = URLEncoder.encode(secret.trim(), "UTF-8").replace("+", "%20")
         return "$wsBase/ws?device=${VyomHubDefaults.DEVICE_ID}&token=$encodedToken"
@@ -97,21 +103,57 @@ class VyomHubClient(
 
     // region HTTP Endpoints
 
-    /** 1. GET /health (public) */
-    suspend fun fetchHealth(): VyomHealthStatus = withContext(Dispatchers.IO) {
-        val url = "${cleanBaseUrl()}/health"
+    /** 1. GET /health (optionally attaches Bearer secret for connection test probe) */
+    suspend fun fetchHealth(
+        sendSecret: Boolean = false,
+        timeoutMs: Long? = null,
+    ): VyomHealthStatus = withContext(Dispatchers.IO) {
+        val baseUrl = cleanBaseUrl()
+        if (baseUrl.isEmpty()) {
+            return@withContext VyomHealthStatus(
+                ok = false,
+                checkedAtMillis = System.currentTimeMillis(),
+                error = "Worker Base URL is not set. Enter your PC Hub URL in Settings.",
+                errorKind = VyomHealthErrorKind.MISSING_URL,
+            )
+        }
+        val url = "$baseUrl/health"
         try {
-            val request = Request.Builder().url(url).get().build()
-            httpClient.newCall(request).execute().use { resp ->
+            val reqBuilder = Request.Builder().url(url).get()
+            if (sendSecret) {
+                val secret = secretProvider()?.trim().orEmpty()
+                if (secret.isNotEmpty()) {
+                    reqBuilder.addHeader("Authorization", "Bearer $secret")
+                }
+            }
+            val request = reqBuilder.build()
+            val callClient = if (timeoutMs != null && timeoutMs > 0L) {
+                httpClient.newBuilder()
+                    .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    .build()
+            } else {
+                httpClient
+            }
+            callClient.newCall(request).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
+                if (resp.code == 401 || resp.code == 403) {
+                    return@withContext VyomHealthStatus(
+                        ok = false,
+                        checkedAtMillis = System.currentTimeMillis(),
+                        error = "Unauthorized (HTTP ${resp.code}) — wrong or missing VYOM_SECRET.",
+                        errorKind = VyomHealthErrorKind.UNAUTHORIZED,
+                    )
+                }
                 if (!resp.isSuccessful) {
                     return@withContext VyomHealthStatus(
                         ok = false,
                         checkedAtMillis = System.currentTimeMillis(),
-                        error = "HTTP ${resp.code}: ${body.take(160)}",
+                        error = "HTTP ${resp.code}: ${redactSecrets(body.take(160))}",
+                        errorKind = VyomHealthErrorKind.HTTP_ERROR,
                     )
                 }
-                val json = JSONObject(body)
+                val json = if (body.isNotBlank()) JSONObject(body) else JSONObject()
                 VyomHealthStatus(
                     ok = json.optBoolean("ok", true),
                     service = json.optString("service", "vyom-hub"),
@@ -119,16 +161,58 @@ class VyomHubClient(
                     mobileOnline = json.optBoolean("mobileOnline", false),
                     timestamp = parseTimestampMillis(json.opt("timestamp")),
                     checkedAtMillis = System.currentTimeMillis(),
+                    errorKind = VyomHealthErrorKind.NONE,
                 )
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "GET /health failed", e)
+        } catch (e: SocketTimeoutException) {
+            Log.w(TAG, "GET /health timed out: ${redactSecrets(e.message.orEmpty())}")
             VyomHealthStatus(
                 ok = false,
                 checkedAtMillis = System.currentTimeMillis(),
-                error = e.localizedMessage ?: "Network error",
+                error = "Connection timed out while contacting /health.",
+                errorKind = VyomHealthErrorKind.TIMEOUT,
+            )
+        } catch (e: InterruptedIOException) {
+            Log.w(TAG, "GET /health interrupted I/O timeout: ${redactSecrets(e.message.orEmpty())}")
+            VyomHealthStatus(
+                ok = false,
+                checkedAtMillis = System.currentTimeMillis(),
+                error = "Connection timed out while contacting /health.",
+                errorKind = VyomHealthErrorKind.TIMEOUT,
+            )
+        } catch (e: UnknownHostException) {
+            Log.w(TAG, "GET /health unknown host: ${redactSecrets(e.message.orEmpty())}")
+            VyomHealthStatus(
+                ok = false,
+                checkedAtMillis = System.currentTimeMillis(),
+                error = "Host unreachable: could not resolve ${redactSecrets(e.localizedMessage ?: "hub host")}.",
+                errorKind = VyomHealthErrorKind.UNREACHABLE_HOST,
+            )
+        } catch (e: ConnectException) {
+            Log.w(TAG, "GET /health connect failed: ${redactSecrets(e.message.orEmpty())}")
+            VyomHealthStatus(
+                ok = false,
+                checkedAtMillis = System.currentTimeMillis(),
+                error = "Host unreachable: ${redactSecrets(e.localizedMessage ?: "connection refused")}.",
+                errorKind = VyomHealthErrorKind.UNREACHABLE_HOST,
+            )
+        } catch (e: NoRouteToHostException) {
+            Log.w(TAG, "GET /health no route to host: ${redactSecrets(e.message.orEmpty())}")
+            VyomHealthStatus(
+                ok = false,
+                checkedAtMillis = System.currentTimeMillis(),
+                error = "Host unreachable: ${redactSecrets(e.localizedMessage ?: "no route to host")}.",
+                errorKind = VyomHealthErrorKind.UNREACHABLE_HOST,
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "GET /health failed: ${redactSecrets(e.message.orEmpty())}")
+            VyomHealthStatus(
+                ok = false,
+                checkedAtMillis = System.currentTimeMillis(),
+                error = redactSecrets(e.localizedMessage ?: "Network error"),
+                errorKind = VyomHealthErrorKind.NETWORK_ERROR,
             )
         }
     }
@@ -136,9 +220,11 @@ class VyomHubClient(
     /** 2. GET /context?limit=20 */
     suspend fun fetchContext(limit: Int = VyomHubDefaults.CONTEXT_LIMIT): VyomHttpResult<VyomContextPayload> =
         withContext(Dispatchers.IO) {
+            val baseUrl = cleanBaseUrl().takeIf { it.isNotEmpty() }
+                ?: return@withContext VyomHttpResult.Error(0, "Worker Base URL is not configured.")
             val secret = secretProvider()?.takeIf { it.isNotBlank() }
                 ?: return@withContext VyomHttpResult.Error(401, "VYOM_SECRET is not set.")
-            val url = "${cleanBaseUrl()}/context?limit=$limit"
+            val url = "$baseUrl/context?limit=$limit"
             executeAuthedRequest(Request.Builder().url(url).get(), secret) { body ->
                 val json = JSONObject(body)
                 val messagesArr = json.optJSONArray("messages") ?: JSONArray()
@@ -170,6 +256,8 @@ class VyomHubClient(
         content: String,
         device: String = VyomHubDefaults.DEVICE_ID,
     ): VyomHttpResult<VyomMessage> = withContext(Dispatchers.IO) {
+        val baseUrl = cleanBaseUrl().takeIf { it.isNotEmpty() }
+            ?: return@withContext VyomHttpResult.Error(0, "Worker Base URL is not configured.")
         val secret = secretProvider()?.takeIf { it.isNotBlank() }
             ?: return@withContext VyomHttpResult.Error(401, "VYOM_SECRET is not set.")
         val payload = JSONObject().apply {
@@ -178,7 +266,7 @@ class VyomHubClient(
             put("device", device)
         }
         val request = Request.Builder()
-            .url("${cleanBaseUrl()}/messages")
+            .url("$baseUrl/messages")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
         executeAuthedRequest(request, secret) { body ->
             val json = JSONObject(body)
@@ -189,9 +277,11 @@ class VyomHubClient(
 
     /** 4. GET /memories */
     suspend fun fetchMemories(): VyomHttpResult<List<VyomMemory>> = withContext(Dispatchers.IO) {
+        val baseUrl = cleanBaseUrl().takeIf { it.isNotEmpty() }
+            ?: return@withContext VyomHttpResult.Error(0, "Worker Base URL is not configured.")
         val secret = secretProvider()?.takeIf { it.isNotBlank() }
             ?: return@withContext VyomHttpResult.Error(401, "VYOM_SECRET is not set.")
-        val request = Request.Builder().url("${cleanBaseUrl()}/memories").get()
+        val request = Request.Builder().url("$baseUrl/memories").get()
         executeAuthedRequest(request, secret) { body ->
             val json = JSONObject(body)
             parseMemories(json.optJSONArray("memories") ?: JSONArray())
@@ -204,6 +294,8 @@ class VyomHubClient(
         content: String,
         source: String = VyomHubDefaults.DEVICE_ID,
     ): VyomHttpResult<VyomMemory> = withContext(Dispatchers.IO) {
+        val baseUrl = cleanBaseUrl().takeIf { it.isNotEmpty() }
+            ?: return@withContext VyomHttpResult.Error(0, "Worker Base URL is not configured.")
         val secret = secretProvider()?.takeIf { it.isNotBlank() }
             ?: return@withContext VyomHttpResult.Error(401, "VYOM_SECRET is not set.")
         val payload = JSONObject().apply {
@@ -212,7 +304,7 @@ class VyomHubClient(
             put("source", source)
         }
         val request = Request.Builder()
-            .url("${cleanBaseUrl()}/memories")
+            .url("$baseUrl/memories")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
         executeAuthedRequest(request, secret) { body ->
             val json = JSONObject(body)
@@ -223,11 +315,13 @@ class VyomHubClient(
 
     /** 6. DELETE /memories/:idOrKey */
     suspend fun deleteMemory(idOrKey: String): VyomHttpResult<Boolean> = withContext(Dispatchers.IO) {
+        val baseUrl = cleanBaseUrl().takeIf { it.isNotEmpty() }
+            ?: return@withContext VyomHttpResult.Error(0, "Worker Base URL is not configured.")
         val secret = secretProvider()?.takeIf { it.isNotBlank() }
             ?: return@withContext VyomHttpResult.Error(401, "VYOM_SECRET is not set.")
         val encoded = URLEncoder.encode(idOrKey.trim(), "UTF-8").replace("+", "%20")
         val request = Request.Builder()
-            .url("${cleanBaseUrl()}/memories/$encoded")
+            .url("$baseUrl/memories/$encoded")
             .delete()
         executeAuthedRequest(request, secret) { body ->
             if (body.isBlank()) true else JSONObject(body).optBoolean("ok", true)
@@ -239,6 +333,13 @@ class VyomHubClient(
         action: String,
         params: JSONObject = JSONObject(),
     ): VyomCommandResponse = withContext(Dispatchers.IO) {
+        val baseUrl = cleanBaseUrl().takeIf { it.isNotEmpty() }
+            ?: return@withContext VyomCommandResponse(
+                ok = false,
+                httpCode = 0,
+                errorCode = "missing_url",
+                summary = "Worker Base URL is not set. Add it in Settings.",
+            )
         val secret = secretProvider()?.takeIf { it.isNotBlank() }
             ?: return@withContext VyomCommandResponse(
                 ok = false,
@@ -253,7 +354,7 @@ class VyomHubClient(
             put("params", params)
         }
         val request = Request.Builder()
-            .url("${cleanBaseUrl()}/command")
+            .url("$baseUrl/command")
             .addHeader("Authorization", "Bearer $secret")
             .addHeader("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
@@ -325,12 +426,12 @@ class VyomHubClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "POST /command ($action) failed", e)
+            Log.e(TAG, "POST /command ($action) failed: ${redactSecrets(e.message.orEmpty())}")
             VyomCommandResponse(
                 ok = false,
                 httpCode = 0,
                 errorCode = "network_error",
-                summary = e.localizedMessage ?: "Failed to reach vyom-hub.",
+                summary = redactSecrets(e.localizedMessage ?: "Failed to reach vyom-hub."),
             )
         }
     }
@@ -369,8 +470,8 @@ class VyomHubClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "HTTP call ${request.url.encodedPath} failed", e)
-            VyomHttpResult.Error(code = 0, message = e.localizedMessage ?: "Network error")
+            Log.w(TAG, "HTTP call ${request.url.encodedPath} failed: ${redactSecrets(e.message.orEmpty())}")
+            VyomHttpResult.Error(code = 0, message = redactSecrets(e.localizedMessage ?: "Network error"))
         }
     }
 
@@ -379,8 +480,9 @@ class VyomHubClient(
     // region WebSocket Protocol
 
     fun connectWebSocket() {
+        val baseUrl = cleanBaseUrl()
         val secret = secretProvider()?.takeIf { it.isNotBlank() }
-        if (secret == null) {
+        if (baseUrl.isEmpty() || secret == null) {
             disconnectWebSocket()
             return
         }
@@ -426,6 +528,11 @@ class VyomHubClient(
         activeWebSocket = null
 
         val url = buildWebSocketUrl(cleanBaseUrl(), secret)
+        if (url.isEmpty()) {
+            intentionallyDisconnected = true
+            emitEvent(VyomSocketEvent.StateChanged(VyomSocketState.DISCONNECTED, "Worker Base URL is not set."))
+            return
+        }
         val request = Request.Builder().url(url).build()
 
         emitEvent(
@@ -492,8 +599,9 @@ class VyomHubClient(
                         )
                         return
                     }
-                    Log.w(TAG, "WS failure: ${t.message} (code=${response?.code})")
-                    scheduleReconnect(gen, t.localizedMessage ?: "Connection lost")
+                    val safeDetail = redactSecrets(t.message.orEmpty())
+                    Log.w(TAG, "WS failure: $safeDetail (code=${response?.code})")
+                    scheduleReconnect(gen, redactSecrets(t.localizedMessage ?: "Connection lost"))
                 }
             },
         )
@@ -514,6 +622,10 @@ class VyomHubClient(
     private fun scheduleReconnect(gen: Int, detail: String) {
         if (intentionallyDisconnected || gen != connectionGeneration) {
             emitEvent(VyomSocketEvent.StateChanged(VyomSocketState.DISCONNECTED))
+            return
+        }
+        if (cleanBaseUrl().isEmpty()) {
+            emitEvent(VyomSocketEvent.StateChanged(VyomSocketState.DISCONNECTED, "Worker Base URL is not set."))
             return
         }
         val secret = secretProvider()?.takeIf { it.isNotBlank() } ?: run {
@@ -730,6 +842,13 @@ class VyomHubClient(
     // endregion
 
     companion object {
+        private val TOKEN_QUERY_REGEX = Regex("([?&]token=)[^&\\s]+", RegexOption.IGNORE_CASE)
+        private val BEARER_HEADER_REGEX = Regex("(Bearer\\s+)\\S+", RegexOption.IGNORE_CASE)
+
+        fun redactSecrets(raw: String): String = raw
+            .replace(TOKEN_QUERY_REGEX, "$1[REDACTED]")
+            .replace(BEARER_HEADER_REGEX, "$1[REDACTED]")
+
         fun shouldAcceptIncomingCommand(cmdId: String, action: String, to: String): Boolean =
             cmdId.isNotBlank() &&
                 action.isNotBlank() &&

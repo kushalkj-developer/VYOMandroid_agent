@@ -71,23 +71,26 @@ class VyomSecretStore(context: Context) {
     }
 
     fun loadBaseUrl(): String {
-        val saved = prefs.getString(KEY_BASE_URL, null)?.trim()?.trimEnd('/')
-        return if (!saved.isNullOrBlank() && (saved.startsWith("https://") || saved.startsWith("http://"))) {
-            saved
-        } else {
-            VyomHubDefaults.BASE_URL
-        }
+        val saved = normalizeUrl(prefs.getString(KEY_BASE_URL, null).orEmpty())
+        return if (isValidBaseUrl(saved) && !isPlaceholderUrl(saved)) saved else ""
     }
 
     fun saveBaseUrl(url: String): String {
-        val trimmed = url.trim().trimEnd('/')
-        val valid = if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
-            trimmed
-        } else {
-            VyomHubDefaults.BASE_URL
+        val trimmed = normalizeUrl(url)
+        if (trimmed.isEmpty()) {
+            prefs.edit().remove(KEY_BASE_URL).apply()
+            return ""
         }
-        prefs.edit().putString(KEY_BASE_URL, valid).apply()
-        return valid
+        if (!isValidBaseUrl(trimmed) || isPlaceholderUrl(trimmed)) {
+            return loadBaseUrl()
+        }
+        prefs.edit().putString(KEY_BASE_URL, trimmed).apply()
+        return trimmed
+    }
+
+    fun isUrlInputValidOrEmpty(url: String): Boolean {
+        val trimmed = normalizeUrl(url)
+        return trimmed.isEmpty() || (isValidBaseUrl(trimmed) && !isPlaceholderUrl(trimmed))
     }
 
     fun isSpeakRepliesEnabled(): Boolean = prefs.getBoolean(KEY_SPEAK_REPLIES, false)
@@ -108,7 +111,11 @@ class VyomSecretStore(context: Context) {
         else -> "${secret.take(2)}••••${secret.takeLast(4)}"
     }
 
+    @Volatile
+    internal var testSecretKeyOverride: SecretKey? = null
+
     private fun getOrCreateKey(): SecretKey {
+        testSecretKeyOverride?.let { return it }
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
@@ -151,5 +158,23 @@ class VyomSecretStore(context: Context) {
         private const val KEY_BASE_URL = "hub_base_url"
         private const val KEY_SPEAK_REPLIES = "speak_replies_aloud"
         private const val KEY_VIBRATE_ON_CMD = "vibrate_on_incoming_command"
+
+        fun normalizeUrl(raw: String): String = raw.trim()
+            .trimEnd('/')
+            .removeSuffix("/health")
+            .removeSuffix("/ws")
+            .trimEnd('/')
+
+        fun isValidBaseUrl(raw: String): Boolean {
+            val cleaned = normalizeUrl(raw)
+            if (!(cleaned.startsWith("https://") || cleaned.startsWith("http://"))) return false
+            val hostPart = cleaned.substringAfter("://").substringBefore("/").substringBefore(":")
+            return hostPart.isNotBlank() && !hostPart.contains(" ")
+        }
+
+        fun isPlaceholderUrl(raw: String): Boolean {
+            val cleaned = normalizeUrl(raw)
+            return cleaned.equals(VyomHubDefaults.PLACEHOLDER_URL, ignoreCase = true)
+        }
     }
 }
