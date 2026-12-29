@@ -24,7 +24,7 @@ data class RoutingDecision(
 /**
  * Lightweight complexity & grounding classifier that assigns the prompt's [QueryRoute]
  * (and optional web search grounding) while strictly preserving the user's selected
- * API model for [ModelWorkSlot.TEXT] (with zero hardcoded model names).
+ * API model for the active 5-Project API slot (with zero hardcoded model names).
  */
 object SmartPromptRouter {
 

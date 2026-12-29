@@ -73,6 +73,8 @@ class MainActivity : ComponentActivity() {
     private var pendingSharedStreamUri by mutableStateOf<Uri?>(null)
     private var pendingSharedSubject by mutableStateOf<String?>(null)
     private var pendingSpotifyCallbackUri by mutableStateOf<Uri?>(null)
+    private var pendingOpenLauncherSettings by mutableStateOf(false)
+    private var pendingOpenStudyGuard by mutableStateOf(false)
     private var launchedFromAssist by mutableStateOf(false)
 
     override fun onStart() {
@@ -281,14 +283,14 @@ class MainActivity : ComponentActivity() {
                 voiceViewModel.offerPlayStoreDownload(cleanAppName)
             }
             voiceViewModel.vyomHubBridge = bridge
-            vyomHubViewModel.textSlotPlanProvider = { voiceViewModel.resolveTextSlotPlan() }
+            vyomHubViewModel.chatExecutionProvider = { voiceViewModel.resolveHubChatExecutionConfig() }
             vyomHubViewModel.onRunAgentGoalFromPc = pcAgentRunner
             vyomHubViewModel.onOfferPlayStoreFromPc = playStoreOfferHandler
             onDispose {
                 if (voiceViewModel.vyomHubBridge === bridge) {
                     voiceViewModel.vyomHubBridge = null
                 }
-                vyomHubViewModel.textSlotPlanProvider = null
+                vyomHubViewModel.chatExecutionProvider = null
                 if (vyomHubViewModel.onRunAgentGoalFromPc === pcAgentRunner) {
                     vyomHubViewModel.onRunAgentGoalFromPc = null
                 }
@@ -362,6 +364,7 @@ class MainActivity : ComponentActivity() {
             alertOverride = state.isLockdownAlertActive,
         ) {
             var activeHubSection by rememberSaveable { mutableStateOf<HubSection?>(null) }
+            var activeSettingsBranch by rememberSaveable { mutableStateOf(com.example.ui.screens.SettingsSubBranch.ROOT) }
             var showDeskDock by rememberSaveable { mutableStateOf(false) }
             var showLiveMode by rememberSaveable { mutableStateOf(false) }
             var showFocusGuard by rememberSaveable { mutableStateOf(false) }
@@ -514,6 +517,28 @@ class MainActivity : ComponentActivity() {
                     showLiveMode = true
                 }
             }
+            LaunchedEffect(pendingOpenLauncherSettings, pendingOpenStudyGuard) {
+                if (pendingOpenLauncherSettings) {
+                    pendingOpenLauncherSettings = false
+                    showDeskDock = false
+                    showLiveMode = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = false
+                    showVyomHub = false
+                    activeSettingsBranch = com.example.ui.screens.SettingsSubBranch.LAUNCHER_HUB
+                    activeHubSection = HubSection.SETTINGS
+                } else if (pendingOpenStudyGuard) {
+                    pendingOpenStudyGuard = false
+                    activeHubSection = null
+                    showDeskDock = false
+                    showLiveMode = false
+                    showInterpreter = false
+                    showDocBuddy = false
+                    showVyomHub = false
+                    showFocusGuard = true
+                }
+            }
             LaunchedEffect(voiceViewModel) {
                 voiceViewModel.dismissToPreviousAppEvents.collect {
                     if (launchedFromAssist) {
@@ -581,15 +606,21 @@ class MainActivity : ComponentActivity() {
                     JarvisSettingsScreen(
                         viewModel = voiceViewModel,
                         initialSection = activeHubSection ?: HubSection.SETTINGS,
+                        initialBranch = activeSettingsBranch,
                         onOpenDeskDock = {
                             activeHubSection = null
+                            activeSettingsBranch = com.example.ui.screens.SettingsSubBranch.ROOT
                             showDeskDock = true
                         },
-                        onBack = { activeHubSection = null },
+                        onBack = {
+                            activeHubSection = null
+                            activeSettingsBranch = com.example.ui.screens.SettingsSubBranch.ROOT
+                        },
                         vyomHubViewModel = vyomHubViewModel,
                         onOpenVyomHub = { tab ->
                             vyomHubViewModel.selectTab(tab)
                             activeHubSection = null
+                            activeSettingsBranch = com.example.ui.screens.SettingsSubBranch.ROOT
                             showVyomHub = true
                         },
                         isOwnerAccessEnabled = isOwnerAccount,
@@ -689,6 +720,15 @@ class MainActivity : ComponentActivity() {
         } else if (launchIntent.getBooleanExtra(JarvisQuickTileService.EXTRA_START_DICTATION, false)) {
             launchIntent.removeExtra(JarvisQuickTileService.EXTRA_START_DICTATION)
             pendingStartDictation = true
+        } else if (launchIntent.getBooleanExtra(com.example.launcher.VyomLauncherActivity.EXTRA_ASSIST, false)) {
+            launchIntent.removeExtra(com.example.launcher.VyomLauncherActivity.EXTRA_ASSIST)
+            pendingAssistTrigger = true
+        } else if (launchIntent.getBooleanExtra(com.example.launcher.VyomLauncherActivity.EXTRA_OPEN_LAUNCHER_SETTINGS, false)) {
+            launchIntent.removeExtra(com.example.launcher.VyomLauncherActivity.EXTRA_OPEN_LAUNCHER_SETTINGS)
+            pendingOpenLauncherSettings = true
+        } else if (launchIntent.getBooleanExtra(com.example.launcher.VyomLauncherActivity.EXTRA_OPEN_STUDY_GUARD, false)) {
+            launchIntent.removeExtra(com.example.launcher.VyomLauncherActivity.EXTRA_OPEN_STUDY_GUARD)
+            pendingOpenStudyGuard = true
         } else if (launchIntent.action == Intent.ACTION_SEND) {
             val subject = launchIntent.getStringExtra(Intent.EXTRA_SUBJECT)
                 ?: launchIntent.getStringExtra(Intent.EXTRA_TITLE)

@@ -78,8 +78,6 @@ import com.example.ui.theme.TextBody
 import com.example.ui.theme.TextDim
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
-import com.example.voice.ApiEngineMode
-import com.example.voice.ApiKeyTestStatus
 import com.example.voice.GeminiApiKeyHelper
 import com.example.voice.GeminiAvailableModel
 import com.example.voice.GeminiModelSelector
@@ -100,370 +98,49 @@ fun GeminiApiSettingsSubBranch(
 
     val palette = LocalOrbPalette.current
     val settings = state.settings
-    var keyDraft by remember { mutableStateOf("") }
-    var showDraft by remember { mutableStateOf(false) }
-    var localFeedback by remember { mutableStateOf<String?>(null) }
-
-    val statusColor = when (state.apiKeyTestStatus) {
-        is ApiKeyTestStatus.Valid -> Color(0xFF4ADE80)
-        is ApiKeyTestStatus.Error -> DestructiveRed
-        is ApiKeyTestStatus.Testing -> palette.primary
-        is ApiKeyTestStatus.ReadyUntested -> palette.accent
-        is ApiKeyTestStatus.Unset -> TextMuted
-    }
-    val statusBadgeLabel = when (state.apiKeyTestStatus) {
-        is ApiKeyTestStatus.Valid -> stringResource(R.string.api_engine_status_valid)
-        is ApiKeyTestStatus.Error -> stringResource(R.string.api_engine_status_error)
-        is ApiKeyTestStatus.Testing -> stringResource(R.string.api_engine_status_testing)
-        is ApiKeyTestStatus.ReadyUntested -> stringResource(R.string.api_engine_status_ready)
-        is ApiKeyTestStatus.Unset -> stringResource(R.string.api_engine_status_unset)
-    }
-    val activeBadge = GeminiApiKeyHelper.engineBadge(settings.apiEngineMode, state.hasCustomApiKey)
-    val isTesting = state.apiKeyTestStatus is ApiKeyTestStatus.Testing
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        HudSectionLabel(stringResource(R.string.api_engine_section_mode))
-        HudGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.branch_api_engine_title),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White,
-                    )
-                    Text(
-                        text = activeBadge,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            letterSpacing = 1.4.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = if (activeBadge == "KEY REQ") DestructiveRed else palette.accent,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (activeBadge == "KEY REQ") DestructiveRed.copy(alpha = 0.16f)
-                                else palette.primary.copy(alpha = 0.15f),
-                            )
-                            .border(
-                                1.dp,
-                                if (activeBadge == "KEY REQ") DestructiveRed.copy(alpha = 0.45f)
-                                else palette.primary.copy(alpha = 0.4f),
-                                CircleShape,
-                            )
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                            .testTag("api_engine_active_badge"),
-                    )
-                }
-
+        if (state.lastTurnLatencyMs > 0L || state.sessionEstimatedTokens > 0) {
+            val tokText = if (state.sessionEstimatedTokens >= 1000) {
+                String.format(Locale.US, "%.1fk", state.sessionEstimatedTokens / 1000f)
+            } else {
+                state.sessionEstimatedTokens.toString()
+            }
+            Surface(
+                color = MutedDark.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, BorderSubtle),
+                modifier = Modifier.testTag("api_engine_telemetry_card"),
+            ) {
                 Text(
-                    text = stringResource(R.string.api_engine_mode_desc),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextMuted,
+                    text = "Last turn: ${state.lastTurnLatencyMs} ms · Session tokens: ~$tokText",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                    ),
+                    color = palette.accent,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 )
-
-                if (state.lastTurnLatencyMs > 0L || state.sessionEstimatedTokens > 0) {
-                    val tokText = if (state.sessionEstimatedTokens >= 1000) {
-                        String.format(Locale.US, "%.1fk", state.sessionEstimatedTokens / 1000f)
-                    } else {
-                        state.sessionEstimatedTokens.toString()
-                    }
-                    Surface(
-                        color = MutedDark.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        modifier = Modifier.testTag("api_engine_telemetry_card"),
-                    ) {
-                        Text(
-                            text = "Last turn: ${state.lastTurnLatencyMs} ms · Session tokens: ~$tokText",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = palette.accent,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ApiEngineMode.entries.forEach { mode ->
-                        HudSelectChip(
-                            label = mode.displayName,
-                            selected = settings.apiEngineMode == mode,
-                            onClick = { viewModel.setApiEngineMode(mode) },
-                            tag = "api_engine_mode_${mode.name.lowercase(Locale.US)}",
-                        )
-                    }
-                }
             }
         }
 
         FiveProjectApiKeysCard(
             savedPreviews = state.projectApiKeyPreviews,
+            availableModels = state.availableGeminiModels,
+            selectedSlotModels = settings.projectSlotModels,
+            slotModelNotices = state.projectSlotModelNotices,
+            modelsRefreshLoading = state.modelsRefreshLoading,
+            modelsRefreshError = state.modelsRefreshError,
+            onRefreshModels = { viewModel.refreshGeminiModels() },
             onSaveSlotKey = viewModel::saveProjectApiKey,
             onClearSlotKey = viewModel::clearProjectApiKey,
+            onSelectSlotModel = viewModel::setSelectedModelForProjectSlot,
+            onDismissSlotModelNotice = viewModel::clearProjectSlotModelNotice,
         )
-
-        HudSectionLabel(stringResource(R.string.api_engine_section_key))
-        HudGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Key,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.api_engine_key_label),
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = TextBody,
-                        )
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(statusColor.copy(alpha = 0.14f))
-                            .border(1.dp, statusColor.copy(alpha = 0.45f), CircleShape)
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                            .testTag("api_key_status_pill"),
-                    ) {
-                        when (state.apiKeyTestStatus) {
-                            is ApiKeyTestStatus.Valid -> Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = statusColor,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            is ApiKeyTestStatus.Error -> Icon(
-                                imageVector = Icons.Rounded.ErrorOutline,
-                                contentDescription = null,
-                                tint = statusColor,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            is ApiKeyTestStatus.Testing -> CircularProgressIndicator(
-                                strokeWidth = 1.5.dp,
-                                color = statusColor,
-                                modifier = Modifier.size(11.dp),
-                            )
-                            else -> Unit
-                        }
-                        Text(
-                            text = statusBadgeLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                letterSpacing = 1.1.sp,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = statusColor,
-                        )
-                    }
-                }
-
-                Text(
-                    text = stringResource(R.string.api_engine_key_desc),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextMuted,
-                )
-
-                Text(
-                    text = if (state.hasCustomApiKey && state.maskedApiKeyPreview.isNotBlank()) {
-                        stringResource(R.string.api_engine_saved_label, state.maskedApiKeyPreview)
-                    } else {
-                        stringResource(R.string.api_engine_no_key_saved)
-                    },
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = if (state.hasCustomApiKey) palette.accent else TextMuted,
-                    modifier = Modifier.testTag("api_key_saved_preview"),
-                )
-
-                OutlinedTextField(
-                    value = keyDraft,
-                    onValueChange = {
-                        keyDraft = it
-                        localFeedback = null
-                    },
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.api_engine_key_label)) },
-                    placeholder = { Text(stringResource(R.string.api_engine_key_hint)) },
-                    visualTransformation = if (showDraft) {
-                        VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation()
-                    },
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { showDraft = !showDraft },
-                            modifier = Modifier.testTag("api_key_visibility_toggle"),
-                        ) {
-                            Icon(
-                                imageVector = if (showDraft) {
-                                    Icons.Rounded.VisibilityOff
-                                } else {
-                                    Icons.Rounded.Visibility
-                                },
-                                contentDescription = stringResource(
-                                    if (showDraft) R.string.api_engine_hide_key_cd
-                                    else R.string.api_engine_show_key_cd,
-                                ),
-                                tint = palette.accent,
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("api_key_input"),
-                )
-
-                val detailMessage = when (val status = state.apiKeyTestStatus) {
-                    is ApiKeyTestStatus.Valid -> status.summary
-                    is ApiKeyTestStatus.Error -> status.message
-                    else -> localFeedback
-                }
-                if (!detailMessage.isNullOrBlank()) {
-                    Text(
-                        text = detailMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.apiKeyTestStatus is ApiKeyTestStatus.Error) {
-                            DestructiveRed
-                        } else if (state.apiKeyTestStatus is ApiKeyTestStatus.Valid) {
-                            Color(0xFF4ADE80)
-                        } else {
-                            palette.accent
-                        },
-                        modifier = Modifier.testTag("api_key_feedback_text"),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            val ok = viewModel.saveGeminiApiKey(keyDraft)
-                            if (ok) {
-                                keyDraft = ""
-                                showDraft = false
-                                localFeedback = "Key encrypted and saved on this device."
-                            } else {
-                                localFeedback = "Enter a valid Gemini API key (8+ characters)."
-                            }
-                        },
-                        enabled = keyDraft.isNotBlank() && !isTesting,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.primary,
-                            contentColor = VoidBlack,
-                            disabledContainerColor = MutedDark,
-                            disabledContentColor = TextMuted,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("api_key_save_button"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.api_engine_save_btn).uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 11.sp,
-                                letterSpacing = 1.4.sp,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            localFeedback = null
-                            viewModel.testGeminiApiKey(keyDraft.takeIf { it.isNotBlank() })
-                        },
-                        enabled = !isTesting && (state.hasCustomApiKey || keyDraft.isNotBlank()),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("api_key_test_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.WifiTethering,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(
-                                if (isTesting) R.string.api_engine_testing_btn
-                                else R.string.api_engine_test_btn,
-                            ).uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 11.sp,
-                                letterSpacing = 1.2.sp,
-                            ),
-                        )
-                    }
-                }
-
-                if (state.hasCustomApiKey) {
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.clearGeminiApiKey()
-                            keyDraft = ""
-                            showDraft = false
-                            localFeedback = "Custom key removed from encrypted storage."
-                        },
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, DestructiveRed.copy(alpha = 0.65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DestructiveRed),
-                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("api_key_clear_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.api_engine_clear_btn).uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 11.sp,
-                                letterSpacing = 1.4.sp,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
 
         HudSectionLabel(stringResource(R.string.api_engine_section_models))
         LiveModelSelectionCard(
             state = state,
-            keyDraft = keyDraft,
-            onRefreshModels = { viewModel.refreshGeminiModels(keyDraft.takeIf { it.isNotBlank() }) },
+            onRefreshModels = { viewModel.refreshGeminiModels() },
             onSelectModelForSlot = viewModel::setSelectedModelForSlot,
             onDismissSlotNotice = viewModel::clearSlotSelectionNotice,
         )
@@ -516,14 +193,14 @@ fun GeminiApiSettingsSubBranch(
 @Composable
 private fun LiveModelSelectionCard(
     state: VoiceUiState,
-    keyDraft: String,
     onRefreshModels: () -> Unit,
     onSelectModelForSlot: (ModelWorkSlot, String) -> Unit,
     onDismissSlotNotice: (ModelWorkSlot) -> Unit,
 ) {
     val palette = LocalOrbPalette.current
     val models = state.availableGeminiModels
-    val canRefresh = !state.modelsRefreshLoading && (state.hasCustomApiKey || keyDraft.isNotBlank())
+    val hasAnyProjectKey = state.projectApiKeyPreviews.values.any { it.isNotBlank() }
+    val canRefresh = !state.modelsRefreshLoading && hasAnyProjectKey
 
     HudGlassCard {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -628,12 +305,6 @@ private fun LiveModelSelectionCard(
                 val selectedId = state.settings.selectedModelForSlot(slot)
                 val notice = state.slotSelectionNotices[slot]
                 val (slotLabel, slotDesc, slotIcon, slotAccent) = when (slot) {
-                    ModelWorkSlot.TEXT -> SlotPresentation(
-                        label = stringResource(R.string.api_engine_slot_text_label),
-                        desc = stringResource(R.string.api_engine_slot_text_desc),
-                        icon = Icons.Rounded.AutoAwesome,
-                        accent = palette.accent,
-                    )
                     ModelWorkSlot.AUDIO -> SlotPresentation(
                         label = stringResource(R.string.api_engine_slot_audio_label),
                         desc = stringResource(R.string.api_engine_slot_audio_desc),
@@ -941,7 +612,7 @@ private fun ModelSlotDropdownSelector(
 }
 
 @Composable
-private fun ModelTierPill(tier: GeminiModelTier) {
+internal fun ModelTierPill(tier: GeminiModelTier) {
     val tint = if (tier == GeminiModelTier.FREE) Color(0xFF4ADE80) else Color(0xFFFBBF24)
     Text(
         text = tier.badge,
@@ -960,7 +631,7 @@ private fun ModelTierPill(tier: GeminiModelTier) {
 }
 
 @Composable
-private fun ModelDropdownItem(
+internal fun ModelDropdownItem(
     model: GeminiAvailableModel,
     tier: GeminiModelTier,
     isSelected: Boolean,

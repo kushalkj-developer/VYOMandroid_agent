@@ -131,10 +131,10 @@ class AgentRsiMasterSpecTest {
             GeminiAvailableModel(id = "veo-2.0", displayName = "Veo 2"),
         )
 
-        val textModels = GeminiModelSelector.modelsForSlot(models, ModelWorkSlot.TEXT)
-        assertTrue("Text slot must contain text model", textModels.any { it.id == "gemini-2.5-flash" })
-        assertFalse("Text slot must never contain image model", textModels.any { it.id == "imagen-3.0" })
-        assertFalse("Text slot must never contain video model", textModels.any { it.id == "veo-2.0" })
+        val textModels = GeminiModelSelector.textCapableModels(models)
+        assertTrue("Text-capable list must contain text model", textModels.any { it.id == "gemini-2.5-flash" })
+        assertFalse("Text-capable list must never contain image model", textModels.any { it.id == "imagen-3.0" })
+        assertFalse("Text-capable list must never contain video model", textModels.any { it.id == "veo-2.0" })
 
         assertTrue(
             "Image generation model must be excluded from all slots",
@@ -144,6 +144,6 @@ class AgentRsiMasterSpecTest {
             "Video generation model must be excluded from all slots",
             GeminiModelSelector.supportedSlotsForModel(models[2]).isEmpty(),
         )
-        assertEquals(listOf(ModelWorkSlot.TEXT, ModelWorkSlot.AUDIO, ModelWorkSlot.TRANSCRIPTION), ModelWorkSlot.entries)
+        assertEquals(listOf(ModelWorkSlot.AUDIO, ModelWorkSlot.TRANSCRIPTION), ModelWorkSlot.entries)
     }
 }

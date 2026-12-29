@@ -6,4 +6,7 @@
     <files-path
         name="console_exports"
         path="console_exports/" />
+    <cache-path
+        name="vault_preview"
+        path="vault_preview/" />
 </paths>

@@ -111,6 +111,22 @@ class ZioAccessibilityService : AccessibilityService() {
             ) {
                 detachFocusGuardOverlay()
             }
+            val vaultCfg = com.example.launcher.security.VyomSecurityVault.ensureLoaded(this)
+            if (com.example.launcher.security.VyomSecurityVault.shouldInterceptApp(pkg, packageName, vaultCfg)) {
+                runCatching {
+                    val lockIntent = android.content.Intent(
+                        this,
+                        com.example.launcher.security.VyomAppLockActivity::class.java,
+                    ).apply {
+                        addFlags(
+                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                        )
+                        putExtra(com.example.launcher.security.VyomAppLockActivity.EXTRA_LOCKED_PACKAGE, pkg)
+                    }
+                    startActivity(lockIntent)
+                }
+            }
             maybeAutoSkipYouTubeAd(pkg)
         } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val now = System.currentTimeMillis()

@@ -176,11 +176,11 @@ class VyomApiIntentRouterSpecTest {
     }
 
     @Test
-    fun classifyWithThinking_customKeyOnlySkipsFirebaseAndUsesFallback() =
+    fun classifyWithThinking_withoutRouterConfigUsesLocalFallback() =
         kotlinx.coroutines.runBlocking {
-            val prev = VyomApiIntentRouter.customKeyOnlyProvider
+            val prev = VyomApiIntentRouter.routerExecutionProvider
             try {
-                VyomApiIntentRouter.customKeyOnlyProvider = { true }
+                VyomApiIntentRouter.routerExecutionProvider = { null }
                 val res = VyomApiIntentRouter.classifyWithThinking(
                     rawInput = "What is the weather in Delhi today?",
                     pcOnline = false,
@@ -188,7 +188,7 @@ class VyomApiIntentRouterSpecTest {
                 assertEquals(ApiRouteDecisionType.BROWSING, res.primaryRoute)
                 assertEquals("LOCAL · BROWSING", res.toRouteBadge())
             } finally {
-                VyomApiIntentRouter.customKeyOnlyProvider = prev
+                VyomApiIntentRouter.routerExecutionProvider = prev
             }
         }
 }

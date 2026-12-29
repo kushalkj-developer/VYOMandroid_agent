@@ -1,180 +1,144 @@
 package com.example.hub
 
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
+import com.example.voice.GeminiDirectApiException
+import com.example.voice.GeminiDirectRestClient
+import com.example.voice.RestFunctionCall
 import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.FunctionCallPart
-import com.google.firebase.ai.type.FunctionDeclaration
-import com.google.firebase.ai.type.FunctionResponsePart
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.longOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "VyomHubAiEngine"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
 private const val MAX_TOOL_ROUNDS = 6
 
-private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
+data class HubChatExecutionConfig(
+    val apiKey: String,
+    val modelId: String,
 )
 
 /**
- * Gemini function-calling engine via Firebase AI Logic (no API key required).
+ * Pure 5-Project REST function-calling engine for vyom-hub.
  * Injects synced vyom-hub memories into systemInstruction, feeds synced mobile+PC chat history,
- * and exposes save_memory, delete_memory, and control_pc tools.
+ * and exposes save_memory, delete_memory, and control_pc tools using the active 5-Project CHAT slot.
  */
 class VyomHubAssistantEngine(
-    private val textSlotPlanProvider: () -> com.example.voice.SlotExecutionPlan? = { null },
+    private val chatExecutionProvider: () -> HubChatExecutionConfig? = { null },
 ) {
 
-    private val saveMemoryTool = FunctionDeclaration(
-        name = "save_memory",
-        description = "Persist a durable fact, user preference, or note to vyom-hub so both Mobile VYOM and PC VYOM remember it.",
-        parameters = mapOf(
-            "key" to Schema.string(description = "Optional short snake_case key (e.g., preferred_browser, timezone, home_city)."),
-            "content" to Schema.string(description = "The exact fact or memory text to save."),
-        ),
-        optionalParameters = listOf("key"),
-    )
+    private fun buildFunctionDeclarationsJson(): JSONArray {
+        val saveMemory = JSONObject()
+            .put("name", "save_memory")
+            .put("description", "Persist a durable fact, user preference, or note to vyom-hub so both Mobile VYOM and PC VYOM remember it.")
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "OBJECT")
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("key", JSONObject().put("type", "STRING").put("description", "Optional short snake_case key."))
+                            .put("content", JSONObject().put("type", "STRING").put("description", "The exact fact or memory text to save.")),
+                    )
+                    .put("required", JSONArray().put("content")),
+            )
 
-    private val deleteMemoryTool = FunctionDeclaration(
-        name = "delete_memory",
-        description = "Delete a previously saved memory from vyom-hub by its id or key.",
-        parameters = mapOf(
-            "idOrKey" to Schema.string(description = "The id or key of the memory to delete."),
-        ),
-    )
+        val deleteMemory = JSONObject()
+            .put("name", "delete_memory")
+            .put("description", "Delete a previously saved memory from vyom-hub by its id or key.")
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "OBJECT")
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("idOrKey", JSONObject().put("type", "STRING").put("description", "The id or key of the memory to delete.")),
+                    )
+                    .put("required", JSONArray().put("idOrKey")),
+            )
 
-    private val controlPcTool = FunctionDeclaration(
-        name = "control_pc",
-        description = "Send a remote command to PC VYOM over vyom-hub. Supported actions: " +
-            "open_app (params: {name}), open_url (params: {url}), close_app (params: {name, confirmed}), " +
-            "media_control (params: {command: play_pause|next|prev|mute|volume_up|volume_down, level?: number}), " +
-            "system_status (params: {}), show_notification (params: {title, message}), " +
-            "speak (params: {text}), copy_clipboard (params: {text}), " +
-            "type_text (params: {text}), hotkey (params: {keys}), screenshot (params: {}), " +
-            "list_running_apps (params: {}), open_folder (params: {path}), " +
-            "search_files (params: {query, path?}), search_web (params: {query}), " +
-            "scroll_mouse (params: {direction: up|down|left|right, amount?: number}), " +
-            "click_mouse (params: {button: left|right|double}), move_mouse (params: {dx, dy}), " +
-            "lock_pc (params: {confirmed}), sleep (params: {confirmed}), shutdown (params: {confirmed}), " +
-            "ask_vyom (params: {prompt}). " +
-            "IMPORTANT: Sensitive actions (lock_pc, sleep, shutdown, close_app) REQUIRE confirmed=true ONLY after the user explicitly confirms.",
-        parameters = mapOf(
-            "action" to Schema.enumeration(
-                values = VyomCommandRegistry.PC_ACTIONS,
-                description = "PC command action to execute.",
-            ),
-            "name" to Schema.string(description = "App name for open_app or close_app."),
-            "url" to Schema.string(description = "URL for open_url."),
-            "command" to Schema.string(description = "Media command for media_control: play_pause, next, prev, mute, volume_up, or volume_down."),
-            "level" to Schema.integer(description = "Optional volume level (0-100) for media_control."),
-            "title" to Schema.string(description = "Notification title for show_notification."),
-            "message" to Schema.string(description = "Notification body for show_notification."),
-            "text" to Schema.string(description = "Text for speak, copy_clipboard, or type_text."),
-            "keys" to Schema.string(description = "Shortcut combo for hotkey, e.g. 'ctrl+c', 'ctrl+v', 'alt+tab', 'ctrl+t', 'win+d'."),
-            "path" to Schema.string(description = "Folder path or alias for open_folder / optional root for search_files."),
-            "query" to Schema.string(description = "Search query for search_files or search_web."),
-            "direction" to Schema.string(description = "Scroll direction for scroll_mouse: up, down, left, or right."),
-            "amount" to Schema.integer(description = "Scroll amount/ticks for scroll_mouse."),
-            "button" to Schema.string(description = "Mouse button for click_mouse: left, right, or double."),
-            "dx" to Schema.integer(description = "Horizontal mouse delta for move_mouse."),
-            "dy" to Schema.integer(description = "Vertical mouse delta for move_mouse."),
-            "prompt" to Schema.string(description = "Prompt for ask_vyom."),
-            "confirmed" to Schema.boolean(description = "Set true ONLY after explicit user confirmation for sensitive actions."),
-        ),
-        optionalParameters = listOf("name", "url", "command", "level", "title", "message", "text", "keys", "path", "query", "direction", "amount", "button", "dx", "dy", "prompt", "confirmed"),
-    )
+        val actionsArr = JSONArray().apply { VyomCommandRegistry.PC_ACTIONS.forEach { put(it) } }
+        val controlPc = JSONObject()
+            .put("name", "control_pc")
+            .put(
+                "description",
+                "Send a remote command to PC VYOM over vyom-hub. Sensitive actions (lock_pc, sleep, shutdown, close_app) REQUIRE confirmed=true ONLY after explicit user confirmation.",
+            )
+            .put(
+                "parameters",
+                JSONObject()
+                    .put("type", "OBJECT")
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("action", JSONObject().put("type", "STRING").put("enum", actionsArr).put("description", "PC command action."))
+                            .put("name", JSONObject().put("type", "STRING"))
+                            .put("url", JSONObject().put("type", "STRING"))
+                            .put("command", JSONObject().put("type", "STRING"))
+                            .put("level", JSONObject().put("type", "INTEGER"))
+                            .put("title", JSONObject().put("type", "STRING"))
+                            .put("message", JSONObject().put("type", "STRING"))
+                            .put("text", JSONObject().put("type", "STRING"))
+                            .put("keys", JSONObject().put("type", "STRING"))
+                            .put("path", JSONObject().put("type", "STRING"))
+                            .put("query", JSONObject().put("type", "STRING"))
+                            .put("direction", JSONObject().put("type", "STRING"))
+                            .put("amount", JSONObject().put("type", "INTEGER"))
+                            .put("button", JSONObject().put("type", "STRING"))
+                            .put("dx", JSONObject().put("type", "INTEGER"))
+                            .put("dy", JSONObject().put("type", "INTEGER"))
+                            .put("prompt", JSONObject().put("type", "STRING"))
+                            .put("confirmed", JSONObject().put("type", "BOOLEAN")),
+                    )
+                    .put("required", JSONArray().put("action")),
+            )
 
-    private val hubTools = listOf(
-        Tool.functionDeclarations(listOf(saveMemoryTool, deleteMemoryTool, controlPcTool)),
-    )
-
-    private fun buildSystemInstruction(memories: List<VyomMemory>, pcOnline: Boolean): Content {
-        val text = buildString {
-            appendLine("You are Mobile VYOM, a crisp, capable personal AI assistant synced in real time with PC VYOM through the vyom-hub backend.")
-            appendLine("PC VYOM live status right now: ${if (pcOnline) "ONLINE" else "OFFLINE"}.")
-            appendLine()
-            appendLine("Guidelines:")
-            appendLine("- Keep responses clear, natural, and concise for mobile reading.")
-            appendLine("- You share conversation history across BOTH mobile and PC (user messages may originate from either device).")
-            appendLine("- Target routing: determine whether the request targets 'pc', 'mobile', or 'both'. Call control_pc only for 'pc' or 'both' targets.")
-            appendLine("- Multi-step chaining: you may call multiple tools in sequence (for example, copy text to PC clipboard AND open a URL, or list running apps before asking which to close).")
-            appendLine("- When the user asks you to remember something or flags something important (such as 'remember', 'yaad rakhna', 'its important' / 'it's important', 'don't forget', 'keep in mind', 'note this', 'save this', or 'bhoolna mat'), call save_memory(key, content).")
-            appendLine("- When the user asks to forget or remove a saved memory, call delete_memory(idOrKey).")
-            appendLine("- For websites or web services on PC (like YouTube, GitHub, Gmail), prefer control_pc(action='open_url', url='https://...') or search_web(query=...). Use open_app for native desktop apps (like Chrome, Spotify, VS Code, Notepad).")
-            appendLine("- SAFETY GATE: Before executing lock_pc, sleep, shutdown, or close_app, ask the user for explicit confirmation first unless they already explicitly confirmed in this turn. Never pass confirmed=true without explicit user confirmation.")
-            appendLine("- If control_pc returns confirmation_required, ask the user clearly to confirm that exact action.")
-            appendLine("- If control_pc returns an error (such as 503 PC offline or 504 timeout), report it plainly and helpfully.")
-            appendLine()
-            appendLine("=== Persistent Shared Memories (from vyom-hub) ===")
-            if (memories.isEmpty()) {
-                appendLine("(No saved memories yet.)")
-            } else {
-                memories.forEach { m ->
-                    val label = m.key.takeIf { it.isNotBlank() }?.let { "[$it] " } ?: ""
-                    appendLine("- ${label}${m.content} (id=${m.id}, source=${m.source})")
-                }
-            }
-        }
-        return content { text(text) }
+        return JSONArray()
+            .put(saveMemory)
+            .put(deleteMemory)
+            .put(controlPc)
     }
 
-    private fun createModel(
-        modelName: String,
-        level: ThinkingLevel,
-        systemInstruction: Content,
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        systemInstruction = systemInstruction,
-        tools = hubTools,
-        generationConfig = generationConfig {
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
+    private fun buildSystemInstructionText(memories: List<VyomMemory>, pcOnline: Boolean): String = buildString {
+        appendLine("You are Mobile VYOM, a crisp, capable personal AI assistant synced in real time with PC VYOM through the vyom-hub backend.")
+        appendLine("PC VYOM live status right now: ${if (pcOnline) "ONLINE" else "OFFLINE"}.")
+        appendLine()
+        appendLine("Guidelines:")
+        appendLine("- Keep responses clear, natural, and concise for mobile reading.")
+        appendLine("- You share conversation history across BOTH mobile and PC (user messages may originate from either device).")
+        appendLine("- Target routing: determine whether the request targets 'pc', 'mobile', or 'both'. Call control_pc only for 'pc' or 'both' targets.")
+        appendLine("- Multi-step chaining: you may call multiple tools in sequence.")
+        appendLine("- When the user asks you to remember something or flags something important, call save_memory(key, content).")
+        appendLine("- When the user asks to forget or remove a saved memory, call delete_memory(idOrKey).")
+        appendLine("- For websites on PC, prefer control_pc(action='open_url', url='https://...') or search_web(query=...).")
+        appendLine("- SAFETY GATE: Before executing lock_pc, sleep, shutdown, or close_app, ask the user for explicit confirmation first unless confirmed in this turn.")
+        appendLine("- If control_pc returns confirmation_required, ask the user clearly to confirm that exact action.")
+        appendLine("- If control_pc returns an error, report it plainly and helpfully.")
+        appendLine("- ${com.example.vyomcore.VyomDeveloperInfo.SYSTEM_PROMPT_DIRECTIVE}")
+        appendLine()
+        appendLine("=== Persistent Shared Memories (from vyom-hub) ===")
+        if (memories.isEmpty()) {
+            appendLine("(No saved memories yet.)")
+        } else {
+            memories.forEach { m ->
+                val label = m.key.takeIf { it.isNotBlank() }?.let { "[$it] " } ?: ""
+                appendLine("- ${label}${m.content} (id=${m.id}, source=${m.source})")
             }
-        },
-    )
+        }
+    }
 
     internal fun normalizeHistoryAndPrompt(
         messages: List<VyomMessage>,
         prompt: String,
     ): Pair<List<Content>, String> {
         val filtered = messages.filter { it.commandCard == null && it.content.isNotBlank() }.takeLast(20)
-        // Coalesce consecutive same-role messages so Gemini sees strictly alternating user/model turns.
         val mergedTurns = mutableListOf<Pair<String, StringBuilder>>()
         for (msg in filtered) {
             val role = when (msg.role.lowercase()) {
@@ -203,6 +167,31 @@ class VyomHubAssistantEngine(
         return contents to effectivePrompt
     }
 
+    private fun buildContentsJson(
+        history: List<VyomMessage>,
+        prompt: String,
+    ): JSONArray {
+        val (normalized, effectivePrompt) = normalizeHistoryAndPrompt(history, prompt)
+        val arr = JSONArray()
+        for (turn in normalized) {
+            val text = turn.parts
+                .filterIsInstance<com.google.firebase.ai.type.TextPart>()
+                .joinToString("\n") { it.text }
+            if (text.isBlank()) continue
+            arr.put(
+                JSONObject()
+                    .put("role", turn.role ?: "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", text))),
+            )
+        }
+        arr.put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", effectivePrompt))),
+        )
+        return arr
+    }
+
     suspend fun generateReplyWithTools(
         prompt: String,
         history: List<VyomMessage>,
@@ -213,189 +202,145 @@ class VyomHubAssistantEngine(
         onControlPc: suspend (action: String, params: JSONObject) -> VyomCommandResponse,
         onToolStatus: (String) -> Unit,
     ): String {
-        val sys = buildSystemInstruction(memories, pcOnline)
-        val (chatHistory, effectivePrompt) = normalizeHistoryAndPrompt(history, prompt)
-
-        val slotPlan = textSlotPlanProvider()
+        val config = chatExecutionProvider()
             ?: throw IllegalStateException(
-                com.example.voice.GeminiModelSelector.missingSelectionPrompt(com.example.voice.ModelWorkSlot.TEXT),
+                "No 5-Project API key or model is configured for CHAT (API-4). Open Settings -> Gemini API & Engine.",
             )
-        val candidates = listOf(slotPlan.primaryModelId) + slotPlan.sameSlotFallbackIds
-        var lastError: Throwable? = null
+        val systemText = buildSystemInstructionText(memories, pcOnline)
+        val contents = buildContentsJson(history, prompt)
+        val declarations = buildFunctionDeclarationsJson()
 
-        for ((index, modelId) in candidates.withIndex()) {
-            val isFallback = index > 0
-            val timeoutMs = if (isFallback) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
-            val thinkingLevel = if (isFallback) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
-            try {
-                return withTimeout(timeoutMs) {
-                    runToolLoop(
-                        model = createModel(modelId, thinkingLevel, sys),
-                        history = chatHistory,
-                        prompt = effectivePrompt,
-                        onSaveMemory = onSaveMemory,
-                        onDeleteMemory = onDeleteMemory,
-                        onControlPc = onControlPc,
-                        onToolStatus = onToolStatus,
+        return try {
+            withTimeout(PRIMARY_TIMEOUT_MS) {
+                var result = GeminiDirectRestClient.generateContentWithFunctions(
+                    apiKey = config.apiKey,
+                    modelName = config.modelId,
+                    systemInstruction = systemText,
+                    contents = contents,
+                    functionDeclarations = declarations,
+                    timeoutMs = PRIMARY_TIMEOUT_MS.toInt(),
+                )
+                var round = 0
+                while (round < MAX_TOOL_ROUNDS && result.functionCalls.isNotEmpty()) {
+                    round++
+                    contents.put(
+                        JSONObject()
+                            .put("role", "model")
+                            .put("parts", result.modelPartsJson),
+                    )
+                    val responseParts = JSONArray()
+                    for (call in result.functionCalls) {
+                        val responseObj = executeSingleCall(call, onSaveMemory, onDeleteMemory, onControlPc, onToolStatus)
+                        responseParts.put(
+                            JSONObject().put(
+                                "functionResponse",
+                                JSONObject()
+                                    .put("name", call.name)
+                                    .put("response", responseObj),
+                            ),
+                        )
+                    }
+                    contents.put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", responseParts),
+                    )
+                    result = GeminiDirectRestClient.generateContentWithFunctions(
+                        apiKey = config.apiKey,
+                        modelName = config.modelId,
+                        systemInstruction = systemText,
+                        contents = contents,
+                        functionDeclarations = declarations,
+                        timeoutMs = PRIMARY_TIMEOUT_MS.toInt(),
                     )
                 }
-            } catch (e: TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                lastError = e
-                Log.w(TAG, "Hub Text model '$modelId' timed out; trying same-slot fallback", e)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e
-                if (!isTransientFailure(e)) throw e
-                Log.w(TAG, "Hub Text model '$modelId' hit transient error; trying same-slot fallback", e)
+                onToolStatus("")
+                result.text.takeUnless { it.isBlank() } ?: "Done."
             }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Hub REST call timed out", e)
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: GeminiDirectApiException) {
+            Log.w(TAG, "Hub REST call failed (HTTP ${e.statusCode}): ${e.message}")
+            throw e
         }
-        throw lastError ?: IllegalStateException("All Text slot models failed in VYOM Hub.")
-    }
-
-    private suspend fun runToolLoop(
-        model: GenerativeModel,
-        history: List<Content>,
-        prompt: String,
-        onSaveMemory: suspend (key: String?, content: String) -> VyomHttpResult<VyomMemory>,
-        onDeleteMemory: suspend (idOrKey: String) -> VyomHttpResult<Boolean>,
-        onControlPc: suspend (action: String, params: JSONObject) -> VyomCommandResponse,
-        onToolStatus: (String) -> Unit,
-    ): String {
-        val chat = model.startChat(history = history)
-        var response = chat.sendMessage(prompt)
-
-        var round = 0
-        while (round < MAX_TOOL_ROUNDS) {
-            val functionCalls = response.functionCalls
-            if (functionCalls.isEmpty()) break
-            round++
-
-            val responseParts = mutableListOf<FunctionResponsePart>()
-            for (call in functionCalls) {
-                val resultJson = executeSingleCall(call, onSaveMemory, onDeleteMemory, onControlPc, onToolStatus)
-                responseParts.add(FunctionResponsePart(call.name, resultJson))
-            }
-
-            val functionResponseContent = Content(role = "function", parts = responseParts)
-            response = chat.sendMessage(functionResponseContent)
-        }
-
-        onToolStatus("")
-        return response.text?.trim().takeUnless { it.isNullOrBlank() }
-            ?: "Done."
     }
 
     private suspend fun executeSingleCall(
-        call: FunctionCallPart,
+        call: RestFunctionCall,
         onSaveMemory: suspend (key: String?, content: String) -> VyomHttpResult<VyomMemory>,
         onDeleteMemory: suspend (idOrKey: String) -> VyomHttpResult<Boolean>,
         onControlPc: suspend (action: String, params: JSONObject) -> VyomCommandResponse,
         onToolStatus: (String) -> Unit,
-    ): JsonObject {
+    ): JSONObject {
         val args = call.args
         return when (call.name) {
             "save_memory" -> {
-                val key = args["key"]?.asString()?.takeIf { it.isNotBlank() }
-                val contentText = args["content"]?.asString().orEmpty()
+                val key = args.optString("key", "").takeIf { it.isNotBlank() }
+                val contentText = args.optString("content", "")
                 onToolStatus("Saving memory${key?.let { " [$it]" } ?: ""}…")
                 when (val res = onSaveMemory(key, contentText)) {
-                    is VyomHttpResult.Success -> JsonObject(
-                        mapOf(
-                            "ok" to JsonPrimitive(true),
-                            "id" to JsonPrimitive(res.data.id),
-                            "key" to JsonPrimitive(res.data.key),
-                            "content" to JsonPrimitive(res.data.content),
-                        ),
-                    )
-                    is VyomHttpResult.Error -> JsonObject(
-                        mapOf(
-                            "ok" to JsonPrimitive(false),
-                            "httpCode" to JsonPrimitive(res.code),
-                            "error" to JsonPrimitive(res.message),
-                        ),
-                    )
+                    is VyomHttpResult.Success -> JSONObject()
+                        .put("ok", true)
+                        .put("id", res.data.id)
+                        .put("key", res.data.key)
+                        .put("content", res.data.content)
+                    is VyomHttpResult.Error -> JSONObject()
+                        .put("ok", false)
+                        .put("httpCode", res.code)
+                        .put("error", res.message)
                 }
             }
 
             "delete_memory" -> {
-                val idOrKey = args["idOrKey"]?.asString().orEmpty()
+                val idOrKey = args.optString("idOrKey", "")
                 onToolStatus("Deleting memory $idOrKey…")
                 when (val res = onDeleteMemory(idOrKey)) {
-                    is VyomHttpResult.Success -> JsonObject(
-                        mapOf("ok" to JsonPrimitive(res.data), "deleted" to JsonPrimitive(idOrKey)),
-                    )
-                    is VyomHttpResult.Error -> JsonObject(
-                        mapOf(
-                            "ok" to JsonPrimitive(false),
-                            "httpCode" to JsonPrimitive(res.code),
-                            "error" to JsonPrimitive(res.message),
-                        ),
-                    )
+                    is VyomHttpResult.Success -> JSONObject()
+                        .put("ok", res.data)
+                        .put("deleted", idOrKey)
+                    is VyomHttpResult.Error -> JSONObject()
+                        .put("ok", false)
+                        .put("httpCode", res.code)
+                        .put("error", res.message)
                 }
             }
 
             "control_pc" -> {
-                val action = args["action"]?.asString().orEmpty()
-                val confirmed = args["confirmed"]?.let { it is JsonPrimitive && it.booleanOrNull == true } == true
-                val paramsObj = JSONObject().apply {
-                    for ((k, v) in args) {
-                        if (k == "action" || k == "confirmed") continue
-                        when {
-                            v is JsonPrimitive && v.booleanOrNull != null -> put(k, v.booleanOrNull)
-                            v is JsonPrimitive && v.intOrNull != null -> put(k, v.intOrNull)
-                            v is JsonPrimitive && v.longOrNull != null -> put(k, v.longOrNull)
-                            v is JsonPrimitive && v.doubleOrNull != null -> put(k, v.doubleOrNull)
-                            v is JsonPrimitive -> put(k, v.content)
-                            v is JsonObject || v is JsonArray -> put(k, v.toString())
-                        }
-                    }
+                val action = args.optString("action", "")
+                val confirmed = args.optBoolean("confirmed", false)
+                val paramsObj = JSONObject()
+                val keys = args.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k == "action" || k == "confirmed") continue
+                    paramsObj.put(k, args.opt(k))
                 }
                 if (VyomCommandRegistry.isSensitiveAction(action) && !confirmed) {
                     val promptDesc = VyomCommandRegistry.buildConfirmation(action, paramsObj)?.message
                         ?: "Please confirm before running $action on PC."
-                    return JsonObject(
-                        mapOf(
-                            "ok" to JsonPrimitive(false),
-                            "httpCode" to JsonPrimitive(0),
-                            "error" to JsonPrimitive("confirmation_required"),
-                            "summary" to JsonPrimitive("Confirmation required: $promptDesc"),
-                        ),
-                    )
+                    return JSONObject()
+                        .put("ok", false)
+                        .put("httpCode", 0)
+                        .put("error", "confirmation_required")
+                        .put("summary", "Confirmation required: $promptDesc")
                 }
                 onToolStatus("Sending PC command: $action…")
                 val res = onControlPc(action, paramsObj)
-                JsonObject(
-                    mapOf(
-                        "ok" to JsonPrimitive(res.ok),
-                        "httpCode" to JsonPrimitive(res.httpCode),
-                        "error" to JsonPrimitive(res.errorCode.orEmpty()),
-                        "summary" to JsonPrimitive(res.summary),
-                        "result" to JsonPrimitive(res.resultJson.take(2000)),
-                    ),
-                )
+                JSONObject()
+                    .put("ok", res.ok)
+                    .put("httpCode", res.httpCode)
+                    .put("error", res.errorCode.orEmpty())
+                    .put("summary", res.summary)
+                    .put("result", res.resultJson.take(2000))
             }
 
-            else -> JsonObject(
-                mapOf("ok" to JsonPrimitive(false), "error" to JsonPrimitive("Unknown tool: ${call.name}")),
-            )
+            else -> JSONObject()
+                .put("ok", false)
+                .put("error", "Unknown tool: ${call.name}")
         }
-    }
-
-    private fun JsonElement.asString(): String = when (this) {
-        is JsonNull -> ""
-        is JsonPrimitive -> content
-        else -> toString()
-    }
-
-    private fun isTransientFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
-        if (e is ServerException) {
-            val msg = e.message.orEmpty().lowercase()
-            if ("app check" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) return false
-            return TRANSIENT_HTTP_REGEX.containsMatchIn(msg) || TRANSIENT_PHRASES.any { it in msg }
-        }
-        return false
     }
 }

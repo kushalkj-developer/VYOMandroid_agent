@@ -270,7 +270,7 @@ class VyomTurnCoordinator(
             return
         }
 
-        val onlineAiFirst = !uiBefore.isEffectivelyOffline && VyomApiIntentRouter.isFirebaseReady()
+        val onlineAiFirst = !uiBefore.isEffectivelyOffline && VyomApiIntentRouter.isRouterReady()
         if (!onlineAiFirst) {
             if (pcControlModeOn && !isMobileOverride) {
                 lastResolvedPath = UnifiedTurnPath.DIRECT_PC
@@ -315,6 +315,16 @@ class VyomTurnCoordinator(
                 host.speakLocalReply(quizFeedback, uiBefore.settings.autoListenAfterReply)
                 return
             }
+        }
+
+        if (com.example.vyomcore.VyomDeveloperInfo.isDeveloperQuery(cleaned)) {
+            lastResolvedPath = UnifiedTurnPath.SESSION_INTERCEPT
+            logFullUserTurn(inputKind, cleaned, isVoice)
+            host.speakLocalReply(
+                com.example.vyomcore.VyomDeveloperInfo.buildDeveloperReply(cleaned),
+                uiBefore.settings.autoListenAfterReply,
+            )
+            return
         }
 
         val sFast = uiBefore.settings
@@ -403,32 +413,39 @@ class VyomTurnCoordinator(
             -> Unit
         }
 
-        if (!onlineAiFirst) {
-            if (VyomApiIntentRouter.isAtomicLocalControl(routedUtterance)) {
-                val fastCmd = VoiceDeviceCommandHandler.parse(
+        // Pure built-in commands bypass API-1 completely for instant direct execution.
+        // Compound requests (built-in command + extra task) ALWAYS continue to API-1 Router.
+        val hasCompoundTask = com.example.vyomcore.VyomSpeedGate.hasCompoundTask(routedUtterance)
+        val isPureBuiltinDirect = !hasCompoundTask && (
+            pipelineIntent is PipelineIntent.FastLocalCommand ||
+                VyomApiIntentRouter.isAtomicLocalControl(routedUtterance) ||
+                VyomApiIntentRouter.isSimpleDefaultCommand(routedUtterance)
+            )
+        if (isPureBuiltinDirect) {
+            val fastCmd = (pipelineIntent as? PipelineIntent.FastLocalCommand)?.command
+                ?: VoiceDeviceCommandHandler.parse(
                     rawUtterance = routedUtterance,
                     whatsappMacroEnabled = sFast.whatsappMacroEnabled,
                     youtubeMacroEnabled = sFast.youtubeMacroEnabled,
                     genericSearchMacroEnabled = sFast.genericAppSearchMacroEnabled,
                 )
-                if (fastCmd != null && host.isSkillEnabledForCommand(fastCmd)) {
-                    lastResolvedPath = UnifiedTurnPath.ATOMIC_LOCAL
-                    logFullUserTurn(inputKind, cleaned, isVoice)
-                    host.updateUiState { st ->
-                        st.copy(
-                            lastRouteBadge = if (isMobileOverride) "PC CTRL · MOBILE" else "ATOMIC",
-                            lastPipelineTrace = buildTurnTrace(
-                                state = st,
-                                rawInput = routedUtterance,
-                                intentLabel = if (isMobileOverride) "MOBILE OVERRIDE" else "ATOMIC CONTROL",
-                                engineLabel = "Atomic 1-Word Device Control",
-                                outputSummary = fastCmd::class.simpleName.orEmpty(),
-                            ),
-                        )
-                    }
-                    host.executeLocalDeviceCommand(fastCmd)
-                    return
+            if (fastCmd != null && host.isSkillEnabledForCommand(fastCmd)) {
+                lastResolvedPath = UnifiedTurnPath.ATOMIC_LOCAL
+                logFullUserTurn(inputKind, cleaned, isVoice)
+                host.updateUiState { st ->
+                    st.copy(
+                        lastRouteBadge = if (isMobileOverride) "PC CTRL · MOBILE" else "FAST · BUILT-IN",
+                        lastPipelineTrace = buildTurnTrace(
+                            state = st,
+                            rawInput = routedUtterance,
+                            intentLabel = if (isMobileOverride) "MOBILE OVERRIDE" else "BUILT-IN BYPASS",
+                            engineLabel = "Direct Built-In Control (No API-1)",
+                            outputSummary = fastCmd::class.simpleName.orEmpty(),
+                        ),
+                    )
                 }
+                host.executeLocalDeviceCommand(fastCmd)
+                return
             }
         }
 

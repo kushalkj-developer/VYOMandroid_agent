@@ -282,7 +282,7 @@ fun VoiceOutputSubBranch(
                     icon = Icons.Rounded.Key,
                     title = stringResource(R.string.api_engine_voice_link_title),
                     subtitle = stringResource(R.string.api_engine_voice_link_desc),
-                    badge = GeminiApiKeyHelper.engineBadge(settings.apiEngineMode, state.hasCustomApiKey),
+                    badge = GeminiApiKeyHelper.fiveProjectBadge(state.projectApiKeyPreviews),
                     onClick = onOpenApiEngine,
                     tag = "voice_output_api_engine_link",
                 )

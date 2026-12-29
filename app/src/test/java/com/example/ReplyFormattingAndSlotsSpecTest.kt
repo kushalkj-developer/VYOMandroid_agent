@@ -168,7 +168,7 @@ class ReplyFormattingAndSlotsSpecTest {
             .apply()
 
         val vm = VoiceEngineViewModel(app)
-        vm.setSelectedModelForSlot(ModelWorkSlot.TEXT, "api-chat-1")
+        vm.setSelectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.ROUTER, "api-chat-1")
 
         composeRule.setContent {
             val state by vm.uiState.collectAsState()
@@ -186,17 +186,17 @@ class ReplyFormattingAndSlotsSpecTest {
         // Stale AUDIO selection was cleared and displays user prompt notice.
         composeRule.onNodeWithTag("slot_notice_audio").performScrollTo().assertExists()
 
-        // Open TEXT dropdown: must contain api-chat-1 and NEVER api-imagen-1 / api-veo-1 / api-tts-1 / api-stt-1.
-        composeRule.onNodeWithTag("slot_dropdown_text").performScrollTo().performClick()
+        // Open ROUTER dropdown: must contain api-chat-1 and NEVER api-imagen-1 / api-veo-1 / api-tts-1 / api-stt-1.
+        composeRule.onNodeWithTag("five_api_model_dropdown_api_1_router").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("slot_option_text_api-chat-1", useUnmergedTree = true).assertExists()
-        composeRule.onAllNodesWithTag("slot_option_text_api-imagen-1", useUnmergedTree = true).assertCountEquals(0)
-        composeRule.onAllNodesWithTag("slot_option_text_api-veo-1", useUnmergedTree = true).assertCountEquals(0)
-        composeRule.onAllNodesWithTag("slot_option_text_api-tts-1", useUnmergedTree = true).assertCountEquals(0)
-        composeRule.onAllNodesWithTag("slot_option_text_api-stt-1", useUnmergedTree = true).assertCountEquals(0)
-        composeRule.onAllNodesWithTag("slot_option_text_api-chat-1", useUnmergedTree = true).assertCountEquals(1)
+        composeRule.onNodeWithTag("five_api_model_option_api_1_router_api-chat-1", useUnmergedTree = true).assertExists()
+        composeRule.onAllNodesWithTag("five_api_model_option_api_1_router_api-imagen-1", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onAllNodesWithTag("five_api_model_option_api_1_router_api-veo-1", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onAllNodesWithTag("five_api_model_option_api_1_router_api-tts-1", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onAllNodesWithTag("five_api_model_option_api_1_router_api-stt-1", useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onAllNodesWithTag("five_api_model_option_api_1_router_api-chat-1", useUnmergedTree = true).assertCountEquals(1)
 
-        vm.setSelectedModelForSlot(ModelWorkSlot.TEXT, "")
+        vm.setSelectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.ROUTER, "")
         prefs.edit()
             .remove("ai_available_gemini_models_json")
             .remove(ModelWorkSlot.AUDIO.storageKey)

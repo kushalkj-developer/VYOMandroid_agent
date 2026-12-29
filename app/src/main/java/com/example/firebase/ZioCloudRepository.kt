@@ -15,7 +15,6 @@ import com.example.system.ConsoleEntryKind
 import com.example.system.JarvisRoutine
 import com.example.system.RoutineAction
 import com.example.ui.theme.OrbThemeMode
-import com.example.voice.ApiEngineMode
 import com.example.voice.AssistantTone
 import com.example.voice.EpisodicCategory
 import com.example.voice.EpisodicMemory
@@ -41,7 +40,6 @@ data class CloudProfilePayload(
     val voiceStyle: VoiceStylePreset,
     val speechRate: Float,
     val orbTheme: OrbThemeMode,
-    val apiEngineMode: ApiEngineMode,
     val commuteDestination: String,
     val busyModeEnabled: Boolean,
     val busyContext: String,
@@ -161,7 +159,6 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
         "voiceStyle" to s.voiceStyle.name,
         "speechRate" to s.speechRate.toDouble().coerceIn(0.75, 1.5),
         "orbTheme" to s.orbTheme.name,
-        "apiEngineMode" to s.apiEngineMode.name,
         "commuteDestination" to s.commuteDestination.trim().take(120),
         "busyModeEnabled" to s.busyModeEnabled,
         "busyContext" to s.busyContext.trim().take(120),
@@ -862,7 +859,6 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
         val toneRaw = doc.getString("assistantTone").orEmpty()
         val voiceRaw = doc.getString("voiceStyle").orEmpty()
         val themeRaw = doc.getString("orbTheme").orEmpty()
-        val engineRaw = doc.getString("apiEngineMode").orEmpty()
         val timeoutRaw = doc.getString("macroStepTimeout").orEmpty()
 
         val relMap = (doc.get("relationships") as? Map<*, *>)?.entries
@@ -886,7 +882,6 @@ class ZioCloudRepository(private val db: FirebaseFirestore) {
             voiceStyle = VoiceStylePreset.entries.firstOrNull { it.name == voiceRaw } ?: VoiceStylePreset.US_CRISP,
             speechRate = ((doc.get("speechRate") as? Number)?.toFloat() ?: 1.1f).coerceIn(0.75f, 1.5f),
             orbTheme = OrbThemeMode.entries.firstOrNull { it.name == themeRaw } ?: OrbThemeMode.AMBER_MK2,
-            apiEngineMode = ApiEngineMode.entries.firstOrNull { it.name == engineRaw } ?: ApiEngineMode.AUTO_PREFER_KEY,
             commuteDestination = doc.getString("commuteDestination").orEmpty(),
             busyModeEnabled = doc.getBoolean("busyModeEnabled") ?: false,
             busyContext = doc.getString("busyContext").orEmpty(),

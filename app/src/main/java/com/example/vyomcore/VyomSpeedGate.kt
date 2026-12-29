@@ -18,8 +18,16 @@ object VyomSpeedGate {
     private val WHITESPACE = Regex("\\s+")
 
     private val COMPOUND_CONNECTORS = listOf(
-        " and ", " aur ", " phir ", " fir ", " then ", " after ", " uske baad ",
+        " and ", " aur ", " phir ", " fir ", " then ", " after ", " uske baad ", " ke baad ",
+        " also ", " plus ", " bhi ",
         " to ", " ke liye ", " karke ", " kar ke ", " pe ", " par ", " mein ", " me ",
+        ",", ";", "&", "+", "->",
+    )
+
+    private val PURE_COMPOUND_TASK_CONNECTORS = listOf(
+        " and ", " aur ", " phir ", " fir ", " then ", " after ", " uske baad ", " ke baad ",
+        " saath me ", " saath mein ", " sath me ", " sath mein ",
+        " also ", " plus ", " bhi ", " karke ", " kar ke ", " ke liye ",
         ",", ";", "&", "+", "->",
     )
 
@@ -51,6 +59,9 @@ object VyomSpeedGate {
     private val NON_CHAT_HINTS = listOf(
         "open", "khol", "launch", "start", "reminder", "alarm", "file", "pdf", "dhund",
         "find", "setting", "wifi", "bluetooth", "volume", "brightness", "battery",
+        "flashlight", "torch", "camera", "mute", "unmute", "silent", "dnd", "hotspot",
+        "airplane", "timer", "screenshot", "home", "back", "recent", "lock", "sleep",
+        "pause", "resume", "next", "previous", "skip", "song", "music", "play", "ring",
         "delete", "hata", "remove", "erase", "uninstall", "send", "bhej", "message", "msg",
         "call", "pay", "payment", "transfer", "upi", "research", "compare", "source",
         "sources", "detail", "plan", "code", "script", "step", "multi", "agent",
@@ -63,6 +74,18 @@ object VyomSpeedGate {
         "kaisa hai", "kaise ho", "kya haal", "good morning", "good evening",
         "good night", "thanks", "thank you", "shukriya", "bye", "ok", "okay", "theek hai",
     )
+
+    /**
+     * Returns true when the utterance combines a built-in command with any extra task/clause
+     * (e.g., "flashlight on aur weather batao", "open youtube and search coding").
+     * Compound utterances must ALWAYS go through API-1 Router.
+     */
+    fun hasCompoundTask(rawMessage: String): Boolean {
+        val clean = rawMessage.trim()
+        if (clean.isEmpty()) return false
+        val padded = " ${clean.lowercase(Locale.US).replace(WHITESPACE, " ")} "
+        return PURE_COMPOUND_TASK_CONNECTORS.any { padded.contains(it) }
+    }
 
     fun tryFastRoute(rawMessage: String): RouteDecision? {
         val clean = rawMessage.trim()

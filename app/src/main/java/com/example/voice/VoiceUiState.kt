@@ -158,10 +158,9 @@ data class JarvisSettings(
     val genericAppSearchMacroEnabled: Boolean = true,
     val macroStepTimeout: MacroStepTimeoutPreset = MacroStepTimeoutPreset.NORMAL,
     val customAppMacros: List<CustomAppMacro> = emptyList(),
-    val apiEngineMode: ApiEngineMode = ApiEngineMode.AUTO_PREFER_KEY,
-    val selectedTextModelId: String = "",
     val selectedAudioModelId: String = "",
     val selectedTranscriptionModelId: String = "",
+    val projectSlotModels: Map<com.example.vyomcore.VyomApiProjectSlot, String> = emptyMap(),
     val activeVoiceName: String = "Puck",
     val favoriteVoices: Set<String> = emptySet(),
     val selectedOfflineVoiceId: String = "",
@@ -219,19 +218,36 @@ data class JarvisSettings(
     val universalVisionAgentBlockedPackages: Set<String> = DEFAULT_BLOCKED_SENSITIVE_PACKAGES,
 ) {
     fun selectedModelForSlot(slot: ModelWorkSlot): String = when (slot) {
-        ModelWorkSlot.TEXT -> selectedTextModelId
         ModelWorkSlot.AUDIO -> selectedAudioModelId
         ModelWorkSlot.TRANSCRIPTION -> selectedTranscriptionModelId
     }
 
     fun withModelForSlot(slot: ModelWorkSlot, modelId: String): JarvisSettings = when (slot) {
-        ModelWorkSlot.TEXT -> copy(selectedTextModelId = modelId)
         ModelWorkSlot.AUDIO -> copy(selectedAudioModelId = modelId)
         ModelWorkSlot.TRANSCRIPTION -> copy(selectedTranscriptionModelId = modelId)
     }
 
     fun allSlotSelections(): Map<ModelWorkSlot, String> =
         ModelWorkSlot.entries.associateWith { selectedModelForSlot(it) }
+
+    fun selectedModelForProjectSlot(slot: com.example.vyomcore.VyomApiProjectSlot): String =
+        projectSlotModels[slot].orEmpty()
+
+    fun withModelForProjectSlot(
+        slot: com.example.vyomcore.VyomApiProjectSlot,
+        modelId: String,
+    ): JarvisSettings {
+        val updated = LinkedHashMap(projectSlotModels)
+        if (modelId.isBlank()) {
+            updated.remove(slot)
+        } else {
+            updated[slot] = modelId
+        }
+        return copy(projectSlotModels = updated)
+    }
+
+    fun allProjectSlotSelections(): Map<com.example.vyomcore.VyomApiProjectSlot, String> =
+        com.example.vyomcore.VyomApiProjectSlot.entries.associateWith { selectedModelForProjectSlot(it) }
 }
 
 val DEFAULT_BLOCKED_SENSITIVE_PACKAGES: Set<String> = setOf(
@@ -303,12 +319,10 @@ data class VoiceUiState(
     val pendingPlayStoreApp: String? = null,
     val macroRunning: Boolean = false,
     val macroProgressBanner: String = "",
-    val hasCustomApiKey: Boolean = false,
-    val maskedApiKeyPreview: String = "",
     val projectApiKeyPreviews: Map<com.example.vyomcore.VyomApiProjectSlot, String> = emptyMap(),
-    val apiKeyTestStatus: ApiKeyTestStatus = ApiKeyTestStatus.Unset,
     val availableGeminiModels: List<GeminiAvailableModel> = emptyList(),
     val slotSelectionNotices: Map<ModelWorkSlot, String> = emptyMap(),
+    val projectSlotModelNotices: Map<com.example.vyomcore.VyomApiProjectSlot, String> = emptyMap(),
     val modelsRefreshLoading: Boolean = false,
     val modelsRefreshError: String? = null,
     val modelsLastRefreshedMillis: Long = 0L,

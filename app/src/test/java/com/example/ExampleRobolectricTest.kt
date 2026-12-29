@@ -1962,37 +1962,22 @@ class ExampleRobolectricTest {
         assertEquals("AIza••••7890", com.example.voice.GeminiApiKeyHelper.maskForDisplay(clean))
         assertEquals("••••ab", com.example.voice.GeminiApiKeyHelper.maskForDisplay("1234ab"))
 
-        val autoNoKey = com.example.voice.GeminiApiKeyHelper.resolveEngine(
-            com.example.voice.ApiEngineMode.AUTO_PREFER_KEY,
-            hasCustomKey = false,
+        assertEquals("KEY REQ", com.example.voice.GeminiApiKeyHelper.fiveProjectBadge(emptyMap()))
+        assertEquals(
+            "2/5 KEYS",
+            com.example.voice.GeminiApiKeyHelper.fiveProjectBadge(
+                mapOf(
+                    com.example.vyomcore.VyomApiProjectSlot.ROUTER to "AIza••••1111",
+                    com.example.vyomcore.VyomApiProjectSlot.CHAT to "AIza••••2222",
+                ),
+            ),
         )
-        assertFalse(autoNoKey.useCustomKey)
-        assertEquals(null, autoNoKey.errorMessage)
-
-        val autoWithKey = com.example.voice.GeminiApiKeyHelper.resolveEngine(
-            com.example.voice.ApiEngineMode.AUTO_PREFER_KEY,
-            hasCustomKey = true,
+        assertEquals(
+            "5/5 KEYS",
+            com.example.voice.GeminiApiKeyHelper.fiveProjectBadge(
+                com.example.vyomcore.VyomApiProjectSlot.entries.associateWith { "AIza••••1234" },
+            ),
         )
-        assertTrue(autoWithKey.useCustomKey)
-        assertEquals(null, autoWithKey.errorMessage)
-
-        val builtInWithKey = com.example.voice.GeminiApiKeyHelper.resolveEngine(
-            com.example.voice.ApiEngineMode.BUILTIN_ONLY,
-            hasCustomKey = true,
-        )
-        assertFalse(builtInWithKey.useCustomKey)
-
-        val strictNoKey = com.example.voice.GeminiApiKeyHelper.resolveEngine(
-            com.example.voice.ApiEngineMode.CUSTOM_KEY_ONLY,
-            hasCustomKey = false,
-        )
-        assertFalse(strictNoKey.useCustomKey)
-        assertTrue(strictNoKey.errorMessage?.contains("Strict API Key mode") == true)
-
-        assertEquals("BUILT-IN", com.example.voice.GeminiApiKeyHelper.engineBadge(com.example.voice.ApiEngineMode.AUTO_PREFER_KEY, false))
-        assertEquals("MY KEY", com.example.voice.GeminiApiKeyHelper.engineBadge(com.example.voice.ApiEngineMode.AUTO_PREFER_KEY, true))
-        assertEquals("KEY REQ", com.example.voice.GeminiApiKeyHelper.engineBadge(com.example.voice.ApiEngineMode.CUSTOM_KEY_ONLY, false))
-        assertEquals("KEY ONLY", com.example.voice.GeminiApiKeyHelper.engineBadge(com.example.voice.ApiEngineMode.CUSTOM_KEY_ONLY, true))
 
         assertTrue(com.example.voice.GeminiApiKeyHelper.mapHttpFailure(400, "API_KEY_INVALID").contains("Invalid Gemini API key"))
         assertTrue(com.example.voice.GeminiApiKeyHelper.mapHttpFailure(403, null).contains("403"))
@@ -2124,19 +2109,16 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `viewModel persists apiEngineMode and expanded gemini voiceStyle`() {
+    fun `viewModel persists expanded gemini voiceStyle`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = VoiceEngineViewModel(app)
 
-        vm.setApiEngineMode(com.example.voice.ApiEngineMode.CUSTOM_KEY_ONLY)
         vm.setVoiceStyle(VoiceStylePreset.AOEDE_BREEZY)
 
         val recreated = VoiceEngineViewModel(app)
-        assertEquals(com.example.voice.ApiEngineMode.CUSTOM_KEY_ONLY, recreated.uiState.value.settings.apiEngineMode)
         assertEquals(VoiceStylePreset.AOEDE_BREEZY, recreated.uiState.value.settings.voiceStyle)
 
         // Cleanup
-        recreated.setApiEngineMode(com.example.voice.ApiEngineMode.AUTO_PREFER_KEY)
         recreated.setVoiceStyle(VoiceStylePreset.US_CRISP)
     }
 
@@ -2183,7 +2165,7 @@ class ExampleRobolectricTest {
         assertEquals(3, parsed.size)
         assertEquals(
             listOf("gemini-2.5-flash-lite", "gemini-2.5-pro"),
-            com.example.voice.GeminiModelSelector.modelsForSlot(parsed, com.example.voice.ModelWorkSlot.TEXT).map { it.id },
+            com.example.voice.GeminiModelSelector.textCapableModels(parsed).map { it.id },
         )
         assertEquals(
             listOf("gemini-2.5-flash-preview-tts"),
@@ -2263,16 +2245,13 @@ class ExampleRobolectricTest {
             com.example.voice.GeminiAvailableModel("text-model-b", "Text Model B", supportedMethods = listOf("generateContent")),
             com.example.voice.GeminiAvailableModel("image-model-x", "Image Model X", supportedMethods = listOf("predict")),
         )
-        // Missing/stale model returns null rather than silently substituting another model.
-        assertEquals(
-            null,
-            com.example.voice.ModelEscalationPolicy.resolveCustomModels(
-                configuredText = "missing-model",
-                available = available,
-            ),
+        val fallbackPlan = com.example.voice.ModelEscalationPolicy.resolveCustomModels(
+            configuredModelId = "missing-model",
+            available = available,
         )
+        assertEquals("text-model-a", fallbackPlan?.textModel)
         val plan = com.example.voice.ModelEscalationPolicy.resolveCustomModels(
-            configuredText = "text-model-a",
+            configuredModelId = "text-model-a",
             available = available,
         )
         assertEquals("text-model-a", plan?.textModel)
@@ -2290,14 +2269,14 @@ class ExampleRobolectricTest {
         prefs.edit().putString("ai_available_gemini_models_json", com.example.voice.GeminiModelSelector.encodeModelsJson(cached)).apply()
 
         val vm = VoiceEngineViewModel(app)
-        vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "text-one")
+        vm.setSelectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.CHAT, "text-one")
         vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.AUDIO, "audio-tts-one")
 
         val recreated = VoiceEngineViewModel(app)
-        assertEquals("text-one", recreated.uiState.value.settings.selectedTextModelId)
+        assertEquals("text-one", recreated.uiState.value.settings.selectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.CHAT))
         assertEquals("audio-tts-one", recreated.uiState.value.settings.selectedAudioModelId)
 
-        recreated.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "")
+        recreated.setSelectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.CHAT, "")
         recreated.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.AUDIO, "")
         prefs.edit().remove("ai_available_gemini_models_json").apply()
     }

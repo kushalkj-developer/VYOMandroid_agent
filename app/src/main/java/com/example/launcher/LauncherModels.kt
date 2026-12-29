@@ -1,0 +1,469 @@
+package com.example.launcher
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Calendar
+import java.util.Locale
+
+enum class HomeLayoutPreset(val displayName: String, val shortBadge: String, val subtitle: String) {
+    ORBITAL_GRAVITY(
+        displayName = "Orbital Gravity",
+        shortBadge = "ORBIT",
+        subtitle = "Curving frosted capsules orbiting a live 3D VYOM Orb",
+    ),
+    NEURAL_BLADE(
+        displayName = "Neural Blade",
+        shortBadge = "BLADE",
+        subtitle = "Precision telemetry spine, angled blades & thumb-arc Orb",
+    ),
+    CHRONO_HORIZON(
+        displayName = "Chrono Horizon",
+        shortBadge = "CHRONO",
+        subtitle = "Circadian sky ribbon, routine stream & Horizon Orb",
+    ),
+    ZENITH_MONOLITH(
+        displayName = "Zenith Monolith",
+        shortBadge = "ZENITH",
+        subtitle = "Architectural smoked obsidian slab & pure focus typography",
+    ),
+    TESSERACT_SPATIAL(
+        displayName = "Tesseract Vault",
+        shortBadge = "SPATIAL",
+        subtitle = "3D perspective cube faces: Widgets · Orb Core · Vault Shield",
+    ),
+    CLASSIC_GRID(
+        displayName = "Classic Grid",
+        shortBadge = "GRID",
+        subtitle = "Swipeable icon pages, folders & persistent bottom dock",
+    ),
+}
+
+enum class AppDrawerMode(val displayName: String, val subtitle: String) {
+    COMMAND_DECK(
+        displayName = "Command Deck",
+        subtitle = "Glass categories, magnetic A–Z scrub rail & AI command bar",
+    ),
+    RADIAL_THUMB(
+        displayName = "Radial Wheel",
+        subtitle = "One-handed polar arc swept ergonomically around your thumb",
+    ),
+    TYPOGRAPHIC_GLASS(
+        displayName = "Glass List",
+        subtitle = "Bold zero-icon editorial blades with live unread badges",
+    ),
+    SWIPE_UP_GRID(
+        displayName = "Instant Grid",
+        subtitle = "Swipe-up app grid with fuzzy search",
+    ),
+    ALPHA_CATEGORIES(
+        displayName = "A–Z & Tabs",
+        subtitle = "Alphabet scrub rail & smart category tabs",
+    ),
+}
+
+enum class LauncherClockStyle(val displayName: String) {
+    HOLOGRAPHIC_CURVE("Holographic Curve"),
+    TELEMETRY_MONO("Telemetry Mono"),
+    ARCHITECTURAL_SANS("Architectural Sans"),
+}
+
+enum class AppCategory(val label: String) {
+    ALL("All"),
+    STUDY_WORK("Study & Work"),
+    SOCIAL("Social"),
+    MEDIA("Media"),
+    TOOLS("Tools"),
+    GAMES("Games"),
+    SYSTEM("System"),
+}
+
+enum class LauncherGestureSlot(val displayName: String) {
+    SWIPE_UP("Swipe Up"),
+    SWIPE_DOWN("Swipe Down"),
+    DOUBLE_TAP("Double Tap"),
+    SWIPE_LEFT("Swipe Left"),
+    SWIPE_RIGHT("Swipe Right"),
+}
+
+enum class LauncherGestureAction(val label: String) {
+    NONE("None"),
+    OPEN_DRAWER("Open App Drawer"),
+    OPEN_SEARCH("Open App Search"),
+    OPEN_VOICE_ORB("Launch Voice Orb"),
+    EXPAND_NOTIFICATIONS("Expand Notifications"),
+    LOCK_SCREEN("Lock Screen"),
+    OPEN_HIDDEN_VAULT("Open Hidden Vault"),
+    OPEN_SETTINGS("Open Launcher Settings"),
+    OPEN_STUDY_GUARD("Open Study Guard"),
+}
+
+enum class UsageBucket {
+    MORNING,    // 05:00 – 11:59
+    AFTERNOON,  // 12:00 – 16:59
+    EVENING,    // 17:00 – 21:59
+    NIGHT;      // 22:00 – 04:59
+
+    companion object {
+        fun current(calendar: Calendar = Calendar.getInstance()): UsageBucket =
+            fromHour(calendar.get(Calendar.HOUR_OF_DAY))
+
+        fun fromHour(hourOfDay: Int): UsageBucket = when (hourOfDay) {
+            in 5..11 -> MORNING
+            in 12..16 -> AFTERNOON
+            in 17..21 -> EVENING
+            else -> NIGHT
+        }
+    }
+}
+
+data class LauncherAppEntry(
+    val packageName: String,
+    val activityClassName: String,
+    val label: String,
+    val customLabel: String = "",
+    val category: AppCategory = AppCategory.TOOLS,
+    val isHidden: Boolean = false,
+    val isPinned: Boolean = false,
+    val isDock: Boolean = false,
+    val isDistracting: Boolean = false,
+    val installTimeMillis: Long = 0L,
+    val isSystemApp: Boolean = false,
+) {
+    val displayLabel: String
+        get() = customLabel.trim().ifEmpty { label }
+
+    val sortLetter: String
+        get() {
+            val first = displayLabel.trim().firstOrNull()?.uppercaseChar() ?: '#'
+            return if (first in 'A'..'Z') first.toString() else "#"
+        }
+}
+
+data class LauncherFolder(
+    val id: String,
+    val title: String,
+    val packageNames: List<String> = emptyList(),
+)
+
+data class LauncherIconPackInfo(
+    val packageName: String,
+    val label: String,
+)
+
+data class LauncherConfig(
+    val layoutPreset: HomeLayoutPreset = HomeLayoutPreset.ORBITAL_GRAVITY,
+    val drawerMode: AppDrawerMode = AppDrawerMode.COMMAND_DECK,
+    val clockStyle: LauncherClockStyle = LauncherClockStyle.HOLOGRAPHIC_CURVE,
+    val gyroDepthMultiplier: Float = 1.0f,
+    val glassOpacity: Float = 0.68f,
+    val portalAnimationsEnabled: Boolean = true,
+    val leftHandedMode: Boolean = false,
+    val gridColumns: Int = 4,
+    val gridRows: Int = 5,
+    val dockCapacity: Int = 5,
+    val showLabels: Boolean = true,
+    val iconScale: Float = 1.0f,
+    val wallpaperDimPercent: Int = 52,
+    val wallpaperBlurDp: Int = 0,
+    val customWallpaperUri: String = "",
+    val searchBarAtBottom: Boolean = true,
+    val autoOpenSearchKeyboard: Boolean = false,
+    val selectedIconPackPackage: String = "",
+    val showNotificationDots: Boolean = true,
+    val showUnreadCounts: Boolean = true,
+    val showAiSuggestions: Boolean = true,
+    val focusShieldEnabled: Boolean = true,
+    val vaultBiometricEnabled: Boolean = true,
+    val vaultSecretPhrase: String = "vault",
+    val gestures: Map<LauncherGestureSlot, LauncherGestureAction> = defaultGestures(),
+) {
+    fun actionFor(slot: LauncherGestureSlot): LauncherGestureAction =
+        gestures[slot] ?: defaultGestures()[slot] ?: LauncherGestureAction.NONE
+
+    companion object {
+        fun defaultGestures(): Map<LauncherGestureSlot, LauncherGestureAction> = linkedMapOf(
+            LauncherGestureSlot.SWIPE_UP to LauncherGestureAction.OPEN_DRAWER,
+            LauncherGestureSlot.SWIPE_DOWN to LauncherGestureAction.EXPAND_NOTIFICATIONS,
+            LauncherGestureSlot.DOUBLE_TAP to LauncherGestureAction.LOCK_SCREEN,
+            LauncherGestureSlot.SWIPE_LEFT to LauncherGestureAction.OPEN_STUDY_GUARD,
+            LauncherGestureSlot.SWIPE_RIGHT to LauncherGestureAction.OPEN_VOICE_ORB,
+        )
+    }
+}
+
+data class AppUsageStat(
+    val lastLaunchMillis: Long = 0L,
+    val totalCount: Int = 0,
+    val bucketCounts: Map<UsageBucket, Int> = emptyMap(),
+) {
+    fun scoreFor(bucket: UsageBucket, nowMillis: Long): Double {
+        val bucketCount = bucketCounts[bucket] ?: 0
+        val hoursSinceLast = if (lastLaunchMillis > 0L) {
+            ((nowMillis - lastLaunchMillis).coerceAtLeast(0L)).toDouble() / 3_600_000.0
+        } else {
+            999.0
+        }
+        val recencyBoost = 10.0 / (1.0 + hoursSinceLast * 0.25)
+        return bucketCount * 3.0 + totalCount * 0.35 + recencyBoost
+    }
+}
+
+object LauncherSuggestionScorer {
+    fun rankApps(
+        apps: List<LauncherAppEntry>,
+        stats: Map<String, AppUsageStat>,
+        currentBucket: UsageBucket,
+        nowMillis: Long,
+        limit: Int = 5,
+        focusActive: Boolean = false,
+        focusShieldEnabled: Boolean = true,
+    ): List<LauncherAppEntry> {
+        if (apps.isEmpty()) return emptyList()
+        val eligible = apps.filter { app ->
+            !app.isHidden && !(focusActive && focusShieldEnabled && app.isDistracting)
+        }
+        val scored = eligible.mapNotNull { app ->
+            val st = stats[app.packageName] ?: return@mapNotNull null
+            if (st.totalCount <= 0) return@mapNotNull null
+            app to st.scoreFor(currentBucket, nowMillis)
+        }.sortedByDescending { it.second }
+            .map { it.first }
+        return if (scored.size >= limit) {
+            scored.take(limit)
+        } else {
+            val used = scored.map { it.packageName }.toSet()
+            val fallback = eligible.filter { it.isPinned || it.isDock }
+                .filterNot { it.packageName in used }
+            (scored + fallback).take(limit)
+        }
+    }
+}
+
+data class LauncherBackupPayload(
+    val schemaVersion: Int = 1,
+    val config: LauncherConfig,
+    val pinnedPackages: List<String>,
+    val dockPackages: List<String>,
+    val hiddenPackages: Set<String>,
+    val customLabels: Map<String, String>,
+    val customCategories: Map<String, AppCategory>,
+    val folders: List<LauncherFolder>,
+)
+
+object LauncherBackupCodec {
+    fun encodeConfig(config: LauncherConfig): JSONObject = JSONObject().apply {
+        put("layoutPreset", config.layoutPreset.name)
+        put("drawerMode", config.drawerMode.name)
+        put("clockStyle", config.clockStyle.name)
+        put("gyroDepthMultiplier", config.gyroDepthMultiplier.coerceIn(0f, 1.8f).toDouble())
+        put("glassOpacity", config.glassOpacity.coerceIn(0.30f, 0.95f).toDouble())
+        put("portalAnimationsEnabled", config.portalAnimationsEnabled)
+        put("leftHandedMode", config.leftHandedMode)
+        put("gridColumns", config.gridColumns.coerceIn(3, 6))
+        put("gridRows", config.gridRows.coerceIn(4, 7))
+        put("dockCapacity", config.dockCapacity.coerceIn(3, 5))
+        put("showLabels", config.showLabels)
+        put("iconScale", config.iconScale.coerceIn(0.75f, 1.35f).toDouble())
+        put("wallpaperDimPercent", config.wallpaperDimPercent.coerceIn(0, 90))
+        put("wallpaperBlurDp", config.wallpaperBlurDp.coerceIn(0, 24))
+        put("customWallpaperUri", config.customWallpaperUri)
+        put("searchBarAtBottom", config.searchBarAtBottom)
+        put("autoOpenSearchKeyboard", config.autoOpenSearchKeyboard)
+        put("selectedIconPackPackage", config.selectedIconPackPackage)
+        put("showNotificationDots", config.showNotificationDots)
+        put("showUnreadCounts", config.showUnreadCounts)
+        put("showAiSuggestions", config.showAiSuggestions)
+        put("focusShieldEnabled", config.focusShieldEnabled)
+        put("vaultBiometricEnabled", config.vaultBiometricEnabled)
+        put("vaultSecretPhrase", config.vaultSecretPhrase.trim().ifEmpty { "vault" })
+        put("gestures", JSONObject().apply {
+            LauncherGestureSlot.entries.forEach { slot ->
+                put(slot.name, config.actionFor(slot).name)
+            }
+        })
+    }
+
+    fun decodeLayoutPreset(raw: String?): HomeLayoutPreset = when (raw?.trim()) {
+        "MINIMAL_AI" -> HomeLayoutPreset.ORBITAL_GRAVITY
+        "TEXT_LIST" -> HomeLayoutPreset.ZENITH_MONOLITH
+        "HYBRID_DASHBOARD" -> HomeLayoutPreset.TESSERACT_SPATIAL
+        else -> runCatching { HomeLayoutPreset.valueOf(raw.orEmpty()) }
+            .getOrDefault(HomeLayoutPreset.ORBITAL_GRAVITY)
+    }
+
+    fun decodeDrawerMode(raw: String?): AppDrawerMode = when (raw?.trim()) {
+        "VOICE_COMMAND_GRID" -> AppDrawerMode.COMMAND_DECK
+        else -> runCatching { AppDrawerMode.valueOf(raw.orEmpty()) }
+            .getOrDefault(AppDrawerMode.COMMAND_DECK)
+    }
+
+    fun decodeConfig(obj: JSONObject?): LauncherConfig {
+        if (obj == null) return LauncherConfig()
+        val defaults = LauncherConfig.defaultGestures()
+        val gObj = obj.optJSONObject("gestures")
+        val gestures = LauncherGestureSlot.entries.associateWith { slot ->
+            val raw = gObj?.optString(slot.name).orEmpty()
+            runCatching { LauncherGestureAction.valueOf(raw) }.getOrNull()
+                ?: defaults[slot]
+                ?: LauncherGestureAction.NONE
+        }
+        return LauncherConfig(
+            layoutPreset = decodeLayoutPreset(obj.optString("layoutPreset", HomeLayoutPreset.ORBITAL_GRAVITY.name)),
+            drawerMode = decodeDrawerMode(obj.optString("drawerMode", AppDrawerMode.COMMAND_DECK.name)),
+            clockStyle = runCatching {
+                LauncherClockStyle.valueOf(obj.optString("clockStyle", LauncherClockStyle.HOLOGRAPHIC_CURVE.name))
+            }.getOrDefault(LauncherClockStyle.HOLOGRAPHIC_CURVE),
+            gyroDepthMultiplier = obj.optDouble("gyroDepthMultiplier", 1.0).toFloat().coerceIn(0f, 1.8f),
+            glassOpacity = obj.optDouble("glassOpacity", 0.68).toFloat().coerceIn(0.30f, 0.95f),
+            portalAnimationsEnabled = obj.optBoolean("portalAnimationsEnabled", true),
+            leftHandedMode = obj.optBoolean("leftHandedMode", false),
+            gridColumns = obj.optInt("gridColumns", 4).coerceIn(3, 6),
+            gridRows = obj.optInt("gridRows", 5).coerceIn(4, 7),
+            dockCapacity = obj.optInt("dockCapacity", 5).coerceIn(3, 5),
+            showLabels = obj.optBoolean("showLabels", true),
+            iconScale = obj.optDouble("iconScale", 1.0).toFloat().coerceIn(0.75f, 1.35f),
+            wallpaperDimPercent = obj.optInt("wallpaperDimPercent", 52).coerceIn(0, 90),
+            wallpaperBlurDp = obj.optInt("wallpaperBlurDp", 0).coerceIn(0, 24),
+            customWallpaperUri = obj.optString("customWallpaperUri", ""),
+            searchBarAtBottom = obj.optBoolean("searchBarAtBottom", true),
+            autoOpenSearchKeyboard = obj.optBoolean("autoOpenSearchKeyboard", false),
+            selectedIconPackPackage = obj.optString("selectedIconPackPackage", ""),
+            showNotificationDots = obj.optBoolean("showNotificationDots", true),
+            showUnreadCounts = obj.optBoolean("showUnreadCounts", true),
+            showAiSuggestions = obj.optBoolean("showAiSuggestions", true),
+            focusShieldEnabled = obj.optBoolean("focusShieldEnabled", true),
+            vaultBiometricEnabled = obj.optBoolean("vaultBiometricEnabled", true),
+            vaultSecretPhrase = obj.optString("vaultSecretPhrase", "vault").trim().ifEmpty { "vault" },
+            gestures = gestures,
+        )
+    }
+
+    fun encodeBackup(payload: LauncherBackupPayload): String = JSONObject().apply {
+        put("schemaVersion", payload.schemaVersion)
+        put("config", encodeConfig(payload.config))
+        put("pinnedPackages", JSONArray(payload.pinnedPackages))
+        put("dockPackages", JSONArray(payload.dockPackages))
+        put("hiddenPackages", JSONArray(payload.hiddenPackages.sorted()))
+        put("customLabels", JSONObject().apply {
+            payload.customLabels.forEach { (k, v) -> put(k, v) }
+        })
+        put("customCategories", JSONObject().apply {
+            payload.customCategories.forEach { (k, v) -> put(k, v.name) }
+        })
+        put("folders", JSONArray().apply {
+            payload.folders.forEach { folder ->
+                put(JSONObject().apply {
+                    put("id", folder.id)
+                    put("title", folder.title)
+                    put("packageNames", JSONArray(folder.packageNames))
+                })
+            }
+        })
+    }.toString(2)
+
+    fun decodeBackup(rawJson: String): LauncherBackupPayload? = runCatching {
+        val root = JSONObject(rawJson)
+        val config = decodeConfig(root.optJSONObject("config"))
+        val pinned = readStringList(root.optJSONArray("pinnedPackages"))
+        val dock = readStringList(root.optJSONArray("dockPackages"))
+        val hidden = readStringList(root.optJSONArray("hiddenPackages")).toSet()
+        val labelsObj = root.optJSONObject("customLabels")
+        val labels = buildMap {
+            labelsObj?.keys()?.forEach { key ->
+                val value = labelsObj.optString(key).trim()
+                if (value.isNotEmpty()) put(key, value)
+            }
+        }
+        val catsObj = root.optJSONObject("customCategories")
+        val categories = buildMap {
+            catsObj?.keys()?.forEach { key ->
+                val value = runCatching { AppCategory.valueOf(catsObj.optString(key)) }.getOrNull()
+                if (value != null && value != AppCategory.ALL) put(key, value)
+            }
+        }
+        val foldersArr = root.optJSONArray("folders")
+        val folders = buildList {
+            if (foldersArr != null) {
+                for (i in 0 until foldersArr.length()) {
+                    val obj = foldersArr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim().ifEmpty { "folder_$i" }
+                    val title = obj.optString("title").trim().ifEmpty { "Folder" }
+                    add(LauncherFolder(id = id, title = title, packageNames = readStringList(obj.optJSONArray("packageNames"))))
+                }
+            }
+        }
+        LauncherBackupPayload(
+            schemaVersion = root.optInt("schemaVersion", 1),
+            config = config,
+            pinnedPackages = pinned,
+            dockPackages = dock,
+            hiddenPackages = hidden,
+            customLabels = labels,
+            customCategories = categories,
+            folders = folders,
+        )
+    }.getOrNull()
+
+    fun encodeUsageStats(stats: Map<String, AppUsageStat>): String = JSONObject().apply {
+        stats.forEach { (pkg, stat) ->
+            put(pkg, JSONObject().apply {
+                put("last", stat.lastLaunchMillis)
+                put("total", stat.totalCount)
+                put("buckets", JSONObject().apply {
+                    stat.bucketCounts.forEach { (b, count) -> put(b.name, count) }
+                })
+            })
+        }
+    }.toString()
+
+    fun decodeUsageStats(rawJson: String?): Map<String, AppUsageStat> {
+        if (rawJson.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(rawJson)
+            buildMap {
+                root.keys().forEach { pkg ->
+                    val obj = root.optJSONObject(pkg) ?: return@forEach
+                    val bObj = obj.optJSONObject("buckets")
+                    val buckets = buildMap {
+                        bObj?.keys()?.forEach { name ->
+                            val b = runCatching { UsageBucket.valueOf(name) }.getOrNull() ?: return@forEach
+                            put(b, bObj.optInt(name, 0).coerceAtLeast(0))
+                        }
+                    }
+                    put(
+                        pkg,
+                        AppUsageStat(
+                            lastLaunchMillis = obj.optLong("last", 0L),
+                            totalCount = obj.optInt("total", 0).coerceAtLeast(0),
+                            bucketCounts = buckets,
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun fuzzyMatches(query: String, candidate: String): Boolean {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.isEmpty()) return true
+        val c = candidate.lowercase(Locale.US)
+        if (c.contains(q)) return true
+        var qi = 0
+        for (ch in c) {
+            if (ch == q[qi]) {
+                qi++
+                if (qi == q.length) return true
+            }
+        }
+        return false
+    }
+
+    private fun readStringList(arr: JSONArray?): List<String> = buildList {
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i).trim()
+                if (item.isNotEmpty()) add(item)
+            }
+        }
+    }
+}

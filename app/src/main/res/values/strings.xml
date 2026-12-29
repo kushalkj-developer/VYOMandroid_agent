@@ -665,10 +665,7 @@
     <string name="home_macro_abort_btn">ABORT</string>
 
     <string name="branch_api_engine_title">Gemini API &amp; Engine</string>
-    <string name="branch_api_engine_desc">Manual Gemini API key, engine routing &amp; encrypted on-device storage</string>
-    <string name="api_engine_section_mode">AI Engine Routing</string>
-    <string name="api_engine_mode_desc">Choose whether VYOM uses your personal Gemini API key, the built-in AI, or strictly requires your key.</string>
-    <string name="api_engine_section_key">Personal Gemini API Key</string>
+    <string name="branch_api_engine_desc">5-Project Gemini API keys (API-1..API-5), per-slot model picker &amp; encrypted storage</string>
     <string name="api_engine_section_five_projects">5-Project API Keys</string>
     <string name="api_engine_five_projects_title">Create 5 Separate Projects</string>
     <string name="api_engine_five_projects_desc">Make 5 separate projects in Google AI Studio and paste each project\'s Gemini API key in its own box below. Keys stay encrypted on this device and never sync to cloud.</string>
@@ -677,36 +674,25 @@
     <string name="api_engine_project_key_hint">Paste %1$s key (AIza…)</string>
     <string name="api_engine_project_save">Save</string>
     <string name="api_engine_project_clear">Clear</string>
-    <string name="api_engine_key_desc">Optional. Stored encrypted inside Android Keystore on this device and sent only in HTTPS headers to Google Gemini.</string>
-    <string name="api_engine_key_label">Gemini API Key</string>
-    <string name="api_engine_key_hint">Paste key (AIza…)</string>
-    <string name="api_engine_saved_label">Saved key: %1$s</string>
-    <string name="api_engine_no_key_saved">No custom key saved — using built-in AI when allowed.</string>
+    <string name="api_engine_project_model_label">Model (Default: %1$s)</string>
+    <string name="api_engine_project_model_use_default">Use slot default (%1$s)</string>
+    <string name="api_engine_project_model_auto_prefix">Auto default: %1$s</string>
+    <string name="api_engine_project_model_unresolved">Default not in list — choose a model</string>
+    <string name="api_engine_project_model_fetch_first">Tap Refresh Models above to load model list</string>
     <string name="api_engine_show_key_cd">Show API key</string>
     <string name="api_engine_hide_key_cd">Hide API key</string>
-    <string name="api_engine_save_btn">Save Key</string>
-    <string name="api_engine_test_btn">Test Connection</string>
-    <string name="api_engine_testing_btn">Testing…</string>
-    <string name="api_engine_clear_btn">Clear Key</string>
-    <string name="api_engine_status_unset">NO CUSTOM KEY</string>
-    <string name="api_engine_status_ready">SAVED · UNTESTED</string>
-    <string name="api_engine_status_testing">VERIFYING…</string>
-    <string name="api_engine_status_valid">VERIFIED</string>
-    <string name="api_engine_status_error">CHECK KEY</string>
-    <string name="api_engine_multivoice_note">All 30 Gemini prebuilt voices work with both your personal API key and the built-in AI engine.</string>
-    <string name="api_engine_privacy_note">Never logged, never included in transcripts or desktop sync, and cleared instantly when you tap Clear Key.</string>
-    <string name="api_engine_section_models">Model Assignment by Task Type</string>
-    <string name="api_engine_models_title">API Model Slots</string>
+    <string name="api_engine_multivoice_note">All 30 Gemini prebuilt voices work with your configured 5-Project Gemini API keys.</string>
+    <string name="api_engine_privacy_note">Never logged, never included in transcripts or desktop sync, and cleared instantly when you tap Clear.</string>
+    <string name="api_engine_section_models">Audio &amp; Transcription Models</string>
+    <string name="api_engine_models_title">Media Model Slots</string>
     <string name="api_engine_models_desc">Models are loaded directly from your API model list and filtered strictly by capability. Each slot saves independently and falls back only within its own type.</string>
     <string name="api_engine_refresh_models_btn">Refresh Models</string>
     <string name="api_engine_refreshing_models_btn">Refreshing…</string>
-    <string name="api_engine_slot_text_label">Text</string>
-    <string name="api_engine_slot_text_desc">Chat, reasoning, coding, summaries &amp; intent routing</string>
     <string name="api_engine_slot_audio_label">Audio</string>
     <string name="api_engine_slot_audio_desc">Neural speech synthesis &amp; native audio output</string>
     <string name="api_engine_slot_transcription_label">Transcription</string>
     <string name="api_engine_slot_transcription_desc">Speech-to-text &amp; audio transcription</string>
-    <string name="api_engine_models_empty">Save or enter a Gemini API key and tap Refresh Models to load your API model list.</string>
+    <string name="api_engine_models_empty">Save at least one 5-Project API key (API-1 to API-5) and tap Refresh Models to load your API model list.</string>
     <string name="api_engine_model_unselected">Not selected — choose from API list</string>
     <string name="api_engine_slot_no_capable_models">No %1$s models were returned by the API for this key.</string>
     <string name="api_engine_slot_clear_selection">Clear selection</string>
@@ -716,11 +702,11 @@
     <string name="reply_copy_code">Copy</string>
     <string name="reply_code_copied">Copied</string>
     <string name="reply_copy_code_cd">Copy code block</string>
-    <string name="api_engine_voice_link_title">AI Engine &amp; API Key</string>
-    <string name="api_engine_voice_link_desc">Manage manual Gemini API key or switch between Auto, Built-in, and Key Only modes</string>
+    <string name="api_engine_voice_link_title">5-Project API Keys &amp; Models</string>
+    <string name="api_engine_voice_link_desc">Manage API-1..API-5 keys, pick free-tier-first models per slot, and assign Audio/Transcription models</string>
     <string name="live_voice_style_subtitle">30 Gemini neural voices · automatic offline fallback</string>
 
-    <string name="cloud_privacy_note">Your personal Gemini API key stays encrypted on this device only and is never uploaded to Cloud Firestore.</string>
+    <string name="cloud_privacy_note">Your 5-Project Gemini API keys stay encrypted on this device only and are never uploaded to Cloud Firestore.</string>
     <string name="cloud_last_sync_fmt">Last synced: %1$s</string>
     <string name="cloud_backup_btn">Backup</string>
     <string name="cloud_restore_btn">Restore</string>
@@ -736,6 +722,9 @@
 
     <string name="control_deck_widget_label">VYOM Quick-Call &amp; Control Deck</string>
     <string name="control_deck_widget_desc">Quick-Call contacts alongside Live Orb, Whisper, Auto-Reply, and Flashlight toggles.</string>
+    <string name="launcher_entry_label">VYOM Launcher</string>
+    <string name="branch_launcher_title">VYOM Launcher Hub</string>
+    <string name="branch_launcher_desc">4 home layouts, 3 drawer modes, gestures, icon packs, badges &amp; hidden vault</string>
     <string name="study_guard_title">Study Guard</string>
     <string name="live_interpreter_title">Live Interpreter</string>
     <string name="document_buddy_title">Doc Study Buddy</string>
@@ -918,4 +907,6 @@
     <string name="play_store_offer_prompt_fmt">Couldn\'t find %1$s installed on this phone. Search for it on the Play Store?</string>
     <string name="play_store_offer_open_btn">Open Play Store</string>
     <string name="play_store_offer_dismiss_btn">Dismiss</string>
+    <string name="orb_live_wallpaper_label">VYOM Orb 3D Live Wallpaper</string>
+    <string name="orb_live_wallpaper_desc">Interactive 3D VYOM Orb with gyroscope parallax, touch shockwaves, Chrono-Constellation telemetry halo, and live assistant states.</string>
 </resources>

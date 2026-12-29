@@ -34,9 +34,9 @@ class VyomHubViewModel(application: Application) : AndroidViewModel(application)
     private val pendingQueue = VyomPendingQueueStore(application)
     private val queueFlushMutex = Mutex()
     @Volatile
-    var textSlotPlanProvider: (() -> com.example.voice.SlotExecutionPlan?)? = null
+    var chatExecutionProvider: (() -> HubChatExecutionConfig?)? = null
     private val aiEngine = VyomHubAssistantEngine(
-        textSlotPlanProvider = { textSlotPlanProvider?.invoke() },
+        chatExecutionProvider = { chatExecutionProvider?.invoke() },
     )
     private val client = VyomHubClient(
         scope = viewModelScope,

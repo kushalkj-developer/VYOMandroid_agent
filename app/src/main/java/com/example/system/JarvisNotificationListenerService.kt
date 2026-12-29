@@ -123,6 +123,10 @@ object NotificationFeedStore {
     private val _items = MutableStateFlow<List<CapturedNotification>>(emptyList())
     val items: StateFlow<List<CapturedNotification>> = _items.asStateFlow()
 
+    private val activeKeysByPackage = LinkedHashMap<String, String>()
+    private val _packageCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val packageCounts: StateFlow<Map<String, Int>> = _packageCounts.asStateFlow()
+
     fun isListenerEnabled(context: Context): Boolean {
         return try {
             NotificationManagerCompat.getEnabledListenerPackages(context.applicationContext)
@@ -138,17 +142,40 @@ object NotificationFeedStore {
         }
     }
 
-    fun addOrUpdate(entry: CapturedNotification) {
+    fun addOrUpdate(entry: CapturedNotification, packageName: String = "") {
         val current = _items.value.filterNot { it.key == entry.key }
         _items.value = (listOf(entry) + current).take(MAX_ITEMS)
+        if (packageName.isNotBlank()) {
+            synchronized(activeKeysByPackage) {
+                activeKeysByPackage[entry.key] = packageName
+                publishPackageCounts()
+            }
+        }
     }
 
     fun removeByKey(key: String) {
         _items.value = _items.value.filterNot { it.key == key }
+        synchronized(activeKeysByPackage) {
+            if (activeKeysByPackage.remove(key) != null) {
+                publishPackageCounts()
+            }
+        }
     }
 
     fun clear() {
         _items.value = emptyList()
+        synchronized(activeKeysByPackage) {
+            activeKeysByPackage.clear()
+            _packageCounts.value = emptyMap()
+        }
+    }
+
+    private fun publishPackageCounts() {
+        val counts = LinkedHashMap<String, Int>()
+        activeKeysByPackage.values.forEach { pkg ->
+            counts[pkg] = (counts[pkg] ?: 0) + 1
+        }
+        _packageCounts.value = counts
     }
 }
 
@@ -167,11 +194,19 @@ class JarvisNotificationListenerService : NotificationListenerService() {
     }
     private val assistantRepo by lazy {
         com.example.voice.JarvisAssistantRepository(
-            customApiKeyProvider = { keyStore.loadKey() },
-            engineModeProvider = {
-                val raw = prefs.getString("ai_api_engine_mode", com.example.voice.ApiEngineMode.AUTO_PREFER_KEY.name)
-                com.example.voice.ApiEngineMode.entries.firstOrNull { it.name == raw }
-                    ?: com.example.voice.ApiEngineMode.AUTO_PREFER_KEY
+            projectSlotKeyProvider = { slot -> keyStore.loadSlotKey(slot.slotId) },
+            projectSlotModelProvider = { slot ->
+                val available = com.example.voice.GeminiModelSelector.deduplicateModels(
+                    com.example.voice.GeminiModelSelector.decodeModelsJson(
+                        prefs.getString("ai_available_gemini_models_json", null),
+                    ),
+                )
+                val saved = prefs.getString("vyom_project_model_${slot.slotId}", "").orEmpty()
+                com.example.voice.VyomProjectSlotModelResolver.resolveForSlot(
+                    slot = slot,
+                    savedSelection = saved,
+                    availableModels = available,
+                ).effectiveModelId
             },
             slotModelProvider = { slot -> prefs.getString(slot.storageKey, "").orEmpty() },
             availableModelsProvider = {
@@ -222,7 +257,7 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             category = notif.category.orEmpty(),
             isHighPriority = isHigh,
         )
-        NotificationFeedStore.addOrUpdate(captured)
+        NotificationFeedStore.addOrUpdate(captured, packageName = item.packageName)
         NotificationDigestEngine.record(captured)
 
         val supportedApp = AutoReplyApp.fromPackage(item.packageName) ?: return

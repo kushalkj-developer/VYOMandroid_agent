@@ -566,7 +566,7 @@ class VyomPlanExecutor(
             return
         }
 
-        if (state.isEffectivelyOffline || !VyomApiIntentRouter.isFirebaseReady()) {
+        if (state.isEffectivelyOffline || !VyomApiIntentRouter.isRouterReady()) {
             logUserIfNeeded(alreadyLoggedUser, rawUtterance, isVoice, inputKind)
             val notes = buildMergedMemoryList()
             val msg = if (notes.isEmpty()) {

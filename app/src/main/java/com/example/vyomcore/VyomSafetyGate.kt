@@ -14,21 +14,21 @@ data class SafetyCheckResult(
  */
 object VyomSafetyGate {
 
-    private val RISKY_PATTERNS: List<Pair<List<String>, String>> = listOf(
-        listOf("delete", "hata de", "hata do", "remove", "erase", "uninstall") to
+    private val RISKY_PATTERNS: List<Pair<Regex, String>> = listOf(
+        Regex("\\b(delete|remove|erase|uninstall|hata\\s+de|hata\\s+do)\\b", RegexOption.IGNORE_CASE) to
             "Delete/remove action requires your confirmation first.",
-        listOf("send", "bhej de", "bhej do", "message bhej", "whatsapp bhej", "email bhej") to
+        Regex("\\b(send|bhej\\s+de|bhej\\s+do|message\\s+bhej|whatsapp\\s+bhej|email\\s+bhej)\\b", RegexOption.IGNORE_CASE) to
             "Sending a message or email requires your confirmation first.",
-        listOf("pay ", "pay\t", "payment", "transfer", "upi", "rs ") to
+        Regex("\\b(pay|payment|transfer|upi)\\b|\\brs\\.?\\s*\\d|₹\\s*\\d", RegexOption.IGNORE_CASE) to
             "Payment or money transfer requires your confirmation first.",
-        listOf("change setting", "setting badal", "wifi off", "bluetooth off", "turn off", "band kar", "hotspot off") to
+        Regex("\\b(change\\s+setting|setting\\s+badal|wifi\\s+off|bluetooth\\s+off|turn\\s+off|band\\s+kar|hotspot\\s+off)\\b", RegexOption.IGNORE_CASE) to
             "Changing a device setting requires your confirmation first.",
     )
 
     fun evaluate(userMessage: String, routerNeedsConfirmation: Boolean): SafetyCheckResult {
         val lower = userMessage.lowercase(Locale.US)
-        for ((keywords, reason) in RISKY_PATTERNS) {
-            if (keywords.any { lower.contains(it) }) {
+        for ((pattern, reason) in RISKY_PATTERNS) {
+            if (pattern.containsMatchIn(lower)) {
                 return SafetyCheckResult(requiresConfirmation = true, reason = reason)
             }
         }

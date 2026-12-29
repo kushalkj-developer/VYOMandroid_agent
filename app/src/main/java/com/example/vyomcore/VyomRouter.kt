@@ -22,15 +22,10 @@ class VyomRouter(
     private val routeCache = ConcurrentHashMap<String, RouteDecision>()
 
     private val systemPrompt = """
-        Tu VYOM ka fast router hai. Deep analysis mat kar, sirf sahi route chun.
-        SIRF valid JSON return kar, koi extra text ya markdown nahi:
-        {"route":"chat | device | research | agent","task":"short me kaam","needs_confirmation":true/false}
-        Routes:
-        - chat: normal baat-cheet ya simple sawal
-        - device: phone ka kaam (app kholna + action, reminder, file dhundhna, setting)
-        - research: deep research, comparison, sources ke saath jankari
-        - agent: multi-step plan, code likhna, kai kaam ek saath
-        needs_confirmation true sirf tab jab delete, send, payment, ya setting change ho.
+        Decision-only router. NO analysis, NO explanation.
+        Return ONLY JSON: {"route":"chat|device|research|agent","task":"short","needs_confirmation":false}
+        chat=normal talk/Q&A, device=phone action/app+task/setting, research=deep info/compare/sources, agent=multi-step/code.
+        needs_confirmation=true only for delete/send/pay/setting-change.
     """.trimIndent()
 
     suspend fun route(message: String): RouteDecision {
@@ -144,22 +139,23 @@ class VyomRouter(
 
     internal fun isRiskyAction(text: String): Boolean {
         val lower = text.lowercase(Locale.US)
-        return RISKY_KEYWORDS.any { lower.contains(it) }
+        return RISKY_ACTION_REGEX.containsMatchIn(lower)
     }
 
     companion object {
-        const val DEFAULT_TIMEOUT_MS = 2_500L
+        const val DEFAULT_TIMEOUT_MS = 1_800L
         private const val MAX_CACHE_ENTRIES = 128
         private val WHITESPACE = Regex("\\s+")
         private val ROUTE_FIELD_REGEX = Regex("\"route\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
         private val TASK_FIELD_REGEX = Regex("\"task\"\\s*:\\s*\"((?:\\\\.|[^\"])*)\"", RegexOption.IGNORE_CASE)
         private val CONFIRM_FIELD_REGEX = Regex("\"needs_confirmation\"\\s*:\\s*\"?(true|false)\"?", RegexOption.IGNORE_CASE)
 
-        private val RISKY_KEYWORDS = listOf(
-            "delete", "hata de", "hata do", "remove", "erase", "uninstall",
-            "send", "bhej de", "bhej do", "message bhej", "whatsapp bhej",
-            "pay ", "pay\t", "payment", "transfer", "upi", "rs ",
-            "change setting", "setting badal", "wifi off", "bluetooth off", "turn off", "band kar",
+        private val RISKY_ACTION_REGEX = Regex(
+            "\\b(delete|remove|erase|uninstall|send|payment|transfer|upi|pay)\\b" +
+                "|\\b(hata\\s+de|hata\\s+do|bhej\\s+de|bhej\\s+do|message\\s+bhej|whatsapp\\s+bhej|change\\s+setting|setting\\s+badal|wifi\\s+off|bluetooth\\s+off|turn\\s+off|band\\s+kar)\\b" +
+                "|\\brs\\.?\\s*\\d" +
+                "|₹\\s*\\d",
+            RegexOption.IGNORE_CASE,
         )
     }
 }

@@ -339,11 +339,19 @@ class LiveVoiceForegroundService : Service() {
         val keyStore = EncryptedApiKeyStore(this)
         val prefs = getSharedPreferences(WakeWordContract.PREFS_NAME, MODE_PRIVATE)
         standaloneRepo = JarvisAssistantRepository(
-            customApiKeyProvider = { keyStore.loadKey() },
-            engineModeProvider = {
-                val raw = prefs.getString("ai_api_engine_mode", com.example.voice.ApiEngineMode.AUTO_PREFER_KEY.name)
-                com.example.voice.ApiEngineMode.entries.firstOrNull { it.name == raw }
-                    ?: com.example.voice.ApiEngineMode.AUTO_PREFER_KEY
+            projectSlotKeyProvider = { slot -> keyStore.loadSlotKey(slot.slotId) },
+            projectSlotModelProvider = { slot ->
+                val available = com.example.voice.GeminiModelSelector.deduplicateModels(
+                    com.example.voice.GeminiModelSelector.decodeModelsJson(
+                        prefs.getString("ai_available_gemini_models_json", null),
+                    ),
+                )
+                val saved = prefs.getString("vyom_project_model_${slot.slotId}", "").orEmpty()
+                com.example.voice.VyomProjectSlotModelResolver.resolveForSlot(
+                    slot = slot,
+                    savedSelection = saved,
+                    availableModels = available,
+                ).effectiveModelId
             },
             slotModelProvider = { slot -> prefs.getString(slot.storageKey, "").orEmpty() },
             availableModelsProvider = {

@@ -3,33 +3,30 @@ package com.example.agent
 import android.util.Log
 import com.example.hub.VyomCommandRegistry
 import com.example.hub.VyomCommandTarget
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
+import com.example.voice.GeminiDirectRestClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.util.Locale
 
+data class ProjectPlannerExecutionConfig(
+    val apiKey: String,
+    val modelId: String,
+)
+
 /**
  * Hybrid intent analyzer and goal decomposer for VYOM.
  * 1) Fast deterministic splitter for compound statements.
- * 2) Optional Gemini structured-JSON planner using only API-returned models from [ModelWorkSlot.TEXT].
+ * 2) Optional Gemini structured-JSON planner using the active 5-Project `API-5` Agent slot.
  */
 object AgenticTaskPlanner {
 
     private const val TAG = "AgenticTaskPlanner"
     private const val PRIMARY_TIMEOUT_MS = 7_000L
-    private const val FALLBACK_TIMEOUT_MS = 8_000L
 
     @Volatile
-    var textSlotPlanProvider: () -> com.example.voice.SlotExecutionPlan? = { null }
+    var plannerExecutionProvider: () -> ProjectPlannerExecutionConfig? = { null }
 
     private val COMPOUND_SPLIT_REGEX = Regex(
         """(?i)\s*(?:,\s*then\s+|\band\s+then\s+|\bthen\s+|\band\s+also\s+|\balso\s+|\band\s+|;\s*)\s*""",
@@ -67,60 +64,13 @@ object AgenticTaskPlanner {
         """(?i)^(search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+(.+)$""",
     )
 
-    private val planResponseSchema: Schema by lazy {
-        Schema.obj(
-            properties = mapOf(
-                "acknowledgment" to Schema.string(description = "Brief natural spoken confirmation under 15 words."),
-                "reasoning" to Schema.string(description = "Short analysis of the user's goal and why these steps were chosen."),
-                "subtasks" to Schema.array(
-                    items = Schema.obj(
-                        properties = mapOf(
-                            "title" to Schema.string(description = "Short 2-5 word label shown in the live task queue."),
-                            "instruction" to Schema.string(description = "Complete self-contained instruction for the lane."),
-                            "lane" to Schema.enumeration(
-                                values = listOf("SYSTEM", "AI", "PC_HUB", "SCREEN_AGENT"),
-                                description = "SYSTEM for quick device toggles/timers, PC_HUB for PC commands, SCREEN_AGENT for visual cursor UI actions on phone, AI for reasoning/answers.",
-                            ),
-                            "targetApp" to Schema.string(description = "Optional app name for SCREEN_AGENT tasks."),
-                            "searchQuery" to Schema.string(description = "Optional search text for SCREEN_AGENT tasks."),
-                        ),
-                        optionalProperties = listOf("targetApp", "searchQuery"),
-                    ),
-                    description = "Ordered list of subtasks (1 to 5). Independent lanes run in parallel; SCREEN_AGENT runs in FIFO cursor queue.",
-                ),
-            ),
-        )
-    }
-
-    private fun createPlannerModel(modelName: String, minimalThinking: Boolean): GenerativeModel {
-        val instruction = if (minimalThinking) {
-            "You are VYOM's task planner. Decompose the user command into 1-5 JSON subtasks across " +
-                "SYSTEM, AI, PC_HUB, and SCREEN_AGENT lanes. For app+search goals use SCREEN_AGENT with " +
-                "targetApp and searchQuery."
-        } else {
-            "You are VYOM's autonomous task planner. Analyze the user's request deeply, " +
-                "decompose compound commands into clear parallel or sequential subtasks, and " +
-                "infer sensible extra steps when the goal is high-level (e.g. 'open YouTube and search X' " +
-                "becomes a single SCREEN_AGENT mission with targetApp='YouTube' and searchQuery='X' so " +
-                "the live cursor opens YouTube, taps search, types X, and submits). " +
-                "If the user mentions PC/computer/laptop/desktop, assign that subtask to PC_HUB. " +
-                "Always keep acknowledgments crisp and natural."
-        }
-        return Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = planResponseSchema
-                maxOutputTokens = 2048
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = if (minimalThinking) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
-                }
-            },
-            systemInstruction = content {
-                text(instruction)
-            },
-        )
-    }
+    private fun plannerSystemInstruction(): String =
+        "You are VYOM's autonomous task planner. Analyze the user's request deeply, " +
+            "decompose compound commands into 1-5 JSON subtasks with acknowledgment, reasoning, and subtasks[] " +
+            "(each having title, instruction, lane in SYSTEM|AI|PC_HUB|SCREEN_AGENT, optional targetApp, optional searchQuery). " +
+            "For app+search goals use SCREEN_AGENT with targetApp and searchQuery. " +
+            "If the user mentions PC/computer/laptop/desktop, assign that subtask to PC_HUB. " +
+            "Return strictly valid JSON only."
 
     /**
      * Returns true when an utterance contains compound actions or multi-step goals
@@ -344,29 +294,27 @@ object AgenticTaskPlanner {
             appendLine("Analyze the goal, include any necessary intermediate steps, and output the structured JSON plan.")
         }
 
-        val plan = textSlotPlanProvider()
-        val candidateIds = if (plan != null) {
-            listOf(plan.primaryModelId) + plan.sameSlotFallbackIds
-        } else {
-            emptyList()
-        }
-
-        var jsonText: String? = null
-        for ((index, modelId) in candidateIds.withIndex()) {
-            val isFallback = index > 0
-            val timeoutMs = if (isFallback) FALLBACK_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
-            val attempt = try {
-                invokePlannerModel(createPlannerModel(modelId, minimalThinking = isFallback), prompt, timeoutMs)
+        val config = plannerExecutionProvider()
+        val jsonText = if (config != null) {
+            try {
+                withTimeout(PRIMARY_TIMEOUT_MS) {
+                    GeminiDirectRestClient.generateAgentJsonFast(
+                        apiKey = config.apiKey,
+                        modelName = config.modelId,
+                        systemInstruction = plannerSystemInstruction(),
+                        prompt = prompt,
+                        maxOutputTokens = 2048,
+                        timeoutMs = PRIMARY_TIMEOUT_MS.toInt(),
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Planner model '$modelId' failed (${e.message})", e)
+                Log.w(TAG, "5-Project Planner model '${config.modelId}' failed (${e.message})", e)
                 null
             }
-            if (!attempt.isNullOrBlank()) {
-                jsonText = attempt
-                break
-            }
+        } else {
+            null
         }
 
         if (!jsonText.isNullOrBlank()) {
@@ -383,18 +331,6 @@ object AgenticTaskPlanner {
             subtasks = listOf(classifySingleClause(rawUtterance)),
             usedCloudPlanner = false,
         )
-    }
-
-    private suspend fun invokePlannerModel(
-        model: GenerativeModel,
-        prompt: String,
-        timeoutMs: Long,
-    ): String = withTimeout(timeoutMs) {
-        val sb = StringBuilder()
-        model.generateContentStream(prompt).collect { chunk ->
-            chunk.text?.let { sb.append(it) }
-        }
-        sb.toString().trim()
     }
 
     fun parsePlannerJson(rawJson: String): AgenticTaskPlan? {

@@ -5,32 +5,14 @@ import org.json.JSONObject
 import java.util.Locale
 
 /**
- * Controls how VYOM chooses between the user's personal Gemini API key and the built-in
- * Firebase AI Logic backend.
- */
-enum class ApiEngineMode(
-    val shortLabel: String,
-    val displayName: String,
-) {
-    AUTO_PREFER_KEY("AUTO", "Auto (My Key if Set)"),
-    BUILTIN_ONLY("BUILT-IN", "Built-in AI Only"),
-    CUSTOM_KEY_ONLY("KEY ONLY", "My Key Only"),
-}
-
-/**
- * Dedicated model assignment slots — one per category of work.
- * Each slot is configured, stored, filtered, and executed independently.
+ * Dedicated media/audio model assignment slots.
+ * Text/chat/routing/research/agent tasks use the 5-Project API slots (`API-1`..`API-5`).
  */
 enum class ModelWorkSlot(
     val storageKey: String,
     val displayLabel: String,
     val description: String,
 ) {
-    TEXT(
-        storageKey = "ai_slot_text_model",
-        displayLabel = "Text",
-        description = "Chat, coding, reasoning, web search & screen agent text tasks",
-    ),
     AUDIO(
         storageKey = "ai_slot_audio_model",
         displayLabel = "Audio",
@@ -43,21 +25,8 @@ enum class ModelWorkSlot(
     ),
 }
 
-sealed interface ApiKeyTestStatus {
-    data object Unset : ApiKeyTestStatus
-    data object ReadyUntested : ApiKeyTestStatus
-    data object Testing : ApiKeyTestStatus
-    data class Valid(val summary: String = "Key verified and ready") : ApiKeyTestStatus
-    data class Error(val message: String) : ApiKeyTestStatus
-}
-
-data class ResolvedAiEngine(
-    val useCustomKey: Boolean,
-    val errorMessage: String? = null,
-)
-
 /**
- * Pure helper utilities for key sanitization, masking, validation, and engine routing.
+ * Pure helper utilities for key sanitization, masking, validation, and 5-Project API badges.
  */
 object GeminiApiKeyHelper {
     private val WHITESPACE_REGEX = Regex("""\s+""")
@@ -79,26 +48,9 @@ object GeminiApiKeyHelper {
         }
     }
 
-    fun resolveEngine(
-        mode: ApiEngineMode,
-        hasCustomKey: Boolean,
-    ): ResolvedAiEngine = when (mode) {
-        ApiEngineMode.BUILTIN_ONLY -> ResolvedAiEngine(useCustomKey = false)
-        ApiEngineMode.AUTO_PREFER_KEY -> ResolvedAiEngine(useCustomKey = hasCustomKey)
-        ApiEngineMode.CUSTOM_KEY_ONLY -> if (hasCustomKey) {
-            ResolvedAiEngine(useCustomKey = true)
-        } else {
-            ResolvedAiEngine(
-                useCustomKey = false,
-                errorMessage = "Strict API Key mode is enabled, but no Gemini API key is saved. Add one in Core Settings -> Gemini API & Engine.",
-            )
-        }
-    }
-
-    fun engineBadge(mode: ApiEngineMode, hasCustomKey: Boolean): String = when (mode) {
-        ApiEngineMode.BUILTIN_ONLY -> "BUILT-IN"
-        ApiEngineMode.AUTO_PREFER_KEY -> if (hasCustomKey) "MY KEY" else "BUILT-IN"
-        ApiEngineMode.CUSTOM_KEY_ONLY -> if (hasCustomKey) "KEY ONLY" else "KEY REQ"
+    fun fiveProjectBadge(previews: Map<com.example.vyomcore.VyomApiProjectSlot, String>): String {
+        val count = previews.values.count { it.isNotBlank() }
+        return if (count == 0) "KEY REQ" else "$count/5 KEYS"
     }
 
     fun mapHttpFailure(statusCode: Int, serverMessage: String?): String {
@@ -227,9 +179,9 @@ object GeminiModelSelector {
      * - Dedicated TTS/native-audio synthesis models belong ONLY to [ModelWorkSlot.AUDIO]
      *   (plus [ModelWorkSlot.TRANSCRIPTION] only if they also accept AUDIO input).
      * - Dedicated speech-to-text/ASR models belong ONLY to [ModelWorkSlot.TRANSCRIPTION].
-     * - General text/multimodal `generateContent` models belong to [ModelWorkSlot.TEXT]
-     *   and never to image/video/TTS synthesis slots; they appear in [ModelWorkSlot.TRANSCRIPTION]
-     *   only when they actually accept audio input.
+     * - General text/multimodal `generateContent` models are returned by [textCapableModels]
+     *   and never placed in dedicated image/video/TTS synthesis slots; they appear in
+     *   [ModelWorkSlot.TRANSCRIPTION] only when they actually accept audio input.
      */
     fun supportedSlotsForModel(model: GeminiAvailableModel): Set<ModelWorkSlot> {
         if (isUtilityOrDeprecatedModel(model)) return emptySet()
@@ -326,18 +278,53 @@ object GeminiModelSelector {
             slots += ModelWorkSlot.TRANSCRIPTION
         }
 
-        val isTextCapable = (hasGenerateContent || "TEXT" in outMods || "gemini" in id || "gemma" in id) &&
-            !isDedicatedAudio &&
-            !isDedicatedTranscription &&
-            !isVideoGen &&
-            !isImageGen &&
-            (outMods.isEmpty() || "TEXT" in outMods)
-        if (isTextCapable) {
-            slots += ModelWorkSlot.TEXT
-        }
-
         return slots
     }
+
+    fun isTextCapableModel(model: GeminiAvailableModel): Boolean {
+        if (isUtilityOrDeprecatedModel(model)) return false
+        val id = normalizeModelId(model.id).lowercase(Locale.US)
+        val disp = model.displayName.lowercase(Locale.US)
+        val desc = model.description.lowercase(Locale.US)
+        val methods = model.supportedMethods.map { it.trim().lowercase(Locale.US) }.toSet()
+        val inMods = model.inputModalities.map { it.trim().uppercase(Locale.US) }.toSet()
+        val outMods = model.outputModalities.map { it.trim().uppercase(Locale.US) }.toSet()
+
+        val isVideoGen = "VIDEO" in outMods ||
+            methods.any { it == "predictlongrunning" || it == "generatevideos" || it == "generatevideo" } ||
+            "veo" in id || "veo" in disp || "video-generation" in id ||
+            "video generation" in desc || "generate videos" in desc ||
+            "text-to-video" in desc || "image-to-video" in desc
+        if (isVideoGen) return false
+
+        val isImageGen = "IMAGE" in outMods ||
+            methods.any { it == "predict" || it == "generateimages" || it == "generateimage" } ||
+            "imagen" in id || "imagen" in disp || id.endsWith("-image") || "-image-" in id ||
+            "image-generation" in id || "image-gen" in id || "image generation" in desc ||
+            "generate images" in desc || "text-to-image" in desc || "image editing" in desc
+        if (isImageGen) return false
+
+        val hasGenerateContent = "generatecontent" in methods
+        val hasGenerateSpeech = "generatespeech" in methods
+        val hasTranscribeMethod = methods.any { "transcrib" in it || "recognize" in it || "asr" in it }
+        val isDedicatedAudio = ("AUDIO" in outMods && "TEXT" !in outMods) ||
+            hasGenerateSpeech || "-tts" in id || "tts-" in id || id.endsWith("tts") ||
+            "native-audio" in id || "native audio" in disp || "audio-generation" in id ||
+            "text-to-speech" in desc || "audio generation" in desc || "speech synthesis" in desc
+        val audioInputOnly = "AUDIO" in inMods && "TEXT" !in inMods && "IMAGE" !in inMods && "VIDEO" !in inMods
+        val isDedicatedTranscription = hasTranscribeMethod || audioInputOnly ||
+            "whisper" in id || "chirp" in id || "-stt" in id || "asr-" in id || "-asr" in id ||
+            id == "asr" || "transcribe" in id || "speech-to-text" in id ||
+            "speech-to-text" in desc || "speech recognition" in desc
+
+        return (hasGenerateContent || "TEXT" in outMods || "gemini" in id || "gemma" in id) &&
+            !isDedicatedAudio &&
+            !isDedicatedTranscription &&
+            (outMods.isEmpty() || "TEXT" in outMods)
+    }
+
+    fun isSupportedNonUtilityModel(model: GeminiAvailableModel): Boolean =
+        isTextCapableModel(model) || supportedSlotsForModel(model).isNotEmpty()
 
     fun deduplicateModels(models: List<GeminiAvailableModel>): List<GeminiAvailableModel> {
         val byKey = LinkedHashMap<String, GeminiAvailableModel>()
@@ -351,7 +338,7 @@ object GeminiModelSelector {
                 inputModalities = raw.inputModalities.distinct(),
                 outputModalities = raw.outputModalities.distinct(),
             )
-            if (supportedSlotsForModel(candidate).isEmpty()) return@forEach
+            if (!isSupportedNonUtilityModel(candidate)) return@forEach
             val key = cleanId.lowercase(Locale.US)
             val existing = byKey[key]
             if (existing == null) {
@@ -396,6 +383,9 @@ object GeminiModelSelector {
         slot: ModelWorkSlot,
     ): List<GeminiAvailableModel> =
         sortFreeTierFirst(deduplicateModels(models).filter { slot in supportedSlotsForModel(it) })
+
+    fun textCapableModels(models: List<GeminiAvailableModel>): List<GeminiAvailableModel> =
+        sortFreeTierFirst(deduplicateModels(models).filter(::isTextCapableModel))
 
     private val PRO_TIER_REGEX = Regex("(^|[^a-z])pro([^a-z]|$)")
 
@@ -502,7 +492,7 @@ object GeminiModelSelector {
                         outputModalities = outMods,
                         supportsThinking = obj.optBoolean("supportsThinking", false),
                     )
-                    if (supportedSlotsForModel(candidate).isNotEmpty()) {
+                    if (isSupportedNonUtilityModel(candidate)) {
                         add(candidate)
                     }
                 }

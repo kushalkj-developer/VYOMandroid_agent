@@ -177,7 +177,7 @@ class CloudAuthAndVersionTest {
         ).apply()
 
         val vm = VoiceEngineViewModel(app)
-        vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "api-text-alpha")
+        vm.setSelectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.ROUTER, "api-text-alpha")
 
         composeRule.setContent {
             VoiceOrbTheme {
@@ -190,15 +190,15 @@ class CloudAuthAndVersionTest {
         }
 
         composeRule.onNodeWithTag("refresh_models_button").assertExists()
-        composeRule.onNodeWithTag("slot_dropdown_text").assertExists()
+        composeRule.onNodeWithTag("five_api_model_dropdown_api_1_router").assertExists()
         composeRule.onNodeWithTag("slot_dropdown_image_generation").assertDoesNotExist()
         composeRule.onNodeWithTag("slot_dropdown_video_generation").assertDoesNotExist()
         composeRule.onNodeWithTag("slot_dropdown_audio").assertExists()
         composeRule.onNodeWithTag("slot_dropdown_transcription").assertExists()
-        composeRule.onNodeWithTag("slot_selected_id_text", useUnmergedTree = true)
+        composeRule.onNodeWithTag("five_api_model_id_api_1_router", useUnmergedTree = true)
             .assertTextEquals("api-text-alpha")
 
-        vm.setSelectedModelForSlot(com.example.voice.ModelWorkSlot.TEXT, "")
+        vm.setSelectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.ROUTER, "")
         prefs.edit().remove("ai_available_gemini_models_json").apply()
     }
 }

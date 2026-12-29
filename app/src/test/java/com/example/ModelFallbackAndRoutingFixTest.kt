@@ -99,7 +99,7 @@ class ModelFallbackAndRoutingFixTest {
             ids,
         )
 
-        val textSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.TEXT).map { it.id }
+        val textSlot = GeminiModelSelector.textCapableModels(parsed).map { it.id }
         val audioSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.AUDIO).map { it.id }
         val transcriptionSlot = GeminiModelSelector.modelsForSlot(parsed, ModelWorkSlot.TRANSCRIPTION).map { it.id }
 
@@ -149,20 +149,14 @@ class ModelFallbackAndRoutingFixTest {
                 outputModalities = listOf("VIDEO"),
             ),
         )
-        val slotPlan = ModelEscalationPolicy.resolveSlotPlan(
-            slot = ModelWorkSlot.TEXT,
+        val customPlan = ModelEscalationPolicy.resolveCustomModels(
             configuredModelId = "text-alpha",
             available = available,
         )!!
-        assertEquals("text-alpha", slotPlan.primaryModelId)
-        assertEquals(listOf("text-beta"), slotPlan.sameSlotFallbackIds)
-        assertFalse(slotPlan.sameSlotFallbackIds.contains("imagen-studio"))
-        assertFalse(slotPlan.sameSlotFallbackIds.contains("veo-cinema"))
-
-        val customPlan = ModelEscalationPolicy.resolveCustomModels(
-            configuredText = "text-alpha",
-            available = available,
-        )!!
+        assertEquals("text-alpha", customPlan.textModel)
+        assertEquals(listOf("text-beta"), customPlan.fallbackModels)
+        assertFalse(customPlan.fallbackModels.contains("imagen-studio"))
+        assertFalse(customPlan.fallbackModels.contains("veo-cinema"))
 
         val repo = JarvisAssistantRepository()
         val tried = mutableListOf<String>()
@@ -174,7 +168,7 @@ class ModelFallbackAndRoutingFixTest {
                 modelName = "text-alpha",
                 useSearchGrounding = false,
                 forcedByUser = false,
-                reason = "Text slot",
+                reason = "Chat slot",
             ),
             fastSystemInstruction = "Helpful assistant fast",
             complexSystemInstruction = "Helpful assistant complex",
@@ -212,26 +206,23 @@ class ModelFallbackAndRoutingFixTest {
         )
         prefs.edit()
             .putString("ai_available_gemini_models_json", GeminiModelSelector.encodeModelsJson(initialApiModels))
-            .putString(ModelWorkSlot.TEXT.storageKey, "removed-api-model")
+            .putString(com.example.vyomcore.VyomApiProjectSlot.CHAT.modelStorageKey, "removed-api-model")
             .putString(ModelWorkSlot.AUDIO.storageKey, "text-new") // wrong slot capability
             .apply()
 
         val vm = VoiceEngineViewModel(app)
-        assertEquals("", vm.uiState.value.settings.selectedTextModelId)
+        assertEquals("", vm.uiState.value.settings.selectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.CHAT))
         assertEquals("", vm.uiState.value.settings.selectedAudioModelId)
-        assertTrue(vm.uiState.value.slotSelectionNotices.containsKey(ModelWorkSlot.TEXT))
-        assertTrue(vm.uiState.value.slotSelectionNotices[ModelWorkSlot.TEXT].orEmpty().contains("pick another model", ignoreCase = true))
 
-        // Attempting to assign an incompatible model to TEXT must be rejected.
-        vm.setSelectedModelForSlot(ModelWorkSlot.TEXT, "missing-fake-model")
-        assertEquals("", vm.uiState.value.settings.selectedTextModelId)
+        // Attempting to assign an invalid model to CHAT must be rejected.
+        vm.setSelectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.CHAT, "missing-fake-model")
+        assertEquals("", vm.uiState.value.settings.selectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.CHAT))
 
-        // Assigning an API-valid model clears only that slot's notice and stores independently.
-        vm.setSelectedModelForSlot(ModelWorkSlot.TEXT, "text-new")
-        assertEquals("text-new", vm.uiState.value.settings.selectedTextModelId)
-        assertNull(vm.uiState.value.slotSelectionNotices[ModelWorkSlot.TEXT])
+        // Assigning an API-valid model stores independently for that project slot.
+        vm.setSelectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.CHAT, "text-new")
+        assertEquals("text-new", vm.uiState.value.settings.selectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.CHAT))
 
-        vm.setSelectedModelForSlot(ModelWorkSlot.TEXT, "")
+        vm.setSelectedModelForProjectSlot(com.example.vyomcore.VyomApiProjectSlot.CHAT, "")
         prefs.edit().remove("ai_available_gemini_models_json").apply()
     }
 }

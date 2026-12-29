@@ -69,7 +69,7 @@ class AgentPhase4PipelineSpecTest {
         vm.submitTextQuery("go home")
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertEquals(UnifiedTurnPath.ATOMIC_LOCAL, vm.turnCoordinator.lastResolvedPath)
-        assertEquals("ATOMIC", vm.uiState.value.lastRouteBadge)
+        assertEquals("FAST · BUILT-IN", vm.uiState.value.lastRouteBadge)
 
         vm.submitTextQuery("cancel agent")
         Shadows.shadowOf(Looper.getMainLooper()).idle()

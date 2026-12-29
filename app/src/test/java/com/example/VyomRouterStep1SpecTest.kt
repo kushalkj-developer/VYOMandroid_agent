@@ -178,4 +178,120 @@ class VyomRouterStep1SpecTest {
         assertEquals(listOf("API-1", "API-2", "API-3", "API-4", "API-5"), slots.map { it.badge })
         assertEquals(5, slots.map { it.slotId }.toSet().size)
     }
+
+    @Test
+    fun api1Router_usesFastTimeout_noDeepAnalysisConfig_andDetectsCompoundTasks() {
+        assertTrue(
+            "API-1 default timeout must be in the 1-2s range",
+            VyomRouter.DEFAULT_TIMEOUT_MS in 1_000L..2_000L,
+        )
+        assertTrue(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("flashlight on aur weather batao"))
+        assertTrue(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("open youtube and search coding"))
+        assertTrue(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("volume up then tell me a joke"))
+        assertTrue(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("mute, remember I am busy"))
+        assertFalse(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("flashlight on"))
+        assertFalse(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("open youtube"))
+        assertFalse(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("volume up"))
+        assertFalse(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("mute"))
+
+        val client = com.example.vyomcore.VyomApiClient(slotKeyProvider = { "KEY" })
+        val payload25 = client.buildGenerateContentPayload(
+            systemPrompt = "route",
+            userPrompt = "test",
+            model = "gemini-2.5-flash-lite",
+            maxOutputTokens = 160,
+            disableThinking = true,
+            jsonOnly = true,
+        )
+        assertTrue(payload25.contains("\"maxOutputTokens\":160"))
+        assertTrue(payload25.contains("\"responseMimeType\":\"application/json\""))
+        assertTrue(payload25.contains("\"thinkingBudget\":0"))
+
+        val payload3 = client.buildGenerateContentPayload(
+            systemPrompt = "route",
+            userPrompt = "test",
+            model = "gemini-3.5-flash-lite",
+            maxOutputTokens = 160,
+            disableThinking = true,
+            jsonOnly = true,
+        )
+        assertTrue(payload3.contains("\"thinkingLevel\":\"MINIMAL\""))
+
+        val payload3Pro = client.buildGenerateContentPayload(
+            systemPrompt = "route",
+            userPrompt = "test",
+            model = "gemini-3-pro-preview",
+            maxOutputTokens = 160,
+            disableThinking = true,
+            jsonOnly = true,
+        )
+        assertTrue(payload3Pro.contains("\"thinkingLevel\":\"LOW\""))
+
+        val payload25Pro = client.buildGenerateContentPayload(
+            systemPrompt = "route",
+            userPrompt = "test",
+            model = "gemini-2.5-pro",
+            maxOutputTokens = 160,
+            disableThinking = true,
+            jsonOnly = true,
+        )
+        assertFalse("gemini-2.5-pro rejects thinkingBudget=0", payload25Pro.contains("thinkingConfig"))
+
+        val payload20 = client.buildGenerateContentPayload(
+            systemPrompt = "route",
+            userPrompt = "test",
+            model = "gemini-2.0-flash",
+            maxOutputTokens = 160,
+            disableThinking = true,
+            jsonOnly = true,
+        )
+        assertFalse("gemini-2.0-flash rejects thinkingConfig", payload20.contains("thinkingConfig"))
+    }
+
+    @Test
+    fun bugfixRegressions_safetyRegex_deviceHints_andHinglishCompoundConnectors() {
+        val router = VyomRouter { _, _ -> """{"route":"chat","task":"ok","needs_confirmation":false}""" }
+        // Must NOT false-positive on plural words ending in "rs " or substrings like "resend"/"repay"
+        for (safePrompt in listOf(
+            "what happened 10 years ago in space",
+            "how many hours left until sunrise",
+            "others say kotlin is great",
+            "show colors in css",
+            "resend? no just explain what a sender does",
+            "what does repay mean in english",
+        )) {
+            assertFalse("Should not trigger risky check: '$safePrompt'", router.isRiskyAction(safePrompt))
+            assertFalse(
+                "SafetyGate should not block: '$safePrompt'",
+                com.example.vyomcore.VyomSafetyGate.evaluate(safePrompt, false).requiresConfirmation,
+            )
+        }
+        // Must STILL catch genuine risky commands
+        for (riskyPrompt in listOf(
+            "pay 500 to rahul",
+            "send rs. 250 to mom",
+            "transfer ₹1000 now",
+            "delete old photos",
+            "send whatsapp message to alex",
+        )) {
+            assertTrue("Should trigger risky check: '$riskyPrompt'", router.isRiskyAction(riskyPrompt))
+            assertTrue(
+                "SafetyGate should block: '$riskyPrompt'",
+                com.example.vyomcore.VyomSafetyGate.evaluate(riskyPrompt, false).requiresConfirmation,
+            )
+        }
+
+        // Device controls must NOT be misclassified as FAST_CHAT
+        for (deviceCmd in listOf("flashlight on", "torch off", "go home", "take screenshot", "mute", "play music")) {
+            val fast = com.example.vyomcore.VyomSpeedGate.tryFastRoute(deviceCmd)
+            assertTrue(
+                "Device command '$deviceCmd' must not bypass as FAST_CHAT",
+                fast == null || fast.bypassReason != RouterBypassReason.FAST_CHAT,
+            )
+        }
+
+        // Hinglish compound connectors must route through API-1
+        assertTrue(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("open whatsapp weather bhi bata"))
+        assertTrue(com.example.vyomcore.VyomSpeedGate.hasCompoundTask("flashlight on saath me alarm laga de"))
+    }
 }

@@ -25,6 +25,8 @@ sealed interface VyomTurnOutcome {
         val decision: RouteDecision,
         val reason: String,
         val reply: VyomReply,
+        val httpStatus: Int = 0,
+        val isTimeoutOrNetwork: Boolean = false,
     ) : VyomTurnOutcome
 }
 
@@ -86,13 +88,21 @@ class VyomCoreOrchestrator(
 
         if (!response.ok) {
             val msg = response.errorMessage.ifBlank { "${targetSlot.badge} response nahi mila." }
+            val humanSpoken = VyomErrorHumanizer.toSpokenMessage(
+                httpStatus = response.httpStatus,
+                rawError = msg,
+                isTimeoutOrNetwork = response.isTimeoutOrNetwork,
+            )
             return VyomTurnOutcome.Failed(
                 decision = decision,
                 reason = msg,
-                reply = VyomResponseFormatter.format(
-                    rawAnswer = msg,
-                    userMessage = clean,
+                reply = VyomReply(
+                    shortText = msg,
+                    voiceLine = humanSpoken,
+                    fullDetail = msg,
                 ),
+                httpStatus = response.httpStatus,
+                isTimeoutOrNetwork = response.isTimeoutOrNetwork,
             )
         }
 
@@ -129,6 +139,7 @@ class VyomCoreOrchestrator(
                 onWorkflowStage = VyomCursorWorkflowReporter::report,
             )
             val router = VyomRouter(
+                timeoutMs = VyomRouter.DEFAULT_TIMEOUT_MS,
                 onWorkflowStage = VyomCursorWorkflowReporter::report,
             ) { systemPrompt, userMessage ->
                 val res = client.generate(
@@ -136,6 +147,11 @@ class VyomCoreOrchestrator(
                     systemPrompt = systemPrompt,
                     userPrompt = userMessage,
                     useCache = false,
+                    maxOutputTokens = 160,
+                    disableThinking = true,
+                    jsonOnly = true,
+                    connectTimeoutMs = 1_500,
+                    readTimeoutMs = 1_800,
                 )
                 if (res.ok) res.text else ""
             }

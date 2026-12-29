@@ -30,6 +30,6 @@ object VyomRouteHandlers {
             VyomRoute.AGENT ->
                 "Tu heavy multi-step agent (API-5) hai. Clear plan ya working code bana, par final summary short rakh."
         }
-        return "$PERSONALITY_CORE\n$role\n$lengthRule".trimIndent()
+        return "$PERSONALITY_CORE\n${VyomDeveloperInfo.SYSTEM_PROMPT_DIRECTIVE}\n$role\n$lengthRule".trimIndent()
     }
 }

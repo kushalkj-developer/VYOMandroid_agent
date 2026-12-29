@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Hearing
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
@@ -121,9 +122,10 @@ fun JarvisSettingsScreen(
     vyomHubViewModel: VyomHubViewModel? = null,
     onOpenVyomHub: (VyomHubTab) -> Unit = {},
     isOwnerAccessEnabled: Boolean = OwnerFeatureAccess.isOwnerCurrentUser(),
+    initialBranch: SettingsSubBranch = SettingsSubBranch.ROOT,
 ) {
     var activeSection by rememberSaveable(initialSection) { mutableStateOf(initialSection) }
-    var activeBranch by rememberSaveable { mutableStateOf(SettingsSubBranch.ROOT) }
+    var activeBranch by rememberSaveable(initialBranch) { mutableStateOf(initialBranch) }
     val scrollState = rememberScrollState()
 
     BackHandler(enabled = activeBranch == SettingsSubBranch.ROOT, onBack = onBack)
@@ -232,6 +234,7 @@ fun JarvisSettingsScreen(
         SettingsSubBranch.GEMINI_API_ENGINE -> stringResource(R.string.branch_api_engine_title)
         SettingsSubBranch.CLOUD_SYNC -> stringResource(R.string.branch_cloud_title)
         SettingsSubBranch.VYOM_HUB -> stringResource(R.string.vyom_hub_settings_title)
+        SettingsSubBranch.LAUNCHER_HUB -> stringResource(R.string.branch_launcher_title)
     }
 
     val backToRoot = { activeBranch = SettingsSubBranch.ROOT }
@@ -699,9 +702,8 @@ fun JarvisSettingsScreen(
                                                 icon = Icons.Rounded.Key,
                                                 title = stringResource(R.string.branch_api_engine_title),
                                                 subtitle = stringResource(R.string.branch_api_engine_desc),
-                                                badge = GeminiApiKeyHelper.engineBadge(
-                                                    settings.apiEngineMode,
-                                                    state.hasCustomApiKey,
+                                                badge = GeminiApiKeyHelper.fiveProjectBadge(
+                                                    state.projectApiKeyPreviews,
                                                 ),
                                                 onClick = { activeBranch = SettingsSubBranch.GEMINI_API_ENGINE },
                                                 tag = "branch_api_engine_button",
@@ -780,6 +782,14 @@ fun JarvisSettingsScreen(
                                     HudGlassCard {
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                             SubBranchNavRow(
+                                                icon = Icons.Rounded.Home,
+                                                title = stringResource(R.string.branch_launcher_title),
+                                                subtitle = stringResource(R.string.branch_launcher_desc),
+                                                badge = "HOME",
+                                                onClick = { activeBranch = SettingsSubBranch.LAUNCHER_HUB },
+                                                tag = "branch_launcher_button",
+                                            )
+                                            SubBranchNavRow(
                                                 icon = Icons.Rounded.Widgets,
                                                 title = stringResource(R.string.branch_widget_title),
                                                 subtitle = stringResource(R.string.branch_widget_desc),
@@ -829,7 +839,7 @@ fun JarvisSettingsScreen(
                                             color = TextMuted,
                                         )
                                         Text(
-                                            text = "Credits: Kushal, Gemini Neon",
+                                            text = "Developer: Kushal · JEE aspirant and part-time developer",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                                 fontSize = 11.sp,
@@ -918,6 +928,9 @@ fun JarvisSettingsScreen(
                             SettingsSubBranch.PERFORMANCE_DIAGNOSTICS.name -> PerformanceDiagnosticsSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.GEMINI_API_ENGINE.name -> GeminiApiSettingsSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.CLOUD_SYNC.name -> CloudSyncSettingsSubBranch(state, viewModel, backToRoot)
+                            SettingsSubBranch.LAUNCHER_HUB.name -> com.example.launcher.ui.LauncherSettingsSubBranch(
+                                onBackToRoot = backToRoot,
+                            )
                             SettingsSubBranch.VYOM_HUB.name -> {
                                 BackHandler(onBack = backToRoot)
                                 if (!isOwnerAccessEnabled) {

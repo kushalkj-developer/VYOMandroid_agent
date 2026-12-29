@@ -84,7 +84,7 @@ class VyomBrainDispatcher(
     ) {
         val state = host.currentUiState()
         val pcOnline = if (forceMobileLocal) false else host.isPcOnline()
-        val canCallApiRouter = !state.isEffectivelyOffline && VyomApiIntentRouter.isFirebaseReady()
+        val canCallApiRouter = !state.isEffectivelyOffline && VyomApiIntentRouter.isRouterReady()
 
         if (!canCallApiRouter) {
             val fallbackRouting = VyomApiIntentRouter.fallbackClassify(rawUtterance, pcOnline)

@@ -75,7 +75,7 @@ class GeminiModelTierSortingTest {
             ),
         )
 
-        val orderedIds = GeminiModelSelector.modelsForSlot(mixed, ModelWorkSlot.TEXT).map { it.id }
+        val orderedIds = GeminiModelSelector.textCapableModels(mixed).map { it.id }
         assertEquals(
             listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "custom-paid-x"),
             orderedIds,

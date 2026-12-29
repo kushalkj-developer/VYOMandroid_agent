@@ -114,6 +114,7 @@ enum class SettingsSubBranch {
     GEMINI_API_ENGINE,
     CLOUD_SYNC,
     VYOM_HUB,
+    LAUNCHER_HUB,
 }
 
 @OptIn(ExperimentalLayoutApi::class)
