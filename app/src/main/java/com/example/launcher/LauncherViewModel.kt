@@ -6,19 +6,22 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
+import android.os.SystemClock
 import android.view.View
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.admin.BiometricCommandGuard
 import com.example.admin.JarvisDeviceAdminManager
 import com.example.admin.ProtectedCommandAction
 import com.example.accessibility.ZioGestureAccessibilityService
-import com.example.launcher.security.EncryptedFileVault
 import com.example.launcher.security.VyomSecurityVault
 import com.example.system.CapturedNotification
 import com.example.system.FocusGuardEngine
 import com.example.system.NotificationFeedStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +38,7 @@ data class LauncherUiState(
     val config: LauncherConfig = LauncherConfig(),
     val allApps: List<LauncherAppEntry> = emptyList(),
     val pinnedPackages: List<String> = emptyList(),
+    val orbitPackages: List<String> = emptyList(),
     val dockPackages: List<String> = emptyList(),
     val hiddenPackages: Set<String> = emptySet(),
     val customLabels: Map<String, String> = emptyMap(),
@@ -71,6 +75,70 @@ data class LauncherUiState(
             return pinnedPackages.mapNotNull { byPkg[it] }
         }
 
+    val effectiveConstellation: LauncherConstellation
+        get() = if (config.autoConstellationEnabled) {
+            inferCurrentConstellation()
+        } else {
+            config.activeConstellation
+        }
+
+    fun inferCurrentConstellation(calendar: java.util.Calendar = java.util.Calendar.getInstance()): LauncherConstellation {
+        if (focusGuardActive) return LauncherConstellation.WORK_STUDY
+        val hour = calendar.get(java.util.Calendar.HOUR_OF_DAY)
+        return when (hour) {
+            in 22..23, in 0..6 -> LauncherConstellation.NIGHT_REST
+            in 7..9, in 17..19 -> LauncherConstellation.COMMUTE
+            in 10..16 -> LauncherConstellation.WORK_STUDY
+            in 20..21 -> LauncherConstellation.MUSIC_MEDIA
+            else -> LauncherConstellation.ALL_APPS
+        }
+    }
+
+    val orbitApps: List<LauncherAppEntry>
+        get() {
+            val byPkg = visibleApps.associateBy { it.packageName }
+            val baseOrbit = orbitPackages.mapNotNull { byPkg[it] }.take(MAX_ORBIT_APPS)
+            val constellation = effectiveConstellation
+            if (constellation == LauncherConstellation.ALL_APPS) return baseOrbit
+
+            val matched = visibleApps.filter { app ->
+                val pkg = app.packageName.lowercase(java.util.Locale.US)
+                val label = app.displayLabel.lowercase(java.util.Locale.US)
+                when (constellation) {
+                    LauncherConstellation.WORK_STUDY ->
+                        app.category == AppCategory.STUDY_WORK || app.category == AppCategory.TOOLS ||
+                            pkg.contains("doc") || pkg.contains("sheet") || pkg.contains("slide") ||
+                            pkg.contains("slack") || pkg.contains("teams") || pkg.contains("keep") ||
+                            pkg.contains("notion") || pkg.contains("calc") || pkg.contains("task") ||
+                            pkg.contains("calendar") || pkg.contains("mail") || pkg.contains("drive") ||
+                            pkg.contains("code") || label.contains("notes") || label.contains("study")
+                    LauncherConstellation.MUSIC_MEDIA ->
+                        app.category == AppCategory.MEDIA ||
+                            pkg.contains("spotify") || pkg.contains("youtube") || pkg.contains("music") ||
+                            pkg.contains("netflix") || pkg.contains("sound") || pkg.contains("camera") ||
+                            pkg.contains("gallery") || pkg.contains("photo") || pkg.contains("prime") ||
+                            pkg.contains("media") || pkg.contains("vlc") || pkg.contains("audio")
+                    LauncherConstellation.COMMUTE ->
+                        app.category == AppCategory.TOOLS || app.category == AppCategory.SOCIAL ||
+                            pkg.contains("map") || pkg.contains("uber") || pkg.contains("ola") ||
+                            pkg.contains("transit") || pkg.contains("waze") || pkg.contains("phone") ||
+                            pkg.contains("dialer") || pkg.contains("whatsapp") || pkg.contains("message") ||
+                            pkg.contains("sms") || pkg.contains("metro") || label.contains("maps")
+                    LauncherConstellation.NIGHT_REST ->
+                        pkg.contains("clock") || pkg.contains("alarm") || pkg.contains("health") ||
+                            pkg.contains("sleep") || pkg.contains("fit") || pkg.contains("calm") ||
+                            pkg.contains("book") || pkg.contains("read") || pkg.contains("kindle") ||
+                            label.contains("clock") || label.contains("alarm")
+                    LauncherConstellation.ALL_APPS -> true
+                }
+            }
+            if (matched.isEmpty()) return baseOrbit
+            val matchSet = matched.map { it.packageName }.toSet()
+            val prioritizedFromBase = baseOrbit.filter { it.packageName in matchSet }
+            val extraMatched = matched.filterNot { it.packageName in prioritizedFromBase.map { b -> b.packageName }.toSet() }
+            return (prioritizedFromBase + extraMatched).take(MAX_ORBIT_APPS)
+        }
+
     val suggestedApps: List<LauncherAppEntry>
         get() = if (!config.showAiSuggestions) {
             emptyList()
@@ -104,31 +172,42 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(LauncherUiState())
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
 
+    private var refreshAppsJob: Job? = null
+    private var lastAppsScanElapsedMs: Long = 0L
+    private var lastObservedDistracting: Set<String>? = null
+
     init {
         VyomSecurityVault.ensureLoaded(getApplication())
         loadInitialState()
         observeSystemStreams()
     }
 
+    private fun persistAsync(block: (Context) -> Unit) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { block(ctx) }
+        }
+    }
+
     private fun loadInitialState() {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
-            val config = withContext(Dispatchers.IO) { LauncherRepository.loadConfig(ctx) }
-            val pinned = withContext(Dispatchers.IO) { LauncherRepository.loadPinnedPackages(ctx) }
-            val dock = withContext(Dispatchers.IO) { LauncherRepository.loadDockPackages(ctx) }
-            val hidden = withContext(Dispatchers.IO) { LauncherRepository.loadHiddenPackages(ctx) }
-            val labels = withContext(Dispatchers.IO) { LauncherRepository.loadCustomLabels(ctx) }
-            val categories = withContext(Dispatchers.IO) { LauncherRepository.loadCustomCategories(ctx) }
-            val folders = withContext(Dispatchers.IO) { LauncherRepository.loadFolders(ctx) }
-            val stats = withContext(Dispatchers.IO) { LauncherRepository.loadUsageStats(ctx) }
-            val widgetIds = withContext(Dispatchers.IO) { LauncherRepository.loadWidgetIds(ctx) }
-            val iconPacks = withContext(Dispatchers.IO) { LauncherRepository.discoverIconPacks(ctx) }
-            val wallpaper = withContext(Dispatchers.IO) {
-                LauncherRepository.decodeWallpaperBitmap(ctx, config.customWallpaperUri)
-            }
-            val distracting = FocusGuardEngine.state.value.selectedPackages
-            val apps = withContext(Dispatchers.IO) {
-                LauncherRepository.loadInstalledApps(
+            val loaded = withContext(Dispatchers.IO) {
+                val config = LauncherRepository.loadConfig(ctx)
+                val pinned = LauncherRepository.loadPinnedPackages(ctx)
+                val savedOrbit = LauncherRepository.loadOrbitPackages(ctx)
+                val dock = LauncherRepository.loadDockPackages(ctx)
+                val vyomDockSeeded = LauncherRepository.isVyomDockSeeded(ctx)
+                val hidden = LauncherRepository.loadHiddenPackages(ctx)
+                val labels = LauncherRepository.loadCustomLabels(ctx)
+                val categories = LauncherRepository.loadCustomCategories(ctx)
+                val folders = LauncherRepository.loadFolders(ctx)
+                val stats = LauncherRepository.loadUsageStats(ctx)
+                val widgetIds = LauncherRepository.loadWidgetIds(ctx)
+                val iconPacks = LauncherRepository.discoverIconPacks(ctx)
+                val wallpaper = LauncherRepository.decodeWallpaperBitmap(ctx, config.customWallpaperUri)
+                val distracting = FocusGuardEngine.state.value.selectedPackages
+                val apps = LauncherRepository.loadInstalledApps(
                     context = ctx,
                     pinnedPackages = pinned.toSet(),
                     dockPackages = dock.toSet(),
@@ -137,47 +216,89 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     customCategories = categories,
                     distractingPackages = distracting,
                 )
-            }
 
-            // Seed helpful default dock/pinned apps on very first launch so home screen is immediately alive.
-            val effectiveDock = if (dock.isEmpty() && apps.isNotEmpty()) {
-                apps.filterNot { it.isHidden }.take(config.dockCapacity).map { it.packageName }.also {
-                    LauncherRepository.saveDockPackages(ctx, it)
+                val selfPkg = ctx.packageName
+                val nonHiddenNonSelf = apps.filterNot { it.isHidden || it.packageName == selfPkg }
+                val effectiveDock = if (dock.isEmpty() && apps.isNotEmpty()) {
+                    val others = nonHiddenNonSelf.take((config.dockCapacity - 1).coerceAtLeast(0)).map { it.packageName }
+                    (listOf(selfPkg) + others).distinct().take(config.dockCapacity).also {
+                        LauncherRepository.saveDockPackages(ctx, it)
+                        LauncherRepository.markVyomDockSeeded(ctx)
+                    }
+                } else if (!vyomDockSeeded && selfPkg !in dock && apps.any { it.packageName == selfPkg }) {
+                    val merged = (listOf(selfPkg) + dock).distinct().take(config.dockCapacity)
+                    LauncherRepository.saveDockPackages(ctx, merged)
+                    LauncherRepository.markVyomDockSeeded(ctx)
+                    merged
+                } else {
+                    if (!vyomDockSeeded) LauncherRepository.markVyomDockSeeded(ctx)
+                    dock
                 }
-            } else {
-                dock
-            }
-            val effectivePinned = if (pinned.isEmpty() && apps.isNotEmpty()) {
-                apps.filterNot { it.isHidden }.take(8).map { it.packageName }.also {
-                    LauncherRepository.savePinnedPackages(ctx, it)
+                val effectivePinned = if (pinned.isEmpty() && nonHiddenNonSelf.isNotEmpty()) {
+                    nonHiddenNonSelf.take(8).map { it.packageName }.also {
+                        LauncherRepository.savePinnedPackages(ctx, it)
+                    }
+                } else {
+                    pinned
                 }
-            } else {
-                pinned
-            }
-            val hydratedApps = apps.map { entry ->
-                entry.copy(
-                    isPinned = entry.packageName in effectivePinned,
-                    isDock = entry.packageName in effectiveDock,
+                val effectiveOrbit = if (savedOrbit.isEmpty() && apps.isNotEmpty()) {
+                    val seedPool = effectivePinned.filterNot { it == selfPkg || it in hidden }
+                        .ifEmpty { nonHiddenNonSelf.take(8).map { it.packageName } }
+                    seedPool.distinct().take(8).also {
+                        LauncherRepository.saveOrbitPackages(ctx, it)
+                    }
+                } else {
+                    savedOrbit.take(MAX_ORBIT_APPS)
+                }
+                val hydratedApps = apps.map { entry ->
+                    entry.copy(
+                        isPinned = entry.packageName in effectivePinned,
+                        isDock = entry.packageName in effectiveDock,
+                    )
+                }
+                val isHome = LauncherRepository.isDefaultHome(ctx)
+                val listenerOn = NotificationFeedStore.isListenerEnabled(ctx)
+                listOf(
+                    isHome,
+                    listenerOn,
+                    config,
+                    hydratedApps,
+                    effectivePinned,
+                    effectiveOrbit,
+                    effectiveDock,
+                    hidden,
+                    labels,
+                    categories,
+                    folders,
+                    stats,
+                    widgetIds,
+                    iconPacks,
+                    wallpaper,
                 )
             }
 
+            lastAppsScanElapsedMs = SystemClock.elapsedRealtime()
+            lastObservedDistracting = FocusGuardEngine.state.value.selectedPackages
+
+            @Suppress("UNCHECKED_CAST")
             _uiState.update {
                 it.copy(
                     isLoading = false,
-                    isDefaultHome = LauncherRepository.isDefaultHome(ctx),
-                    notificationAccessEnabled = NotificationFeedStore.isListenerEnabled(ctx),
-                    config = config,
-                    allApps = hydratedApps,
-                    pinnedPackages = effectivePinned,
-                    dockPackages = effectiveDock,
-                    hiddenPackages = hidden,
-                    customLabels = labels,
-                    customCategories = categories,
-                    folders = folders,
-                    usageStats = stats,
-                    widgetIds = widgetIds,
-                    iconPacks = iconPacks,
-                    wallpaperBitmap = wallpaper,
+                    isDefaultHome = loaded[0] as Boolean,
+                    notificationAccessEnabled = loaded[1] as Boolean,
+                    config = loaded[2] as LauncherConfig,
+                    allApps = loaded[3] as List<LauncherAppEntry>,
+                    pinnedPackages = loaded[4] as List<String>,
+                    orbitPackages = loaded[5] as List<String>,
+                    dockPackages = loaded[6] as List<String>,
+                    hiddenPackages = loaded[7] as Set<String>,
+                    customLabels = loaded[8] as Map<String, String>,
+                    customCategories = loaded[9] as Map<String, AppCategory>,
+                    folders = loaded[10] as List<LauncherFolder>,
+                    usageStats = loaded[11] as Map<String, AppUsageStat>,
+                    widgetIds = loaded[12] as List<Int>,
+                    iconPacks = loaded[13] as List<LauncherIconPackInfo>,
+                    wallpaperBitmap = loaded[14] as Bitmap?,
                 )
             }
         }
@@ -192,15 +313,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             ) { counts, items, focus ->
                 Triple(counts, items, focus)
             }.collect { (counts, items, focus) ->
+                val distracting = focus.selectedPackages
+                val distractingChanged = distracting != lastObservedDistracting
+                if (distractingChanged) {
+                    lastObservedDistracting = distracting
+                }
                 _uiState.update { st ->
-                    val distracting = focus.selectedPackages
                     st.copy(
                         badgeCounts = counts,
                         recentNotifications = items,
                         focusGuardActive = focus.active && !focus.isOnTemporaryBreak,
                         focusRemainingSeconds = focus.remainingSeconds,
                         focusSessionLabel = focus.sessionLabel,
-                        allApps = st.allApps.map { it.copy(isDistracting = it.packageName in distracting) },
+                        allApps = if (distractingChanged) {
+                            st.allApps.map { it.copy(isDistracting = it.packageName in distracting) }
+                        } else {
+                            st.allApps
+                        },
                     )
                 }
             }
@@ -209,56 +338,176 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshStatus() {
         val ctx = getApplication<Application>()
-        _uiState.update {
-            it.copy(
-                isDefaultHome = LauncherRepository.isDefaultHome(ctx),
-                notificationAccessEnabled = NotificationFeedStore.isListenerEnabled(ctx),
-            )
-        }
-    }
-
-    fun refreshApps() {
-        val ctx = getApplication<Application>()
-        val st = _uiState.value
         viewModelScope.launch {
-            val iconPacks = withContext(Dispatchers.IO) { LauncherRepository.discoverIconPacks(ctx) }
-            val apps = withContext(Dispatchers.IO) {
-                LauncherRepository.loadInstalledApps(
-                    context = ctx,
-                    pinnedPackages = st.pinnedPackages.toSet(),
-                    dockPackages = st.dockPackages.toSet(),
-                    hiddenPackages = st.hiddenPackages,
-                    customLabels = st.customLabels,
-                    customCategories = st.customCategories,
-                    distractingPackages = FocusGuardEngine.state.value.selectedPackages,
-                )
+            val (isHome, listenerOn) = withContext(Dispatchers.IO) {
+                LauncherRepository.isDefaultHome(ctx) to NotificationFeedStore.isListenerEnabled(ctx)
             }
             _uiState.update {
                 it.copy(
-                    isLoading = false,
-                    allApps = apps,
-                    iconPacks = iconPacks,
-                    isDefaultHome = LauncherRepository.isDefaultHome(ctx),
-                    notificationAccessEnabled = NotificationFeedStore.isListenerEnabled(ctx),
+                    isDefaultHome = isHome,
+                    notificationAccessEnabled = listenerOn,
                 )
             }
         }
     }
 
-    fun updateConfig(transform: (LauncherConfig) -> LauncherConfig) {
+    fun refreshAppsOnResume(minIntervalMs: Long = 15_000L) {
+        val elapsed = SystemClock.elapsedRealtime() - lastAppsScanElapsedMs
+        if (_uiState.value.allApps.isEmpty() || elapsed >= minIntervalMs) {
+            refreshApps(removedPackage = null, debounceMs = 120L)
+        }
+    }
+
+    fun refreshApps(removedPackage: String? = null, debounceMs: Long = 0L) {
         val ctx = getApplication<Application>()
+        if (!removedPackage.isNullOrBlank()) {
+            LauncherRepository.evictPackageIcon(removedPackage)
+            var savePinned: List<String>? = null
+            var saveOrbit: List<String>? = null
+            var saveDock: List<String>? = null
+            var saveHidden: Set<String>? = null
+            var saveFolders: List<LauncherFolder>? = null
+
+            _uiState.update { cur ->
+                val prunedPinned = cur.pinnedPackages.filterNot { it == removedPackage }
+                val prunedOrbit = cur.orbitPackages.filterNot { it == removedPackage }
+                val prunedDock = cur.dockPackages.filterNot { it == removedPackage }
+                val prunedHidden = cur.hiddenPackages - removedPackage
+                val prunedFolders = cur.folders.mapNotNull { f ->
+                    val remaining = f.packageNames.filterNot { it == removedPackage }
+                    if (remaining.isEmpty()) null else f.copy(packageNames = remaining)
+                }
+                if (prunedPinned != cur.pinnedPackages) savePinned = prunedPinned
+                if (prunedOrbit != cur.orbitPackages) saveOrbit = prunedOrbit
+                if (prunedDock != cur.dockPackages) saveDock = prunedDock
+                if (prunedHidden != cur.hiddenPackages) saveHidden = prunedHidden
+                if (prunedFolders != cur.folders) saveFolders = prunedFolders
+                cur.copy(
+                    allApps = cur.allApps.filterNot { it.packageName == removedPackage },
+                    pinnedPackages = prunedPinned,
+                    orbitPackages = prunedOrbit,
+                    dockPackages = prunedDock,
+                    hiddenPackages = prunedHidden,
+                    folders = prunedFolders,
+                )
+            }
+            if (savePinned != null || saveOrbit != null || saveDock != null || saveHidden != null || saveFolders != null) {
+                persistAsync { appCtx ->
+                    savePinned?.let { LauncherRepository.savePinnedPackages(appCtx, it) }
+                    saveOrbit?.let { LauncherRepository.saveOrbitPackages(appCtx, it) }
+                    saveDock?.let { LauncherRepository.saveDockPackages(appCtx, it) }
+                    saveHidden?.let { LauncherRepository.saveHiddenPackages(appCtx, it) }
+                    saveFolders?.let { LauncherRepository.saveFolders(appCtx, it) }
+                }
+            }
+        }
+
+        refreshAppsJob?.cancel()
+        refreshAppsJob = viewModelScope.launch {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            val snapshot = _uiState.value
+            val distractingSnapshot = FocusGuardEngine.state.value.selectedPackages
+            val (iconPacks, apps, isHome, listenerOn) = withContext(Dispatchers.IO) {
+                val packs = LauncherRepository.discoverIconPacks(ctx)
+                val loadedApps = LauncherRepository.loadInstalledApps(
+                    context = ctx,
+                    pinnedPackages = snapshot.pinnedPackages.toSet(),
+                    dockPackages = snapshot.dockPackages.toSet(),
+                    hiddenPackages = snapshot.hiddenPackages,
+                    customLabels = snapshot.customLabels,
+                    customCategories = snapshot.customCategories,
+                    distractingPackages = distractingSnapshot,
+                )
+                val home = LauncherRepository.isDefaultHome(ctx)
+                val listener = NotificationFeedStore.isListenerEnabled(ctx)
+                RefreshScanBundle(packs, loadedApps, home, listener)
+            }
+            lastAppsScanElapsedMs = SystemClock.elapsedRealtime()
+            lastObservedDistracting = distractingSnapshot
+
+            var savePinned: List<String>? = null
+            var saveOrbit: List<String>? = null
+            var saveDock: List<String>? = null
+            var saveHidden: Set<String>? = null
+            var saveFolders: List<LauncherFolder>? = null
+
+            _uiState.update { cur ->
+                if (apps.isEmpty()) {
+                    return@update cur.copy(
+                        isLoading = false,
+                        allApps = apps,
+                        iconPacks = iconPacks,
+                        isDefaultHome = isHome,
+                        notificationAccessEnabled = listenerOn,
+                    )
+                }
+                val installedSet = apps.mapTo(HashSet(apps.size)) { it.packageName }
+                val prunedPinned = cur.pinnedPackages.filter { it in installedSet }
+                val prunedOrbit = cur.orbitPackages.filter { it in installedSet }.take(MAX_ORBIT_APPS)
+                val prunedDock = cur.dockPackages.filter { it in installedSet }
+                val prunedHidden = cur.hiddenPackages.filterTo(LinkedHashSet()) { it in installedSet }
+                val prunedFolders = cur.folders.mapNotNull { f ->
+                    val remaining = f.packageNames.filter { it in installedSet }
+                    if (remaining.isEmpty()) null else f.copy(packageNames = remaining)
+                }
+                if (prunedPinned != cur.pinnedPackages) savePinned = prunedPinned
+                if (prunedOrbit != cur.orbitPackages) saveOrbit = prunedOrbit
+                if (prunedDock != cur.dockPackages) saveDock = prunedDock
+                if (prunedHidden != cur.hiddenPackages) saveHidden = prunedHidden
+                if (prunedFolders != cur.folders) saveFolders = prunedFolders
+                cur.copy(
+                    isLoading = false,
+                    allApps = apps,
+                    pinnedPackages = prunedPinned,
+                    orbitPackages = prunedOrbit,
+                    dockPackages = prunedDock,
+                    hiddenPackages = prunedHidden,
+                    folders = prunedFolders,
+                    iconPacks = iconPacks,
+                    isDefaultHome = isHome,
+                    notificationAccessEnabled = listenerOn,
+                )
+            }
+            if (savePinned != null || saveOrbit != null || saveDock != null || saveHidden != null || saveFolders != null) {
+                persistAsync { appCtx ->
+                    savePinned?.let { LauncherRepository.savePinnedPackages(appCtx, it) }
+                    saveOrbit?.let { LauncherRepository.saveOrbitPackages(appCtx, it) }
+                    saveDock?.let { LauncherRepository.saveDockPackages(appCtx, it) }
+                    saveHidden?.let { LauncherRepository.saveHiddenPackages(appCtx, it) }
+                    saveFolders?.let { LauncherRepository.saveFolders(appCtx, it) }
+                }
+            }
+        }
+    }
+
+    private data class RefreshScanBundle(
+        val iconPacks: List<LauncherIconPackInfo>,
+        val apps: List<LauncherAppEntry>,
+        val isHome: Boolean,
+        val listenerEnabled: Boolean,
+    )
+
+    fun updateConfig(transform: (LauncherConfig) -> LauncherConfig) {
         val oldPack = _uiState.value.config.selectedIconPackPackage
         val oldWallpaper = _uiState.value.config.customWallpaperUri
-        val updated = transform(_uiState.value.config)
-        LauncherRepository.saveConfig(ctx, updated)
-        if (oldPack != updated.selectedIconPackPackage) {
+        var savedConfig: LauncherConfig? = null
+        _uiState.update { cur ->
+            val updated = transform(cur.config)
+            savedConfig = updated
+            cur.copy(config = updated)
+        }
+        val latest = savedConfig ?: return
+        if (oldPack != latest.selectedIconPackPackage) {
             LauncherRepository.clearIconCache()
         }
-        _uiState.update { it.copy(config = updated) }
-        if (oldWallpaper != updated.customWallpaperUri) {
+        persistAsync { ctx -> LauncherRepository.saveConfig(ctx, latest) }
+        if (oldWallpaper != latest.customWallpaperUri) {
+            val ctx = getApplication<Application>()
             viewModelScope.launch {
                 val bmp = withContext(Dispatchers.IO) {
-                    LauncherRepository.decodeWallpaperBitmap(ctx, updated.customWallpaperUri)
+                    LauncherRepository.decodeWallpaperBitmap(ctx, latest.customWallpaperUri)
                 }
                 _uiState.update { it.copy(wallpaperBitmap = bmp) }
             }
@@ -275,7 +524,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             }
             if (bmp != null) {
                 val updated = _uiState.value.config.copy(customWallpaperUri = persistedUri)
-                LauncherRepository.saveConfig(context, updated)
+                persistAsync { ctx -> LauncherRepository.saveConfig(ctx, updated) }
                 _uiState.update {
                     it.copy(
                         config = updated,
@@ -291,9 +540,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun resetToDefaultOrbWallpaper(context: Context = getApplication()) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { LauncherRepository.clearCustomWallpaperFile(context) }
             val updated = _uiState.value.config.copy(customWallpaperUri = "")
-            LauncherRepository.saveConfig(context, updated)
+            withContext(Dispatchers.IO) {
+                LauncherRepository.clearCustomWallpaperFile(context)
+                LauncherRepository.saveConfig(context, updated)
+            }
             _uiState.update {
                 it.copy(
                     config = updated,
@@ -367,9 +618,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun recordAppLaunch(packageName: String) {
-        val ctx = getApplication<Application>()
         val bucket = UsageBucket.current()
         val now = System.currentTimeMillis()
+        var savedStats: Map<String, AppUsageStat>? = null
         _uiState.update { st ->
             val current = st.usageStats[packageName] ?: AppUsageStat()
             val updatedBuckets = current.bucketCounts.toMutableMap().apply {
@@ -380,20 +631,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 totalCount = current.totalCount + 1,
                 bucketCounts = updatedBuckets,
             ))
-            LauncherRepository.saveUsageStats(ctx, nextStats)
+            savedStats = nextStats
             st.copy(usageStats = nextStats)
         }
+        savedStats?.let { stats -> persistAsync { ctx -> LauncherRepository.saveUsageStats(ctx, stats) } }
     }
 
     fun togglePinned(packageName: String) {
-        val ctx = getApplication<Application>()
+        var savedPinned: List<String>? = null
         _uiState.update { st ->
             val next = if (packageName in st.pinnedPackages) {
                 st.pinnedPackages - packageName
             } else {
                 st.pinnedPackages + packageName
             }
-            LauncherRepository.savePinnedPackages(ctx, next)
+            savedPinned = next
             val added = packageName in next
             st.copy(
                 pinnedPackages = next,
@@ -401,10 +653,66 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 statusMessage = if (added) "Pinned to home" else "Unpinned from home",
             )
         }
+        savedPinned?.let { pinned -> persistAsync { ctx -> LauncherRepository.savePinnedPackages(ctx, pinned) } }
+    }
+
+    fun addAppToOrbit(packageName: String): Boolean {
+        val ctx = getApplication<Application>()
+        val cur = _uiState.value.orbitPackages
+        if (packageName in cur) return true
+        if (cur.size >= MAX_ORBIT_APPS) {
+            showStatus(ctx.getString(R.string.launcher_orbit_full_error))
+            return false
+        }
+        val next = (cur + packageName).distinct().take(MAX_ORBIT_APPS)
+        _uiState.update { it.copy(orbitPackages = next) }
+        persistAsync { appCtx -> LauncherRepository.saveOrbitPackages(appCtx, next) }
+        return true
+    }
+
+    fun removeAppFromOrbit(packageName: String) {
+        var savedOrbit: List<String>? = null
+        _uiState.update { st ->
+            val next = st.orbitPackages.filterNot { it == packageName }
+            savedOrbit = next
+            st.copy(orbitPackages = next, statusMessage = "Removed from orbit")
+        }
+        savedOrbit?.let { orbit -> persistAsync { ctx -> LauncherRepository.saveOrbitPackages(ctx, orbit) } }
+    }
+
+    fun toggleOrbitApp(packageName: String): Boolean {
+        return if (packageName in _uiState.value.orbitPackages) {
+            removeAppFromOrbit(packageName)
+            true
+        } else {
+            addAppToOrbit(packageName)
+        }
+    }
+
+    fun reorderOrbitApp(fromIndex: Int, toIndex: Int) {
+        var savedOrbit: List<String>? = null
+        _uiState.update { st ->
+            val list = st.orbitPackages.toMutableList()
+            if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) {
+                return@update st
+            }
+            val moved = list.removeAt(fromIndex)
+            list.add(toIndex, moved)
+            savedOrbit = list
+            st.copy(orbitPackages = list)
+        }
+        savedOrbit?.let { orbit -> persistAsync { ctx -> LauncherRepository.saveOrbitPackages(ctx, orbit) } }
+    }
+
+    fun moveOrbitAppByStep(packageName: String, delta: Int) {
+        val idx = _uiState.value.orbitPackages.indexOf(packageName)
+        if (idx < 0) return
+        val target = (idx + delta).coerceIn(0, _uiState.value.orbitPackages.lastIndex)
+        reorderOrbitApp(idx, target)
     }
 
     fun toggleDock(packageName: String) {
-        val ctx = getApplication<Application>()
+        var savedDock: List<String>? = null
         _uiState.update { st ->
             val alreadyIn = packageName in st.dockPackages
             val next = if (alreadyIn) {
@@ -412,7 +720,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             } else {
                 (st.dockPackages + packageName).takeLast(st.config.dockCapacity)
             }
-            LauncherRepository.saveDockPackages(ctx, next)
+            savedDock = next
             val nextSet = next.toSet()
             st.copy(
                 dockPackages = next,
@@ -420,22 +728,29 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 statusMessage = if (alreadyIn) "Removed from dock" else "Added to dock",
             )
         }
+        savedDock?.let { dock -> persistAsync { ctx -> LauncherRepository.saveDockPackages(ctx, dock) } }
     }
 
     fun setHidden(packageName: String, hidden: Boolean) {
-        val ctx = getApplication<Application>()
+        var savedHidden: Set<String>? = null
+        var savedPinned: List<String>? = null
+        var savedOrbit: List<String>? = null
+        var savedDock: List<String>? = null
         _uiState.update { st ->
             val nextHidden = if (hidden) st.hiddenPackages + packageName else st.hiddenPackages - packageName
-            LauncherRepository.saveHiddenPackages(ctx, nextHidden)
+            savedHidden = nextHidden
             val nextPinned = if (hidden) st.pinnedPackages - packageName else st.pinnedPackages
+            val nextOrbit = if (hidden) st.orbitPackages - packageName else st.orbitPackages
             val nextDock = if (hidden) st.dockPackages - packageName else st.dockPackages
             if (hidden) {
-                LauncherRepository.savePinnedPackages(ctx, nextPinned)
-                LauncherRepository.saveDockPackages(ctx, nextDock)
+                savedPinned = nextPinned
+                savedOrbit = nextOrbit
+                savedDock = nextDock
             }
             st.copy(
                 hiddenPackages = nextHidden,
                 pinnedPackages = nextPinned,
+                orbitPackages = nextOrbit,
                 dockPackages = nextDock,
                 allApps = st.allApps.map {
                     if (it.packageName == packageName) {
@@ -447,14 +762,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 statusMessage = if (hidden) "Moved to Hidden Vault" else "Restored from Hidden Vault",
             )
         }
+        persistAsync { ctx ->
+            savedHidden?.let { LauncherRepository.saveHiddenPackages(ctx, it) }
+            savedPinned?.let { LauncherRepository.savePinnedPackages(ctx, it) }
+            savedOrbit?.let { LauncherRepository.saveOrbitPackages(ctx, it) }
+            savedDock?.let { LauncherRepository.saveDockPackages(ctx, it) }
+        }
     }
 
     fun renameApp(packageName: String, newName: String) {
-        val ctx = getApplication<Application>()
         val clean = newName.trim()
+        var savedLabels: Map<String, String>? = null
         _uiState.update { st ->
             val next = if (clean.isEmpty()) st.customLabels - packageName else st.customLabels + (packageName to clean)
-            LauncherRepository.saveCustomLabels(ctx, next)
+            savedLabels = next
             st.copy(
                 customLabels = next,
                 allApps = st.allApps.map {
@@ -463,17 +784,18 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 statusMessage = if (clean.isEmpty()) "Reset app name" else "Renamed to $clean",
             )
         }
+        savedLabels?.let { labels -> persistAsync { ctx -> LauncherRepository.saveCustomLabels(ctx, labels) } }
     }
 
     fun setAppCategory(packageName: String, category: AppCategory) {
-        val ctx = getApplication<Application>()
+        var savedCategories: Map<String, AppCategory>? = null
         _uiState.update { st ->
             val next = if (category == AppCategory.ALL) {
                 st.customCategories - packageName
             } else {
                 st.customCategories + (packageName to category)
             }
-            LauncherRepository.saveCustomCategories(ctx, next)
+            savedCategories = next
             st.copy(
                 customCategories = next,
                 allApps = st.allApps.map {
@@ -482,11 +804,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 statusMessage = "Category set to ${category.label}",
             )
         }
+        savedCategories?.let { cats -> persistAsync { ctx -> LauncherRepository.saveCustomCategories(ctx, cats) } }
     }
 
     fun createOrAddToFolder(folderTitle: String, packageName: String) {
-        val ctx = getApplication<Application>()
         val cleanTitle = folderTitle.trim().ifEmpty { "Folder" }
+        var savedFolders: List<LauncherFolder>? = null
         _uiState.update { st ->
             val existing = st.folders.firstOrNull { it.title.equals(cleanTitle, ignoreCase = true) }
             val nextFolders = if (existing != null) {
@@ -500,13 +823,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     packageNames = listOf(packageName),
                 )
             }
-            LauncherRepository.saveFolders(ctx, nextFolders)
+            savedFolders = nextFolders
             st.copy(folders = nextFolders, statusMessage = "Added to $cleanTitle")
         }
+        savedFolders?.let { folders -> persistAsync { ctx -> LauncherRepository.saveFolders(ctx, folders) } }
     }
 
     fun removeFromFolder(folderId: String, packageName: String) {
-        val ctx = getApplication<Application>()
+        var savedFolders: List<LauncherFolder>? = null
         _uiState.update { st ->
             val nextFolders = st.folders.mapNotNull { f ->
                 if (f.id != folderId) {
@@ -516,20 +840,22 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     if (remaining.isEmpty()) null else f.copy(packageNames = remaining)
                 }
             }
-            LauncherRepository.saveFolders(ctx, nextFolders)
+            savedFolders = nextFolders
             st.copy(folders = nextFolders)
         }
+        savedFolders?.let { folders -> persistAsync { ctx -> LauncherRepository.saveFolders(ctx, folders) } }
     }
 
     fun renameFolder(folderId: String, newTitle: String) {
         val clean = newTitle.trim()
         if (clean.isEmpty()) return
-        val ctx = getApplication<Application>()
+        var savedFolders: List<LauncherFolder>? = null
         _uiState.update { st ->
             val nextFolders = st.folders.map { if (it.id == folderId) it.copy(title = clean) else it }
-            LauncherRepository.saveFolders(ctx, nextFolders)
+            savedFolders = nextFolders
             st.copy(folders = nextFolders)
         }
+        savedFolders?.let { folders -> persistAsync { ctx -> LauncherRepository.saveFolders(ctx, folders) } }
     }
 
     fun unlockVault(context: Context, onResult: (Boolean) -> Unit = {}) {
@@ -574,21 +900,23 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun addWidgetId(widgetId: Int) {
-        val ctx = getApplication<Application>()
+        var savedWidgets: List<Int>? = null
         _uiState.update { st ->
             val next = (st.widgetIds + widgetId).distinct()
-            LauncherRepository.saveWidgetIds(ctx, next)
+            savedWidgets = next
             st.copy(widgetIds = next)
         }
+        savedWidgets?.let { widgets -> persistAsync { ctx -> LauncherRepository.saveWidgetIds(ctx, widgets) } }
     }
 
     fun removeWidgetId(widgetId: Int) {
-        val ctx = getApplication<Application>()
+        var savedWidgets: List<Int>? = null
         _uiState.update { st ->
             val next = st.widgetIds.filterNot { it == widgetId }
-            LauncherRepository.saveWidgetIds(ctx, next)
+            savedWidgets = next
             st.copy(widgetIds = next)
         }
+        savedWidgets?.let { widgets -> persistAsync { ctx -> LauncherRepository.saveWidgetIds(ctx, widgets) } }
     }
 
     fun executeSystemGesture(
@@ -648,6 +976,50 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun clearStatus() {
         _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun setOrbitPhysicsMode(mode: OrbitPhysicsMode) {
+        updateConfig { it.copy(orbitPhysicsMode = mode) }
+        showStatus("Orbit physics: ${mode.displayName}")
+    }
+
+    fun setActiveConstellation(constellation: LauncherConstellation) {
+        updateConfig { it.copy(activeConstellation = constellation, autoConstellationEnabled = false) }
+        showStatus("Constellation: ${constellation.displayName}")
+    }
+
+    fun setAutoConstellationEnabled(enabled: Boolean) {
+        updateConfig { it.copy(autoConstellationEnabled = enabled) }
+        showStatus(if (enabled) "Auto-Constellations enabled" else "Manual Constellation mode")
+    }
+
+    fun setTouchShockwavesEnabled(enabled: Boolean) {
+        updateConfig { it.copy(touchShockwavesEnabled = enabled) }
+    }
+
+    fun setWarpLaunchEnabled(enabled: Boolean) {
+        updateConfig { it.copy(warpLaunchEnabled = enabled) }
+    }
+
+    fun setIntentSatellitesEnabled(enabled: Boolean) {
+        updateConfig { it.copy(intentSatellitesEnabled = enabled) }
+    }
+
+    fun setNotificationSparksEnabled(enabled: Boolean) {
+        updateConfig { it.copy(notificationSparksEnabled = enabled) }
+    }
+
+    fun replyToNotification(context: Context, notificationKey: String, replyText: String): Boolean {
+        val clean = replyText.trim()
+        if (clean.isEmpty()) return false
+        val ok = com.example.system.RemoteInputDispatcher.sendReply(context, notificationKey, clean)
+        if (ok) {
+            showStatus("Reply sent.")
+            NotificationFeedStore.removeByKey(notificationKey)
+        } else {
+            showStatus("Failed to send quick reply.")
+        }
+        return ok
     }
 
     fun buildOpenSelfSettingsIntent(context: Context): Intent =

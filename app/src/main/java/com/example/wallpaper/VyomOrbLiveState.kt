@@ -247,6 +247,8 @@ object VyomOrbLiveBridge {
 
     @Volatile
     private var liveSnapshot = VyomOrbLiveSnapshot()
+    @Volatile
+    private var cachedPersistedTheme: OrbThemeMode? = null
     private var loadedConfig = false
 
     private val _config = MutableStateFlow(VyomOrbWallpaperConfig())
@@ -272,13 +274,12 @@ object VyomOrbLiveBridge {
 
     fun currentSnapshot(context: Context): VyomOrbLiveSnapshot {
         val snap = liveSnapshot
-        val themeFromPrefs = readPersistedOrbTheme(context)
         val effectiveTheme = if (snap.state == OrbAnimState.LOCKDOWN) {
             OrbThemeMode.CRIMSON_LOCKDOWN
         } else if (snap.updatedAtMillis > 0L) {
             snap.themeMode
         } else {
-            themeFromPrefs
+            cachedPersistedTheme ?: refreshPersistedTheme(context)
         }
         val overrideState = _config.value.previewStateOverride
         val effectiveState = overrideState ?: snap.state
@@ -295,11 +296,22 @@ object VyomOrbLiveBridge {
         )
     }
 
-    private fun readPersistedOrbTheme(context: Context): OrbThemeMode {
+    fun refreshPersistedTheme(context: Context): OrbThemeMode {
         val raw = context.applicationContext
             .getSharedPreferences(WakeWordContract.PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_THEME_KEY, OrbThemeMode.AMBER_MK2.name)
-        return OrbThemeMode.entries.firstOrNull { it.name == raw } ?: OrbThemeMode.AMBER_MK2
+        val resolved = OrbThemeMode.entries.firstOrNull { it.name == raw } ?: OrbThemeMode.AMBER_MK2
+        cachedPersistedTheme = resolved
+        return resolved
+    }
+
+    fun invalidateThemeCache() {
+        cachedPersistedTheme = null
+    }
+
+    fun resetForTest() {
+        liveSnapshot = VyomOrbLiveSnapshot()
+        cachedPersistedTheme = null
     }
 
     fun ensureLoaded(context: Context): VyomOrbWallpaperConfig {

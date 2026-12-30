@@ -94,6 +94,7 @@ enum class HubSection {
 
 enum class SettingsSubBranch {
     ROOT,
+    BEHAVIOR,
     CONNECTORS,
     VOICE_OUTPUT,
     WAKE_WORD,

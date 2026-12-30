@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -59,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -137,6 +139,19 @@ fun GeminiApiSettingsSubBranch(
             onDismissSlotModelNotice = viewModel::clearProjectSlotModelNotice,
         )
 
+        HudSectionLabel(stringResource(R.string.api_engine_live_screen_share_section))
+        GeminiLiveScreenShareKeyCard(
+            savedPreview = state.geminiLiveKeyPreview,
+            hasFallbackAgentOrChatKey = !state.projectApiKeyPreviews[com.example.vyomcore.VyomApiProjectSlot.AGENT].isNullOrBlank() ||
+                !state.projectApiKeyPreviews[com.example.vyomcore.VyomApiProjectSlot.CHAT].isNullOrBlank(),
+            wsTestBusy = state.geminiLiveWsTestBusy,
+            wsTestSuccess = state.geminiLiveWsTestSuccess,
+            wsTestMessage = state.geminiLiveWsTestMessage,
+            onSaveKey = viewModel::saveGeminiLiveScreenShareKey,
+            onClearKey = viewModel::clearGeminiLiveScreenShareKey,
+            onTestWebSocket = viewModel::testGeminiLiveWebSocket,
+        )
+
         HudSectionLabel(stringResource(R.string.api_engine_section_models))
         LiveModelSelectionCard(
             state = state,
@@ -185,6 +200,310 @@ fun GeminiApiSettingsSubBranch(
                         color = TextMuted,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GeminiLiveScreenShareKeyCard(
+    savedPreview: String,
+    hasFallbackAgentOrChatKey: Boolean,
+    wsTestBusy: Boolean,
+    wsTestSuccess: Boolean?,
+    wsTestMessage: String,
+    onSaveKey: (String) -> Boolean,
+    onClearKey: () -> Unit,
+    onTestWebSocket: () -> Unit,
+) {
+    val palette = LocalOrbPalette.current
+    val clipboard = LocalClipboardManager.current
+    var draft by remember { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
+    var localFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val isSaved = savedPreview.isNotBlank()
+    val canTestWs = !wsTestBusy && (isSaved || hasFallbackAgentOrChatKey)
+
+    HudGlassCard {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("gemini_live_screen_share_key_card"),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WifiTethering,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.api_engine_live_screen_share_title),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (isSaved) Color(0xFF4ADE80).copy(alpha = 0.14f)
+                            else MutedDark.copy(alpha = 0.7f),
+                        )
+                        .border(
+                            1.dp,
+                            if (isSaved) Color(0xFF4ADE80).copy(alpha = 0.45f) else BorderSubtle,
+                            CircleShape,
+                        )
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("live_slot_6_status_badge"),
+                ) {
+                    if (isSaved) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = Color(0xFF4ADE80),
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                    Text(
+                        text = if (isSaved) "SAVED" else "OPTIONAL",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp,
+                        ),
+                        color = if (isSaved) Color(0xFF4ADE80) else TextMuted,
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.api_engine_live_screen_share_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+            )
+
+            Text(
+                text = when {
+                    isSaved -> stringResource(R.string.api_engine_project_saved, savedPreview)
+                    hasFallbackAgentOrChatKey -> stringResource(R.string.api_engine_live_screen_share_fallback_note)
+                    else -> stringResource(R.string.api_engine_project_not_set)
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = if (isSaved) palette.accent else TextMuted,
+                modifier = Modifier.testTag("live_slot_6_preview"),
+            )
+
+            OutlinedTextField(
+                value = draft,
+                onValueChange = {
+                    draft = it
+                    localFeedback = null
+                },
+                singleLine = true,
+                label = { Text(stringResource(R.string.api_engine_live_screen_share_label)) },
+                placeholder = { Text(stringResource(R.string.api_engine_live_screen_share_hint)) },
+                visualTransformation = if (showKey) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(
+                        onClick = { showKey = !showKey },
+                        modifier = Modifier.testTag("live_slot_6_visibility_toggle"),
+                    ) {
+                        Icon(
+                            imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = stringResource(
+                                if (showKey) R.string.api_engine_hide_key_cd
+                                else R.string.api_engine_show_key_cd,
+                            ),
+                            tint = palette.accent,
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("live_slot_6_input"),
+            )
+
+            localFeedback?.let { (ok, msg) ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ok) Color(0xFF4ADE80) else DestructiveRed,
+                    modifier = Modifier.testTag("live_slot_6_feedback"),
+                )
+            }
+
+            if (wsTestMessage.isNotBlank()) {
+                val color = when (wsTestSuccess) {
+                    true -> Color(0xFF4ADE80)
+                    false -> DestructiveRed
+                    null -> palette.accent
+                }
+                Text(
+                    text = wsTestMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = color,
+                    modifier = Modifier.testTag("live_slot_6_ws_test_result"),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                        if (pasted.isNotEmpty()) {
+                            draft = pasted
+                            localFeedback = null
+                        } else {
+                            localFeedback = false to "Clipboard is empty."
+                        }
+                    },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TextBody),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("live_slot_6_paste_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentPaste,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.api_engine_project_paste).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.sp,
+                            letterSpacing = 1.0.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        val ok = onSaveKey(draft)
+                        if (ok) {
+                            draft = ""
+                            showKey = false
+                            localFeedback = true to "Gemini Live key encrypted & saved."
+                        } else {
+                            localFeedback = false to "Enter a valid Gemini API key (20+ characters)."
+                        }
+                    },
+                    enabled = draft.isNotBlank(),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.primary,
+                        contentColor = VoidBlack,
+                        disabledContainerColor = MutedDark,
+                        disabledContentColor = TextMuted,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("live_slot_6_save_btn"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.api_engine_project_save).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.sp,
+                            letterSpacing = 1.2.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                    )
+                }
+
+                if (isSaved) {
+                    OutlinedButton(
+                        onClick = {
+                            onClearKey()
+                            draft = ""
+                            showKey = false
+                            localFeedback = true to "Gemini Live key cleared."
+                        },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, DestructiveRed.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = DestructiveRed),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("live_slot_6_clear_btn"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.api_engine_project_clear).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 11.sp,
+                                letterSpacing = 1.0.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onTestWebSocket,
+                enabled = canTestWs,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.65f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("live_slot_6_test_ws_btn"),
+            ) {
+                if (wsTestBusy) {
+                    CircularProgressIndicator(
+                        strokeWidth = 1.8.dp,
+                        color = palette.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.WifiTethering,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(
+                        if (wsTestBusy) R.string.api_engine_live_testing_ws_btn
+                        else R.string.api_engine_live_test_ws_btn,
+                    ).uppercase(Locale.US),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        letterSpacing = 1.0.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                )
             }
         }
     }

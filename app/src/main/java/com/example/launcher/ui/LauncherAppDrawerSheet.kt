@@ -133,6 +133,8 @@ fun LauncherAppDrawerSheet(
     state: LauncherUiState,
     onLaunchApp: (LauncherAppEntry) -> Unit,
     onTogglePin: (String) -> Unit,
+    onToggleOrbit: (String) -> Unit = {},
+    orbitPackages: List<String> = emptyList(),
     onToggleDock: (String) -> Unit,
     onHideInVault: (String) -> Unit,
     onToggleAppLock: (String) -> Unit = {},
@@ -528,6 +530,15 @@ fun LauncherAppDrawerSheet(
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
                 HorizontalDivider(color = BorderSubtle)
+                val isOnOrbit = activeContextApp.packageName in orbitPackages
+                DrawerActionRow(
+                    Icons.Rounded.AutoAwesome,
+                    if (isOnOrbit) "Remove from Orbit" else "Add to Orbit",
+                    modifier = Modifier.testTag("drawer_toggle_orbit_btn"),
+                ) {
+                    onToggleOrbit(activeContextApp.packageName)
+                    contextApp = null
+                }
                 DrawerActionRow(Icons.Rounded.PushPin, if (activeContextApp.isPinned) "Unpin from Home" else "Pin to Home") {
                     onTogglePin(activeContextApp.packageName)
                     contextApp = null
@@ -557,13 +568,20 @@ fun LauncherAppDrawerSheet(
                     contextApp = null
                 }
                 DrawerActionRow(Icons.Rounded.Info, "App Info") {
-                    LauncherRepository.openAppInfo(context, activeContextApp.packageName)
+                    val pkg = activeContextApp.packageName
                     contextApp = null
+                    LauncherRepository.openAppInfo(context, pkg)
                 }
-                if (!activeContextApp.isSystemApp) {
-                    DrawerActionRow(Icons.Rounded.DeleteOutline, "Uninstall", tint = DestructiveRed) {
-                        LauncherRepository.requestUninstall(context, activeContextApp.packageName)
+                if (activeContextApp.canUninstall(context.packageName)) {
+                    DrawerActionRow(
+                        icon = Icons.Rounded.DeleteOutline,
+                        label = "Uninstall",
+                        tint = DestructiveRed,
+                        modifier = Modifier.testTag("drawer_uninstall_btn"),
+                    ) {
+                        val pkg = activeContextApp.packageName
                         contextApp = null
+                        LauncherRepository.requestUninstall(context, pkg)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -910,12 +928,13 @@ private fun DrawerActionRow(
     icon: ImageVector,
     label: String,
     tint: Color = TextBody,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))

@@ -76,8 +76,8 @@ class VyomLauncherActivity : ComponentActivity() {
         appWidgetManager = AppWidgetManager.getInstance(this)
         appWidgetHost = AppWidgetHost(this, APP_WIDGET_HOST_ID)
 
-        packageReceiver = LauncherRepository.registerPackageChangeReceiver(this) {
-            launcherViewModel.refreshApps()
+        packageReceiver = LauncherRepository.registerPackageChangeReceiver(this) { removedPackage ->
+            launcherViewModel.refreshApps(removedPackage = removedPackage, debounceMs = 220L)
         }
 
         val prefs = getSharedPreferences(WakeWordContract.PREFS_NAME, MODE_PRIVATE)
@@ -94,7 +94,9 @@ class VyomLauncherActivity : ComponentActivity() {
             DisposableEffect(lifecycleOwner) {
                 val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
                     if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                        activeThemeState.value = readTheme()
+                        val nextTheme = readTheme()
+                        activeThemeState.value = nextTheme
+                        com.example.wallpaper.VyomOrbLiveBridge.refreshPersistedTheme(this@VyomLauncherActivity)
                         launcherViewModel.refreshStatus()
                     }
                 }
@@ -105,7 +107,7 @@ class VyomLauncherActivity : ComponentActivity() {
                 LauncherHomeScreen(
                     state = state,
                     viewModel = launcherViewModel,
-                    onOpenVoiceOrb = { openMainAssistant(extraAction = EXTRA_ASSIST) },
+                    onOpenVoiceOrb = { openMainAssistant(extraAction = EXTRA_LIVE_VOICE_AI) },
                     onAskVyom = { query ->
                         startActivity(
                             Intent(this, MainActivity::class.java).apply {
@@ -132,7 +134,7 @@ class VyomLauncherActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         BiometricCommandGuard.attachActivity(this)
-        launcherViewModel.refreshStatus()
+        launcherViewModel.refreshAppsOnResume()
     }
 
     override fun onStop() {
@@ -168,6 +170,7 @@ class VyomLauncherActivity : ComponentActivity() {
     companion object {
         private const val APP_WIDGET_HOST_ID = 0x5659 // "VY"
         const val EXTRA_ASSIST = "vyom_launcher_open_assist"
+        const val EXTRA_LIVE_VOICE_AI = "vyom_launcher_open_live_voice_ai"
         const val EXTRA_OPEN_LAUNCHER_SETTINGS = "vyom_launcher_open_settings"
         const val EXTRA_OPEN_STUDY_GUARD = "vyom_launcher_open_study_guard"
     }

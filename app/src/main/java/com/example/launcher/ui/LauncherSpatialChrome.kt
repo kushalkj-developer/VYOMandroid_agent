@@ -55,7 +55,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Notifications
@@ -77,9 +79,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -100,6 +104,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -108,6 +113,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.launcher.LauncherAppEntry
 import com.example.launcher.LauncherClockStyle
 import com.example.launcher.LauncherRepository
@@ -117,6 +123,7 @@ import com.example.ui.components.VoiceOrb
 import com.example.ui.theme.BodyFontFamily
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
+import com.example.ui.theme.DestructiveRed
 import com.example.ui.theme.HeadingFontFamily
 import com.example.ui.theme.LocalOrbPalette
 import com.example.ui.theme.MonoFontFamily
@@ -305,18 +312,40 @@ fun LauncherHero3DOrb(
     val palette = LocalOrbPalette.current
     val context = LocalContext.current
     val density = LocalDensity.current.density
-    val snapshot = remember(focusGuardActive) { VyomOrbLiveBridge.currentSnapshot(context) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val snapshot = remember(focusGuardActive, isResumed) { VyomOrbLiveBridge.currentSnapshot(context) }
     val isLiveVoice = snapshot.state == OrbAnimState.LISTENING || snapshot.state == OrbAnimState.SPEAKING
 
-    val sweepAngle by rememberInfiniteTransition(label = "hero_orb_ring").animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (focusGuardActive) 22_000 else 14_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ring_deg",
-    )
+    val sweepAngleState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isResumed, focusGuardActive) {
+        if (!isResumed) return@LaunchedEffect
+        val durationSec = if (focusGuardActive) 22f else 14f
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    sweepAngleState.floatValue = (sweepAngleState.floatValue + (360f / durationSec) * dtSec) % 360f
+                }
+                lastNanos = now
+            }
+        }
+    }
 
     val (pitch, roll) = tilt
     Box(
@@ -343,6 +372,7 @@ fun LauncherHero3DOrb(
     ) {
         // Outer precision HUD compass bezel
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val sweepAngle = sweepAngleState.floatValue
             val r = size.minDimension * 0.48f
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
             drawCircle(
@@ -743,20 +773,12 @@ fun GravityIntentAuraOverlay(
     onToggleDock: (String) -> Unit,
     onHideInVault: (String) -> Unit,
     onCustomize: (LauncherAppEntry) -> Unit,
+    onAppInfo: (LauncherAppEntry) -> Unit = {},
+    onUninstall: (LauncherAppEntry) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val palette = LocalOrbPalette.current
     val context = LocalContext.current
-
-    val pulsePhase by rememberInfiniteTransition(label = "tether_beam").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "photon_travel",
-    )
 
     AnimatedVisibility(
         visible = targetApp != null,
@@ -764,6 +786,15 @@ fun GravityIntentAuraOverlay(
         exit = fadeOut(tween(140)),
     ) {
         val app = targetApp ?: return@AnimatedVisibility
+        val pulsePhase by rememberInfiniteTransition(label = "tether_beam").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "photon_travel",
+        )
         var bitmap by remember(app.packageName, iconPackPackage) { mutableStateOf<Bitmap?>(null) }
         LaunchedEffect(app.packageName, iconPackPackage) {
             bitmap = withContext(Dispatchers.IO) {
@@ -1032,6 +1063,36 @@ fun GravityIntentAuraOverlay(
                             Icon(Icons.Rounded.Edit, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Edit", color = TextMuted, letterSpacing = 0.2.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onAppInfo(app)
+                            },
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("aura_app_info_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Info, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.launcher_action_app_info), color = TextMuted, letterSpacing = 0.2.sp)
+                        }
+                        if (app.canUninstall(context.packageName)) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onUninstall(app)
+                                },
+                                border = BorderStroke(1.dp, DestructiveRed.copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("aura_uninstall_btn"),
+                            ) {
+                                Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = DestructiveRed, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.launcher_action_uninstall), color = DestructiveRed, letterSpacing = 0.2.sp)
+                            }
                         }
                     }
                 }

@@ -29,15 +29,19 @@ object AgenticTaskPlanner {
     var plannerExecutionProvider: () -> ProjectPlannerExecutionConfig? = { null }
 
     private val COMPOUND_SPLIT_REGEX = Regex(
-        """(?i)\s*(?:,\s*then\s+|\band\s+then\s+|\bthen\s+|\band\s+also\s+|\balso\s+|\band\s+|;\s*)\s*""",
+        """(?i)\s*(?:,\s*(?:then|phir|fir)\s+|\band\s+then\s+|\baur\s+(?:phir\s+|fir\s+)?|\bthen\s+|\bphir\s+|\bfir\s+|\buske\s+baad\s+|\bke\s+baad\s+|\band\s+also\s+|\balso\s+|\band\s+|;\s*)\s*""",
     )
 
     private val APP_AND_SEARCH_REGEX = Regex(
-        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)\s+(?:and\s+(?:then\s+)?)(search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+(.+)$""",
+        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)\s+(?:and\s+(?:then\s+)?|aur\s+|phir\s+|fir\s+)(search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+(.+)$""",
+    )
+
+    private val HINGLISH_APP_AND_TASK_REGEX = Regex(
+        """(?i)^([a-z0-9 .+\-'"]{2,36}?)\s+(?:app\s+)?(?:khol\s+ke|khol\s+kar|kholo|khol|open\s+karke|open\s+kar\s+ke|open\s+karo|open\s+kar|launch\s+karo|launch\s+kar|chalu\s+karke|chalu\s+karo|chalu\s+kar)\s*(?:aur|phir|fir|,|and)?\s*(.+)$""",
     )
 
     private val APP_AND_GENERAL_TASK_REGEX = Regex(
-        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)\s+(?:and\s+(?:then\s+)?|,\s*then\s+|,\s*)(.+)$""",
+        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)\s+(?:and\s+(?:then\s+)?|aur\s+|phir\s+|fir\s+|,\s*then\s+|,\s*)(.+)$""",
     )
 
     private val DIRECT_IN_APP_SEARCH_REGEX = Regex(
@@ -45,7 +49,7 @@ object AgenticTaskPlanner {
     )
 
     private val MULTI_STEP_VERB_REGEX = Regex(
-        """(?i)\b(search|find|look\s+up|ask|tell|prompt|generate|chat|compare|check|send|email|mail|message|post|comment|like|subscribe|scroll|tap|click|type|book|order|add\s+to\s+cart|download|open\s+.*?\s+and)\b""",
+        """(?i)\b(search|dhund|find|look\s+up|ask|tell|prompt|generate|chat|compare|check|send|bhej|email|mail|message|msg|post|comment|like|subscribe|scroll|tap|click|type|likh|play|bajao|chalao|book|order|add\s+to\s+cart|download|open\s+.*?\s+(?:and|aur)|khol\s+(?:aur|ke))\b""",
     )
 
     private val REASONING_GOAL_REGEX = Regex(
@@ -58,6 +62,10 @@ object AgenticTaskPlanner {
 
     private val APP_LAUNCH_CLAUSE_REGEX = Regex(
         """(?i)^(?:open|launch|start)\s+(.+)$""",
+    )
+
+    private val HINGLISH_APP_LAUNCH_CLAUSE_REGEX = Regex(
+        """(?i)^(.+?)\s+(?:app\s+)?(?:khol|kholo|open\s+kar|open\s+karo|launch\s+kar|chalu\s+kar)[.!?]*$""",
     )
 
     private val SEARCH_CLAUSE_REGEX = Regex(
@@ -80,6 +88,7 @@ object AgenticTaskPlanner {
         val clean = rawUtterance.trim()
         if (clean.length < 6) return false
         if (APP_AND_SEARCH_REGEX.containsMatchIn(clean)) return true
+        if (HINGLISH_APP_AND_TASK_REGEX.containsMatchIn(clean)) return true
         if (DIRECT_IN_APP_SEARCH_REGEX.containsMatchIn(clean)) return true
         if (REASONING_GOAL_REGEX.containsMatchIn(clean)) return true
 
@@ -154,7 +163,41 @@ object AgenticTaskPlanner {
             )
         }
 
-        // Pattern 1b: General single app + follow-up task ("open Instagram and scroll reels", "open WhatsApp and call Rahul")
+        // Pattern 1b: Hinglish single app + follow-up task ("youtube khol aur lofi search kar", "whatsapp khol ke rahul ko hi bhej")
+        HINGLISH_APP_AND_TASK_REGEX.find(clean)?.let { m ->
+            val rawApp = VyomCommandRegistry.cleanAppQuery(m.groupValues[1]).ifBlank { m.groupValues[1].trim() }
+            val followUp = m.groupValues[2].trim().trimEnd('.', ';', ',')
+            val followUpTarget = VyomCommandRegistry.parseCommandTarget(followUp)
+            val isSeparateSystemToggle = SYSTEM_CLAUSE_REGEX.containsMatchIn(followUp) &&
+                !rawApp.equals("settings", ignoreCase = true)
+            val isSeparateAppOpen = APP_LAUNCH_CLAUSE_REGEX.matches(followUp) ||
+                HINGLISH_APP_LAUNCH_CLAUSE_REGEX.matches(followUp)
+            if (rawApp.length >= 2 &&
+                followUp.length >= 2 &&
+                followUpTarget != VyomCommandTarget.PC &&
+                followUpTarget != VyomCommandTarget.BOTH &&
+                target != VyomCommandTarget.PC &&
+                !isSeparateSystemToggle &&
+                !isSeparateAppOpen
+            ) {
+                val displayApp = rawApp.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+                return AgenticTaskPlan(
+                    acknowledgment = "On it — opening $displayApp to $followUp.",
+                    reasoning = "Hinglish app launch and follow-up task kept in one continuous SCREEN_AGENT mission.",
+                    subtasks = listOf(
+                        PlannedSubtask(
+                            title = "$displayApp: ${followUp.take(24)}",
+                            instruction = "Open $displayApp, wait for it to load, then $followUp and verify the result on screen.",
+                            lane = TaskLane.SCREEN_AGENT,
+                            targetApp = displayApp,
+                            needsDeepAgent = true,
+                        ),
+                    ),
+                )
+            }
+        }
+
+        // Pattern 1c: General single app + follow-up task ("open Instagram and scroll reels", "open WhatsApp and call Rahul")
         // Keeps launch + follow-up inside ONE continuous cursor mission instead of splitting into bare open + disconnected task.
         if (splitCompoundClauses(clean).size == 2) {
             APP_AND_GENERAL_TASK_REGEX.find(clean)?.let { m ->
@@ -163,7 +206,8 @@ object AgenticTaskPlanner {
                 val followUpTarget = VyomCommandRegistry.parseCommandTarget(followUp)
                 val isSeparateSystemToggle = SYSTEM_CLAUSE_REGEX.containsMatchIn(followUp) &&
                     !rawApp.equals("settings", ignoreCase = true)
-                val isSeparateAppOpen = APP_LAUNCH_CLAUSE_REGEX.matches(followUp)
+                val isSeparateAppOpen = APP_LAUNCH_CLAUSE_REGEX.matches(followUp) ||
+                    HINGLISH_APP_LAUNCH_CLAUSE_REGEX.matches(followUp)
                 if (rawApp.length >= 2 &&
                     followUp.length >= 2 &&
                     followUpTarget != VyomCommandTarget.PC &&
@@ -223,6 +267,7 @@ object AgenticTaskPlanner {
 
             // Merge "open <app>" + "search/play <query>" into one cohesive visual cursor mission
             val openMatch = APP_LAUNCH_CLAUSE_REGEX.find(clause)
+                ?: HINGLISH_APP_LAUNCH_CLAUSE_REGEX.find(clause)
             val searchMatch = SEARCH_CLAUSE_REGEX.find(next)
             val clauseTarget = VyomCommandRegistry.parseCommandTarget(clause)
             val nextTarget = VyomCommandRegistry.parseCommandTarget(next)

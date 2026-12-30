@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
     private var pendingSpotifyCallbackUri by mutableStateOf<Uri?>(null)
     private var pendingOpenLauncherSettings by mutableStateOf(false)
     private var pendingOpenStudyGuard by mutableStateOf(false)
+    private var pendingOpenMainApp by mutableStateOf(false)
     private var launchedFromAssist by mutableStateOf(false)
 
     override fun onStart() {
@@ -517,7 +518,7 @@ class MainActivity : ComponentActivity() {
                     showLiveMode = true
                 }
             }
-            LaunchedEffect(pendingOpenLauncherSettings, pendingOpenStudyGuard) {
+            LaunchedEffect(pendingOpenLauncherSettings, pendingOpenStudyGuard, pendingOpenMainApp) {
                 if (pendingOpenLauncherSettings) {
                     pendingOpenLauncherSettings = false
                     showDeskDock = false
@@ -537,6 +538,16 @@ class MainActivity : ComponentActivity() {
                     showDocBuddy = false
                     showVyomHub = false
                     showFocusGuard = true
+                } else if (pendingOpenMainApp) {
+                    pendingOpenMainApp = false
+                    activeHubSection = null
+                    activeSettingsBranch = com.example.ui.screens.SettingsSubBranch.ROOT
+                    showDeskDock = false
+                    showLiveMode = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = false
+                    showVyomHub = false
                 }
             }
             LaunchedEffect(voiceViewModel) {
@@ -720,6 +731,12 @@ class MainActivity : ComponentActivity() {
         } else if (launchIntent.getBooleanExtra(JarvisQuickTileService.EXTRA_START_DICTATION, false)) {
             launchIntent.removeExtra(JarvisQuickTileService.EXTRA_START_DICTATION)
             pendingStartDictation = true
+        } else if (launchIntent.getBooleanExtra(com.example.launcher.VyomLauncherActivity.EXTRA_LIVE_VOICE_AI, false)) {
+            launchIntent.removeExtra(com.example.launcher.VyomLauncherActivity.EXTRA_LIVE_VOICE_AI)
+            pendingOpenLiveMode = true
+        } else if (launchIntent.getBooleanExtra(com.example.launcher.LauncherRepository.EXTRA_OPEN_MAIN_APP, false)) {
+            launchIntent.removeExtra(com.example.launcher.LauncherRepository.EXTRA_OPEN_MAIN_APP)
+            pendingOpenMainApp = true
         } else if (launchIntent.getBooleanExtra(com.example.launcher.VyomLauncherActivity.EXTRA_ASSIST, false)) {
             launchIntent.removeExtra(com.example.launcher.VyomLauncherActivity.EXTRA_ASSIST)
             pendingAssistTrigger = true

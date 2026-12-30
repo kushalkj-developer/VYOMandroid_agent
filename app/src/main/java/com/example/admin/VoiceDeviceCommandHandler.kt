@@ -26,7 +26,7 @@ sealed interface LocalDeviceCommand {
     data class OpenApp(val appQuery: String) : LocalDeviceCommand
     data class OpenAndroidSettings(val target: SettingsPanelTarget) : LocalDeviceCommand
     data class SetTimer(val durationSeconds: Int, val label: String? = null) : LocalDeviceCommand
-    data class SetAlarm(val hour24: Int, val minute: Int) : LocalDeviceCommand
+    data class SetAlarm(val hour24: Int, val minute: Int, val label: String? = null) : LocalDeviceCommand
     data object VolumeUp : LocalDeviceCommand
     data object VolumeDown : LocalDeviceCommand
     data object VolumeMute : LocalDeviceCommand
@@ -175,10 +175,16 @@ sealed interface LocalDeviceCommand {
 object VoiceDeviceCommandHandler {
 
     private val TIMER_REGEX = Regex(
-        """\b(?:set\s+(?:a\s+)?)?timer(?:\s+for)?\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)\b""",
+        """\b(?:set\s+(?:a\s+)?)?timer(?:\s+for|\s+of)?\s+(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|min|sec|hr|ghante?)\b""",
+    )
+    private val HINGLISH_TIMER_REGEX = Regex(
+        """\b(\d+)\s*(seconds?|secs?|sec|minutes?|mins?|min|hours?|hrs?|hr|ghante?)\s+(?:ka\s+)?timer\b""",
     )
     private val ALARM_REGEX = Regex(
-        """\b(?:set\s+(?:an\s+)?alarm(?:\s+for)?|wake\s+me\s+(?:up\s+)?at)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b""",
+        """\b(?:set\s+(?:an\s+)?alarm(?:\s+(?:for|at|on))?|wake\s+me\s+(?:up\s+)?at|alarm(?:\s+(?:laga|lagao|laga\s+do|laga\s+de|set\s+kar|set\s+karo|kar\s+do|kar\s+de|baje|for|at))?)\s+(?:(subah|morning|dopahar|afternoon|sham|shaam|evening|raat|night)\s+)?(\d{1,2})(?::(\d{2}))?\s*(?:baje)?\s*(am|pm)?\b""",
+    )
+    private val HINGLISH_ALARM_TIME_FIRST_REGEX = Regex(
+        """\b(?:(subah|morning|dopahar|afternoon|sham|shaam|evening|raat|night)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|baje)?(?:\s*(?:am|pm))?\s*(?:pe|par|ko|ka|ke|for|at)?\s*(?:(?:[a-z0-9\s]{1,24}?)\s+ka\s+)?(?:alarm(?:\s+(?:laga|lagao|laga\s+do|laga\s+de|laga\s+dena|lagana(?:\s+hai)?|set\s+kar|set\s+karo|kar\s+do|kar\s+de))?|utha\s+de(?:na)?)\b""",
     )
     private val VOLUME_PERCENT_REGEX = Regex("""\b(?:set\s+)?volume\s+(?:to\s+)?(\d{1,3})\s*(?:percent|%)?\b""")
     private val SEEK_FORWARD_REGEX = Regex(
@@ -315,7 +321,7 @@ object VoiceDeviceCommandHandler {
     }
 
     private fun splitCompoundUtterance(raw: String): List<String> {
-        val regex = Regex("""[,;]\s*|\b(?:then|after\s+that)\b|\s+and\s+(?![^"]*"(?:[^"]*"[^"]*")*[^"]*$)""", RegexOption.IGNORE_CASE)
+        val regex = Regex("""[,;]\s*|\b(?:then|after\s+that|aur|phir|fir)\b|\s+and\s+(?![^"]*"(?:[^"]*"[^"]*")*[^"]*$)""", RegexOption.IGNORE_CASE)
         return raw.split(regex).map { it.trim().trim(',', ';') }.filter { it.length >= 3 }
     }
 
@@ -483,31 +489,78 @@ object VoiceDeviceCommandHandler {
     }
 
     private fun parseTimer(norm: String): LocalDeviceCommand.SetTimer? {
-        val m = TIMER_REGEX.find(norm) ?: return null
+        val m = TIMER_REGEX.find(norm) ?: HINGLISH_TIMER_REGEX.find(norm) ?: return null
         val qty = m.groupValues[1].toIntOrNull() ?: return null
         val unit = m.groupValues[2]
         val seconds = when {
             unit.startsWith("sec") -> qty
             unit.startsWith("min") -> qty * 60
-            unit.startsWith("h") -> qty * 3600
+            unit.startsWith("h") || unit.startsWith("ghant") -> qty * 3600
             else -> qty * 60
         }
         return LocalDeviceCommand.SetTimer(durationSeconds = seconds.coerceAtLeast(1))
     }
 
     private fun parseAlarm(lowerWithColon: String): LocalDeviceCommand.SetAlarm? {
-        val m = ALARM_REGEX.find(lowerWithColon) ?: return null
-        val rawHour = m.groupValues[1].toIntOrNull() ?: return null
-        val minute = m.groupValues[2].toIntOrNull() ?: 0
-        val amPm = m.groupValues[3]
+        val hasAlarmCue = lowerWithColon.contains("alarm") ||
+            Regex("""\bwake\s+me\b|\butha\s+de""").containsMatchIn(lowerWithColon)
+        if (!hasAlarmCue) return null
+
+        val clean = lowerWithColon.trim()
+        val (periodCue, rawHourStr, rawMinStr, suffixRaw) = HINGLISH_ALARM_TIME_FIRST_REGEX.find(clean)?.let { m ->
+            listOf(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4])
+        } ?: ALARM_REGEX.find(clean)?.let { m ->
+            listOf(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4])
+        } ?: return null
+
+        val rawHour = rawHourStr.toIntOrNull() ?: return null
+        val minute = rawMinStr.toIntOrNull() ?: 0
         if (rawHour !in 0..23 || minute !in 0..59) return null
 
+        val explicitAmPm = Regex("""\b\d{1,2}(?::\d{2})?\s*(am|pm)\b""", RegexOption.IGNORE_CASE)
+            .find(clean)?.groupValues?.getOrNull(1)?.lowercase()
+            ?: suffixRaw.lowercase().takeIf { it == "am" || it == "pm" }
+            ?: ""
+
+        val effectivePeriod = when {
+            explicitAmPm == "am" || explicitAmPm == "pm" -> explicitAmPm
+            periodCue.lowercase() in setOf("subah", "sawere", "morning") -> "am"
+            periodCue.lowercase() in setOf("dopahar", "afternoon", "sham", "shaam", "evening", "raat", "night") -> "pm"
+            Regex("""\b(?:subah|sawere|morning)\b""").containsMatchIn(clean) -> "am"
+            Regex("""\b(?:dopahar|afternoon|sham|shaam|evening|raat|night)\b""").containsMatchIn(clean) -> "pm"
+            else -> ""
+        }
+
         val hour24 = when {
-            amPm == "pm" && rawHour in 1..11 -> rawHour + 12
-            amPm == "am" && rawHour == 12 -> 0
+            effectivePeriod == "pm" && rawHour in 1..11 -> rawHour + 12
+            effectivePeriod == "am" && rawHour == 12 -> 0
             else -> rawHour
         }
-        return LocalDeviceCommand.SetAlarm(hour24 = hour24, minute = minute)
+        val afterTimeSegment = HINGLISH_ALARM_TIME_FIRST_REGEX.find(clean)?.let { m ->
+            val timeEnd = listOfNotNull(
+                m.groups[4]?.range?.last,
+                m.groups[3]?.range?.last,
+                m.groups[2]?.range?.last,
+            ).maxOrNull() ?: -1
+            if (timeEnd >= 0 && timeEnd + 1 < clean.length) clean.substring(timeEnd + 1) else ""
+        }.orEmpty()
+        val labelMatch = Regex("""\b([a-z][a-z0-9\s]{1,22}?)\s+(?:ka|for)\s+alarm\b""")
+            .find(afterTimeSegment.ifBlank { clean })
+        val rawLabel = labelMatch?.groupValues?.getOrNull(1)?.trim()
+            ?.replace(
+                Regex("""^(?:(?:subah|sawere|kal|aaj|sham|shaam|raat|dopahar|morning|afternoon|evening|night|am|pm|baje|pe|par|ko|ka|ke|for|at|on|set)\s+)+"""),
+                "",
+            )
+            ?.trim()
+            .orEmpty()
+        val label = rawLabel.takeIf {
+            it.isNotBlank() && it !in setOf(
+                "subah", "sawere", "kal", "aaj", "sham", "shaam", "raat", "dopahar",
+                "morning", "afternoon", "evening", "night", "baje", "am", "pm", "set",
+                "pe", "par", "ko", "ka", "ke",
+            ) && !Regex("""^\d+(?::\d{2})?$""").matches(it)
+        }
+        return LocalDeviceCommand.SetAlarm(hour24 = hour24, minute = minute, label = label)
     }
 
     private fun parseVolumePercent(norm: String): LocalDeviceCommand.SetVolumePercent? {
@@ -520,7 +573,7 @@ object VoiceDeviceCommandHandler {
         val m = OPEN_APP_REGEX.find(rawInput.trim()) ?: HINGLISH_OPEN_APP_REGEX.find(rawInput.trim()) ?: return null
         val rawTarget = m.groupValues[1].trim()
         val target = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawTarget).ifBlank { rawTarget }
-        if (Regex("""(?i)\b(?:and|then|ask|search|find|look\s+up|play|tell|prompt|type|write|message|send|email|mail|scroll|click|tap)\b""").containsMatchIn(target)) {
+        if (Regex("""(?i)\b(?:and|aur|phir|fir|then|karke|kar\s+ke|ask|search|dhund|find|look\s+up|play|bajao|chalao|tell|prompt|type|write|likh|message|msg|send|bhej|email|mail|scroll|click|tap)\b""").containsMatchIn(target)) {
             return null
         }
         val lowerTarget = target.lowercase()

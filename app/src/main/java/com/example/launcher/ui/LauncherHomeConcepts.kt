@@ -47,16 +47,25 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.example.launcher.LauncherConstellation
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,6 +116,13 @@ data class LauncherHomeCallbacks(
     val onOpenFileVault: () -> Unit,
     val onOpenLauncherSettings: () -> Unit,
     val onOpenWidgetsSheet: () -> Unit,
+    val onOpenOrbitPicker: () -> Unit = {},
+    val onOrbitFullNotice: () -> Unit = {},
+    val onRemoveFromOrbit: (String) -> Unit = {},
+    val onReorderOrbit: (Int, Int) -> Unit = { _, _ -> },
+    val onSelectConstellation: (LauncherConstellation) -> Unit = {},
+    val onToggleAutoConstellation: () -> Unit = {},
+    val onReplyNotification: (key: String, replyText: String) -> Unit = { _, _ -> },
 )
 
 @Composable
@@ -122,43 +138,26 @@ fun OrbitalGravityDeckLayout(
 ) {
     val cfg = state.config
     val palette = LocalOrbPalette.current
+    var showConstellationDialog by remember { mutableStateOf(false) }
+
     val pool = remember(state.pinnedApps, state.suggestedApps, state.visibleApps) {
         (state.pinnedApps + state.suggestedApps + state.visibleApps).distinctBy { it.packageName }
     }
-    val topOrbit = remember(pool) { pool.take(4) }
-    val bottomOrbit = remember(pool) { pool.drop(4).take(4) }
     val dock = remember(state.dockApps, pool, cfg.dockCapacity) {
         state.dockApps.ifEmpty { pool.take(cfg.dockCapacity) }
     }
 
-    BoxWithConstraints(
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 14.dp, vertical = 6.dp)
             .testTag("concept_orbital_gravity"),
     ) {
-        val orbSize = (minOf(maxWidth, maxHeight) * 0.42f).coerceIn(138.dp, 198.dp)
-
-        // Subtle orbital constellation guide rings behind the capsules
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val center = Offset(size.width * 0.5f, size.height * 0.49f)
-            val rx = size.width * 0.44f
-            val ry = size.height * 0.24f
-            drawOval(
-                color = palette.primary.copy(alpha = 0.14f),
-                topLeft = Offset(center.x - rx, center.y - ry),
-                size = androidx.compose.ui.geometry.Size(rx * 2f, ry * 2f),
-                style = Stroke(
-                    width = 1.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 12f)),
-                ),
-            )
-        }
-
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             HolographicClockDisplay(
                 timeText = timeText,
@@ -167,103 +166,266 @@ fun OrbitalGravityDeckLayout(
                 batteryPct = batteryPct,
                 focusActive = state.focusGuardActive,
                 focusRemainingText = focusRemainingText,
-                modifier = Modifier.padding(top = 6.dp),
+                modifier = Modifier.padding(top = 4.dp),
             )
 
-            // Upper curved satellite arc
-            if (topOrbit.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    topOrbit.forEachIndexed { idx, app ->
-                        val curveOffset = if (topOrbit.size >= 3 && (idx == 0 || idx == topOrbit.lastIndex)) 12.dp else 0.dp
-                        OrbitalCapsuleCell(
-                            app = app,
-                            state = state,
-                            lockedPackages = lockedPackages,
-                            compact = true,
-                            callbacks = callbacks,
-                            modifier = Modifier
-                                .weight(1f)
-                                .offset(y = curveOffset),
-                        )
-                    }
-                }
-            }
-
-            // Center Gyro-reactive Hero 3D VYOM Orb
-            LauncherHero3DOrb(
-                orbSize = orbSize,
-                tilt = tilt,
-                focusGuardActive = state.focusGuardActive,
-                onOrbBoundsChanged = callbacks.onOrbBoundsChanged,
-                onClick = callbacks.onOpenVoiceOrb,
-                onLongClick = callbacks.onOpenStudyGuard,
-            )
-
-            // Lower curved satellite arc
-            if (bottomOrbit.isNotEmpty()) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    bottomOrbit.forEachIndexed { idx, app ->
-                        val curveOffset = if (bottomOrbit.size >= 3 && (idx == 0 || idx == bottomOrbit.lastIndex)) (-10).dp else 0.dp
-                        OrbitalCapsuleCell(
-                            app = app,
-                            state = state,
-                            lockedPackages = lockedPackages,
-                            compact = true,
-                            callbacks = callbacks,
-                            modifier = Modifier
-                                .weight(1f)
-                                .offset(y = curveOffset),
-                        )
-                    }
-                }
-            }
-
-            // Frosted Horizon Dock
-            SpecularGlassSurface(
-                shape = RoundedCornerShape(26.dp),
-                glassOpacity = cfg.glassOpacity,
-                modifier = Modifier.fillMaxWidth(),
+            // Floating Auto Context Constellation Pill
+            Surface(
+                shape = CircleShape,
+                color = CardDark.copy(alpha = 0.78f),
+                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .clip(CircleShape)
+                    .clickable { showConstellationDialog = true }
+                    .testTag("launcher_constellation_pill"),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 ) {
-                    dock.forEach { app ->
-                        val shielded = state.focusGuardActive && cfg.focusShieldEnabled && app.isDistracting
-                        LauncherAppTile(
-                            entry = app,
-                            iconPackPackage = cfg.selectedIconPackPackage,
-                            iconSize = (42f * cfg.iconScale).dp,
-                            showLabel = false,
-                            showNotificationDot = cfg.showNotificationDots && !shielded,
-                            showUnreadCount = cfg.showUnreadCounts,
-                            unreadCount = state.badgeCounts[app.packageName] ?: 0,
-                            shieldedByFocus = shielded,
-                            onClick = { callbacks.onLaunchWithBounds(app, Rect(), Offset.Zero) },
-                            onLongClick = { callbacks.onGravitySnap(app, Offset.Zero) },
+                    Text(
+                        text = if (cfg.autoConstellationEnabled) "AUTO ✦ ${state.effectiveConstellation.shortBadge}" else "✦ ${state.effectiveConstellation.shortBadge}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, letterSpacing = 0.8.sp, fontWeight = FontWeight.Bold),
+                        color = palette.accent,
+                    )
+                    Text(
+                        text = state.effectiveConstellation.displayName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+
+        // Middle dynamic orbit loop around the center 3D VYOM Orb
+        OrbitalAppLoopStage(
+            apps = state.orbitApps,
+            tilt = tilt,
+            state = state,
+            callbacks = callbacks,
+            onOpenOrbitPicker = callbacks.onOpenOrbitPicker,
+            onOrbitFullNotice = callbacks.onOrbitFullNotice,
+            onRemoveFromOrbit = callbacks.onRemoveFromOrbit,
+            onReorderOrbit = callbacks.onReorderOrbit,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+        )
+
+        // Live Notification Spark HUD Quick-Reply Capsule
+        val activeNotif = state.recentNotifications.firstOrNull()
+        if (activeNotif != null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = CardDark.copy(alpha = 0.90f),
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.5f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 3.dp)
+                    .testTag("launcher_quick_reply_capsule"),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "✦ ${activeNotif.appLabel}: ${activeNotif.title}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        Text(
+                            text = "QUICK-REPLY",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 8.sp),
+                            color = palette.accent,
+                        )
                     }
-                    IconButton(
-                        onClick = { callbacks.onOpenDrawer(false) },
-                        modifier = Modifier.testTag("launcher_dock_drawer_btn"),
+                    if (activeNotif.body.isNotEmpty()) {
+                        Text(
+                            text = activeNotif.body,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextBody,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Rounded.Apps, contentDescription = "All Apps", tint = palette.accent)
+                        listOf("OK 👍", "On my way 🚗", "Will reply soon").forEach { replyText ->
+                            Surface(
+                                shape = CircleShape,
+                                color = MutedDark.copy(alpha = 0.82f),
+                                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        callbacks.onReplyNotification(activeNotif.key, replyText)
+                                    }
+                                    .testTag("quick_reply_${replyText.take(2)}"),
+                            ) {
+                                Text(
+                                    text = replyText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = palette.accent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+
+        // Frosted Horizon Dock (unchanged layout, includes VYOM app shortcut & All Apps drawer)
+        SpecularGlassSurface(
+            shape = RoundedCornerShape(26.dp),
+            glassOpacity = cfg.glassOpacity,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            ) {
+                dock.forEach { app ->
+                    val shielded = state.focusGuardActive && cfg.focusShieldEnabled && app.isDistracting
+                    LauncherAppTile(
+                        entry = app,
+                        iconPackPackage = cfg.selectedIconPackPackage,
+                        iconSize = (42f * cfg.iconScale).dp,
+                        showLabel = false,
+                        showNotificationDot = cfg.showNotificationDots && !shielded,
+                        showUnreadCount = cfg.showUnreadCounts,
+                        unreadCount = state.badgeCounts[app.packageName] ?: 0,
+                        shieldedByFocus = shielded,
+                        onClick = { callbacks.onLaunchWithBounds(app, Rect(), Offset.Zero) },
+                        onLongClick = { callbacks.onGravitySnap(app, Offset.Zero) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                IconButton(
+                    onClick = { callbacks.onOpenDrawer(false) },
+                    modifier = Modifier.testTag("launcher_dock_drawer_btn"),
+                ) {
+                    Icon(Icons.Rounded.Apps, contentDescription = "All Apps", tint = palette.accent)
+                }
+            }
+        }
+    }
+
+    if (showConstellationDialog) {
+        AlertDialog(
+            onDismissRequest = { showConstellationDialog = false },
+            containerColor = CardDark,
+            title = {
+                Text(
+                    text = "Orbit Context Constellations",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Dynamic context filter grouping relevant apps into the center orbit track.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MutedDark.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, BorderSubtle),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Auto Context Detection", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                                Text("Adapts automatically by time of day & focus guard", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                            }
+                            Switch(
+                                checked = cfg.autoConstellationEnabled,
+                                onCheckedChange = { callbacks.onToggleAutoConstellation() },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = palette.primary,
+                                    checkedTrackColor = palette.primary.copy(alpha = 0.35f),
+                                ),
+                                modifier = Modifier.testTag("auto_constellation_toggle"),
+                            )
+                        }
+                    }
+
+                    LauncherConstellation.entries.forEach { constellation ->
+                        val isSelected = state.effectiveConstellation == constellation
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) palette.primary.copy(alpha = 0.16f) else MutedDark.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, if (isSelected) palette.accent else BorderSubtle),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    callbacks.onSelectConstellation(constellation)
+                                    showConstellationDialog = false
+                                }
+                                .testTag("constellation_choice_${constellation.name.lowercase(Locale.US)}"),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = constellation.displayName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal),
+                                        color = if (isSelected) palette.accent else Color.White,
+                                    )
+                                    Text(
+                                        text = constellation.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMuted,
+                                    )
+                                }
+                                if (isSelected) {
+                                    Text("✦ ACTIVE", style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily), color = palette.accent)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showConstellationDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("Done")
+                }
+            },
+        )
     }
 }
 

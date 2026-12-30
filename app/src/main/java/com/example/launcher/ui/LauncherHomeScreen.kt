@@ -56,12 +56,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,13 +79,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.admin.BiometricCommandGuard
 import com.example.admin.ProtectedCommandAction
 import com.example.launcher.HomeLayoutPreset
 import com.example.launcher.LauncherAppEntry
 import com.example.launcher.LauncherFolder
 import com.example.launcher.LauncherGestureSlot
+import com.example.launcher.LauncherRepository
 import com.example.launcher.LauncherUiState
 import com.example.launcher.LauncherViewModel
 import com.example.launcher.security.VyomSecurityVault
@@ -125,6 +132,7 @@ fun LauncherHomeScreen(
     var showFileVaultDialog by remember { mutableStateOf(false) }
     var showWidgetsSheet by remember { mutableStateOf(false) }
     var showWallpaperSheet by remember { mutableStateOf(false) }
+    var showOrbitPicker by remember { mutableStateOf(false) }
     var appLockError by remember { mutableStateOf<String?>(null) }
     var openFolder by remember { mutableStateOf<LauncherFolder?>(null) }
     var renameTarget by remember { mutableStateOf<LauncherAppEntry?>(null) }
@@ -151,11 +159,40 @@ fun LauncherHomeScreen(
         strength = cfg.gyroDepthMultiplier,
     )
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
     var clockTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isResumed = true
+                    clockTick = System.currentTimeMillis()
+                }
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(isResumed) {
+        if (!isResumed) return@LaunchedEffect
         while (true) {
             clockTick = System.currentTimeMillis()
             delay(15_000L)
+        }
+    }
+    LaunchedEffect(state.allApps, state.folders) {
+        val installed = state.allApps.map { it.packageName }.toSet()
+        if (auraTargetApp != null && auraTargetApp?.packageName !in installed) {
+            auraTargetApp = null
+        }
+        val currentFolder = openFolder
+        if (currentFolder != null) {
+            openFolder = state.folders.firstOrNull { it.id == currentFolder.id }
         }
     }
 
@@ -170,6 +207,7 @@ fun LauncherHomeScreen(
             showFileVaultDialog ||
             showWidgetsSheet ||
             showWallpaperSheet ||
+            showOrbitPicker ||
             auraTargetApp != null ||
             openFolder != null ||
             state.pendingAppUnlock != null,
@@ -180,6 +218,7 @@ fun LauncherHomeScreen(
                 viewModel.cancelPendingAppUnlock()
             }
             auraTargetApp != null -> auraTargetApp = null
+            showOrbitPicker -> showOrbitPicker = false
             showWallpaperSheet -> showWallpaperSheet = false
             showWidgetsSheet -> showWidgetsSheet = false
             openFolder != null -> openFolder = null
@@ -214,20 +253,30 @@ fun LauncherHomeScreen(
         )
     }
 
-    val launchWithPortal: (LauncherAppEntry, Rect, Offset) -> Unit = { app, rect, center ->
-        if (cfg.portalAnimationsEnabled && center != Offset.Zero) {
-            portalOrigin = center
+    val portalEnabledState = rememberUpdatedState(cfg.portalAnimationsEnabled)
+    val latestContext = rememberUpdatedState(context)
+    val latestHostView = rememberUpdatedState(hostView)
+    val latestOnOpenVoiceOrb = rememberUpdatedState(onOpenVoiceOrb)
+    val latestOnOpenSettings = rememberUpdatedState(onOpenLauncherSettings)
+    val latestOnOpenStudyGuard = rememberUpdatedState(onOpenStudyGuard)
+
+    val launchWithPortal: (LauncherAppEntry, Rect, Offset) -> Unit = remember {
+        { app, rect, center ->
+            val portalsOn = portalEnabledState.value
+            if (portalsOn && center != Offset.Zero) {
+                portalOrigin = center
+            }
+            val useBounds = if (portalsOn && rect.width() > 0 && rect.height() > 0) rect else null
+            viewModel.launchApp(
+                entry = app,
+                context = latestContext.value,
+                sourceView = if (useBounds != null) latestHostView.value else null,
+                sourceBounds = useBounds,
+            )
         }
-        val useBounds = if (cfg.portalAnimationsEnabled && rect.width() > 0 && rect.height() > 0) rect else null
-        viewModel.launchApp(
-            entry = app,
-            context = context,
-            sourceView = if (useBounds != null) hostView else null,
-            sourceBounds = useBounds,
-        )
     }
 
-    val callbacks = remember(cfg.portalAnimationsEnabled) {
+    val callbacks = remember {
         LauncherHomeCallbacks(
             onLaunchWithBounds = launchWithPortal,
             onGravitySnap = { app, center ->
@@ -235,17 +284,24 @@ fun LauncherHomeScreen(
                 auraAnchorCenter = center
             },
             onOrbBoundsChanged = { center -> orbCenter = center },
-            onOpenVoiceOrb = onOpenVoiceOrb,
+            onOpenVoiceOrb = { latestOnOpenVoiceOrb.value() },
             onOpenDrawer = { autoSearch ->
                 drawerAutoFocusSearch = autoSearch
                 drawerVisible = true
             },
             onOpenFolder = { openFolder = it },
-            onOpenStudyGuard = onOpenStudyGuard,
+            onOpenStudyGuard = { latestOnOpenStudyGuard.value() },
             onOpenVault = { showVaultDialog = true },
             onOpenFileVault = { showFileVaultDialog = true },
-            onOpenLauncherSettings = onOpenLauncherSettings,
+            onOpenLauncherSettings = { latestOnOpenSettings.value() },
             onOpenWidgetsSheet = { showWidgetsSheet = true },
+            onOpenOrbitPicker = { showOrbitPicker = true },
+            onOrbitFullNotice = { viewModel.showStatus(latestContext.value.getString(R.string.launcher_orbit_full_error)) },
+            onRemoveFromOrbit = viewModel::removeAppFromOrbit,
+            onReorderOrbit = viewModel::reorderOrbitApp,
+            onSelectConstellation = { viewModel.setActiveConstellation(it) },
+            onToggleAutoConstellation = { viewModel.setAutoConstellationEnabled(!cfg.autoConstellationEnabled) },
+            onReplyNotification = { key, reply -> viewModel.replyToNotification(latestContext.value, key, reply) },
         )
     }
 
@@ -577,6 +633,8 @@ fun LauncherHomeScreen(
             onToggleDock = viewModel::toggleDock,
             onHideInVault = { pkg -> viewModel.setHidden(pkg, true) },
             onCustomize = { renameTarget = it },
+            onAppInfo = { app -> LauncherRepository.openAppInfo(context, app.packageName) },
+            onUninstall = { app -> LauncherRepository.requestUninstall(context, app.packageName) },
             onDismiss = { auraTargetApp = null },
         )
 
@@ -587,6 +645,8 @@ fun LauncherHomeScreen(
             state = state,
             onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
             onTogglePin = viewModel::togglePinned,
+            onToggleOrbit = { pkg -> viewModel.toggleOrbitApp(pkg) },
+            orbitPackages = state.orbitPackages,
             onToggleDock = viewModel::toggleDock,
             onHideInVault = { viewModel.setHidden(it, true) },
             onToggleAppLock = { pkg -> viewModel.toggleAppLock(pkg) },
@@ -668,6 +728,16 @@ fun LauncherHomeScreen(
             onRemoveApp = { viewModel.removeFromFolder(activeFolder.id, it) },
             onRenameFolder = { viewModel.renameFolder(activeFolder.id, it) },
             onDismiss = { openFolder = null },
+        )
+    }
+
+    if (showOrbitPicker) {
+        OrbitAppPickerDialog(
+            orbitApps = state.orbitApps,
+            allApps = state.visibleApps,
+            onAddOrToggle = viewModel::toggleOrbitApp,
+            onMoveStep = viewModel::moveOrbitAppByStep,
+            onDismiss = { showOrbitPicker = false },
         )
     }
 

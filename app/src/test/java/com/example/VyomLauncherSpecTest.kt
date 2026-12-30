@@ -12,20 +12,40 @@ import com.example.launcher.LauncherConfig
 import com.example.launcher.LauncherFolder
 import com.example.launcher.LauncherGestureAction
 import com.example.launcher.LauncherGestureSlot
+import com.example.launcher.AppIntentSatelliteEngine
+import com.example.launcher.LauncherConstellation
 import com.example.launcher.LauncherSuggestionScorer
+import com.example.launcher.MAX_ORBIT_APPS
+import com.example.launcher.OrbitExtraLoopsStyle
+import com.example.launcher.OrbitGeometryEngine
+import com.example.launcher.OrbitLoopShape
+import com.example.launcher.OrbitPhysicsMode
 import com.example.launcher.UsageBucket
+import com.example.launcher.VyomLauncherActivity
 import com.example.launcher.security.SecurityVaultConfig
 import com.example.launcher.security.VaultFileType
 import com.example.launcher.security.VyomSecurityVault
+import com.example.ui.theme.OrbThemeMode
 import com.example.wallpaper.OrbAnimState
 import com.example.wallpaper.OrbGyroPhysics
 import com.example.wallpaper.OrbStateProfile
+import com.example.wallpaper.VyomOrbLiveBridge
 import com.example.wallpaper.VyomOrbWallpaperConfig
 import com.example.voice.VoiceEngineStatus
+import com.example.voice.WakeWordContract
 import com.example.vyomcore.VyomDeveloperInfo
 import com.example.system.CapturedNotification
 import com.example.system.NotificationFeedStore
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.util.Base64
+import androidx.test.core.app.ApplicationProvider
+import com.example.launcher.LauncherRepository
+import com.example.launcher.LauncherViewModel
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,7 +55,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -76,8 +98,12 @@ class VyomLauncherSpecTest {
                     LauncherGestureSlot.SWIPE_LEFT to LauncherGestureAction.OPEN_HIDDEN_VAULT,
                     LauncherGestureSlot.SWIPE_RIGHT to LauncherGestureAction.OPEN_VOICE_ORB,
                 ),
+                orbitLoopShape = OrbitLoopShape.HEXAGON,
+                orbitExtraLoopsStyle = OrbitExtraLoopsStyle.RADAR_TICKS,
+                orbitRotationPaused = true,
             ),
             pinnedPackages = listOf("com.a", "com.b"),
+            orbitPackages = listOf("com.a", "com.b", "com.d"),
             dockPackages = listOf("com.c"),
             hiddenPackages = setOf("com.secret"),
             customLabels = mapOf("com.a" to "Notes"),
@@ -104,7 +130,11 @@ class VyomLauncherSpecTest {
         assertEquals(12, decoded.config.wallpaperBlurDp)
         assertEquals("secret", decoded.config.vaultSecretPhrase)
         assertEquals(LauncherGestureAction.OPEN_HIDDEN_VAULT, decoded.config.actionFor(LauncherGestureSlot.SWIPE_LEFT))
+        assertEquals(OrbitLoopShape.HEXAGON, decoded.config.orbitLoopShape)
+        assertEquals(OrbitExtraLoopsStyle.RADAR_TICKS, decoded.config.orbitExtraLoopsStyle)
+        assertTrue(decoded.config.orbitRotationPaused)
         assertEquals(listOf("com.a", "com.b"), decoded.pinnedPackages)
+        assertEquals(listOf("com.a", "com.b", "com.d"), decoded.orbitPackages)
         assertEquals(setOf("com.secret"), decoded.hiddenPackages)
         assertEquals("Notes", decoded.customLabels["com.a"])
         assertEquals(AppCategory.STUDY_WORK, decoded.customCategories["com.a"])
@@ -307,5 +337,315 @@ class VyomLauncherSpecTest {
     fun launcherConfig_defaultsToOrbWallpaperWithZeroCustomUri() {
         val defaultCfg = LauncherConfig()
         assertEquals("", defaultCfg.customWallpaperUri)
+    }
+
+    @Test
+    fun manifest_declaresRequestDeletePackagesPermission() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pkgInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_PERMISSIONS,
+        )
+        val permissions = pkgInfo.requestedPermissions?.toList().orEmpty()
+        assertTrue(
+            "REQUEST_DELETE_PACKAGES must be declared in AndroidManifest.xml",
+            permissions.contains(android.Manifest.permission.REQUEST_DELETE_PACKAGES),
+        )
+    }
+
+    @Test
+    fun uninstallEligibility_allowsUserAndUpdatedSystemApps_blocksSystemAndSelf() {
+        val selfPkg = "com.example.vyom"
+
+        val userApp = LauncherAppEntry("com.spotify.music", ".Main", "Spotify", isSystemApp = false, isUpdatedSystemApp = false)
+        val updatedSystemApp = LauncherAppEntry("com.google.android.youtube", ".Main", "YouTube", isSystemApp = true, isUpdatedSystemApp = true)
+        val coreSystemApp = LauncherAppEntry("com.android.settings", ".Main", "Settings", isSystemApp = true, isUpdatedSystemApp = false)
+        val vyomSelf = LauncherAppEntry(selfPkg, ".Main", "VYOM", isSystemApp = false, isUpdatedSystemApp = false)
+
+        assertTrue(userApp.canUninstall(selfPkg))
+        assertTrue(updatedSystemApp.canUninstall(selfPkg))
+        assertFalse(coreSystemApp.canUninstall(selfPkg))
+        assertFalse(vyomSelf.canUninstall(selfPkg))
+
+        val userInfo = ApplicationInfo().apply { flags = 0 }
+        val updatedSysInfo = ApplicationInfo().apply {
+            flags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+        }
+        val sysInfo = ApplicationInfo().apply { flags = ApplicationInfo.FLAG_SYSTEM }
+
+        assertTrue(LauncherRepository.isUninstallable(userInfo, "com.spotify.music", selfPkg))
+        assertTrue(LauncherRepository.isUninstallable(updatedSysInfo, "com.google.android.youtube", selfPkg))
+        assertFalse(LauncherRepository.isUninstallable(sysInfo, "com.android.settings", selfPkg))
+        assertFalse(LauncherRepository.isUninstallable(userInfo, selfPkg, selfPkg))
+    }
+
+    @Test
+    fun requestUninstall_launchesActionDeleteWithPackageUriAndBlocksSelf() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+
+        assertFalse(LauncherRepository.requestUninstall(app, app.packageName))
+        assertNull(shadowApp.nextStartedActivity)
+        assertNotNull(ShadowToast.getTextOfLatestToast())
+
+        val launched = LauncherRepository.requestUninstall(app, "com.example.sampleapp")
+        assertTrue(launched)
+        val intent = shadowApp.nextStartedActivity
+        assertNotNull(intent)
+        assertEquals(Intent.ACTION_DELETE, intent.action)
+        assertEquals(Uri.fromParts("package", "com.example.sampleapp", null), intent.data)
+        assertTrue((intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+    }
+
+    @Test
+    fun packageChangeReceiver_detectsUninstallVsReplaceAndPrunesLauncherState() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val received = mutableListOf<String?>()
+        val receiver = LauncherRepository.registerPackageChangeReceiver(app) { removedPkg ->
+            received.add(removedPkg)
+        }
+        try {
+            receiver.onReceive(
+                app,
+                Intent(Intent.ACTION_PACKAGE_REMOVED, Uri.parse("package:com.example.temp"))
+                    .putExtra(Intent.EXTRA_REPLACING, true),
+            )
+            receiver.onReceive(
+                app,
+                Intent(Intent.ACTION_PACKAGE_REMOVED, Uri.parse("package:com.example.gone"))
+                    .putExtra(Intent.EXTRA_REPLACING, false),
+            )
+            assertEquals(listOf(null, "com.example.gone"), received)
+        } finally {
+            app.unregisterReceiver(receiver)
+        }
+
+        val vm = LauncherViewModel(app)
+        vm.togglePinned("com.example.gone")
+        vm.toggleDock("com.example.gone")
+        vm.setHidden("com.example.gone", true)
+        vm.createOrAddToFolder("Games", "com.example.gone")
+        vm.createOrAddToFolder("Games", "com.example.keep")
+
+        vm.refreshApps(removedPackage = "com.example.gone")
+        val state = vm.uiState.value
+        assertFalse("com.example.gone" in state.pinnedPackages)
+        assertFalse("com.example.gone" in state.dockPackages)
+        assertFalse("com.example.gone" in state.hiddenPackages)
+        assertEquals(listOf("com.example.keep"), state.folders.first { it.title == "Games" }.packageNames)
+    }
+
+    @Test
+    fun orbitGeometry_calculatesEqualSpacingAutoRadiusAndMultiShapePerimeters() {
+        val m4 = OrbitGeometryEngine.computeMetrics(1000f, 1200f, 300f, 96f, 20f, 4, OrbitLoopShape.CIRCLE)
+        val m8 = OrbitGeometryEngine.computeMetrics(1000f, 1200f, 300f, 96f, 20f, 8, OrbitLoopShape.CIRCLE)
+        val m15 = OrbitGeometryEngine.computeMetrics(1000f, 1200f, 300f, 96f, 20f, 15, OrbitLoopShape.CIRCLE)
+
+        assertEquals(90f, m4.angleStepDegrees, 0.01f)
+        assertEquals(45f, m8.angleStepDegrees, 0.01f)
+        assertEquals(24f, m15.angleStepDegrees, 0.01f)
+        assertTrue("Fewer apps should have a smaller loop radius", m4.radiusX < m15.radiusX)
+
+        // Circle formula verification: equidistant radius & safe bounds
+        val circleContour = OrbitGeometryEngine.buildContour(m8.centerX, m8.centerY, m8.radiusX, m8.radiusY, OrbitLoopShape.CIRCLE)
+        for (i in 0 until 8) {
+            val pt = OrbitGeometryEngine.pointAt(m8, OrbitLoopShape.CIRCLE, circleContour, i / 8f)
+            val dist = kotlin.math.hypot(pt.x - m8.centerX, pt.y - m8.centerY)
+            assertEquals(m8.radiusX, dist, 0.5f)
+            assertTrue(pt.x in 0f..1000f)
+            assertTrue(pt.y in 0f..1200f)
+        }
+
+        // Equal arc-length spacing across non-circle shapes
+        listOf(OrbitLoopShape.ELLIPSE, OrbitLoopShape.ROUNDED_SQUARE, OrbitLoopShape.DIAMOND, OrbitLoopShape.HEXAGON).forEach { shape ->
+            val metrics = OrbitGeometryEngine.computeMetrics(1000f, 1200f, 300f, 96f, 20f, 6, shape)
+            val contour = OrbitGeometryEngine.buildContour(metrics.centerX, metrics.centerY, metrics.radiusX, metrics.radiusY, shape)
+            val pts = List(6) { i -> OrbitGeometryEngine.pointAt(metrics, shape, contour, i / 6f) }
+            val step = contour.totalLength / 6f
+            assertTrue(step > 10f)
+            pts.forEach { pt ->
+                assertTrue(pt.x in 0f..1000f)
+                assertTrue(pt.y in 0f..1200f)
+            }
+        }
+
+        // Drag slot selection wraps around cleanly
+        assertEquals(0, OrbitGeometryEngine.nearestSlotForPointer(500f, 100f, 500f, 600f, 0f, 4))
+        assertEquals(1, OrbitGeometryEngine.nearestSlotForPointer(900f, 600f, 500f, 600f, 0f, 4))
+        assertEquals(2, OrbitGeometryEngine.nearestSlotForPointer(500f, 1000f, 500f, 600f, 0f, 4))
+        assertEquals(3, OrbitGeometryEngine.nearestSlotForPointer(100f, 600f, 500f, 600f, 0f, 4))
+    }
+
+    @Test
+    fun orbitViewModel_enforces15AppMaxReordersAndRemovesCleanly() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        LauncherRepository.saveOrbitPackages(app, emptyList())
+        val vm = LauncherViewModel(app)
+
+        for (i in 1..MAX_ORBIT_APPS) {
+            assertTrue("App $i should fit on orbit", vm.addAppToOrbit("com.orbit.app$i"))
+        }
+        assertEquals(MAX_ORBIT_APPS, vm.uiState.value.orbitPackages.size)
+
+        // Adding 16th app must fail with "Orbit full (15 max)"
+        assertFalse(vm.addAppToOrbit("com.orbit.app16"))
+        assertEquals("Orbit full (15 max)", vm.uiState.value.statusMessage)
+        assertEquals(MAX_ORBIT_APPS, vm.uiState.value.orbitPackages.size)
+
+        // Reorder and remove
+        vm.reorderOrbitApp(0, 2)
+        assertEquals("com.orbit.app2", vm.uiState.value.orbitPackages[0])
+        assertEquals("com.orbit.app1", vm.uiState.value.orbitPackages[2])
+
+        vm.removeAppFromOrbit("com.orbit.app1")
+        assertFalse("com.orbit.app1" in vm.uiState.value.orbitPackages)
+        assertEquals(MAX_ORBIT_APPS - 1, vm.uiState.value.orbitPackages.size)
+    }
+
+    @Test
+    fun vyomShortcut_appearsInAppsAndLaunchesMainDashboardWhileOrbOpensLiveVoiceAi() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val shadowApp = Shadows.shadowOf(app)
+
+        val apps = LauncherRepository.loadInstalledApps(
+            context = app,
+            pinnedPackages = emptySet(),
+            dockPackages = emptySet(),
+            hiddenPackages = emptySet(),
+            customLabels = emptyMap(),
+            customCategories = emptyMap(),
+            distractingPackages = emptySet(),
+        )
+        val vyomEntry = apps.firstOrNull { it.packageName == app.packageName }
+        assertNotNull("VYOM app shortcut must always be discoverable in Launcher apps", vyomEntry)
+        assertEquals("VYOM", vyomEntry!!.label)
+        assertFalse(vyomEntry.canUninstall(app.packageName))
+
+        val launched = LauncherRepository.launchApp(app, app.packageName, vyomEntry.activityClassName)
+        assertTrue(launched)
+        val launchIntent = shadowApp.nextStartedActivity
+        assertNotNull(launchIntent)
+        assertTrue(launchIntent.getBooleanExtra(LauncherRepository.EXTRA_OPEN_MAIN_APP, false))
+        assertFalse(launchIntent.getBooleanExtra(VyomLauncherActivity.EXTRA_LIVE_VOICE_AI, false))
+        assertFalse(VyomLauncherActivity.EXTRA_LIVE_VOICE_AI == LauncherRepository.EXTRA_OPEN_MAIN_APP)
+    }
+
+    @Test
+    fun refreshApps_debouncedYouTubeRemovalPrunesAllCollectionsCleanly() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        LauncherRepository.resetAll(app)
+        val vm = LauncherViewModel(app)
+        val yt = "com.google.android.youtube"
+
+        vm.togglePinned(yt)
+        vm.addAppToOrbit(yt)
+        vm.toggleDock(yt)
+        vm.createOrAddToFolder("Video", yt)
+        vm.createOrAddToFolder("Video", "com.example.keep")
+
+        // Simulate rapid uninstall broadcast burst + activity onResume
+        vm.refreshApps(removedPackage = yt, debounceMs = 200L)
+        vm.refreshApps(removedPackage = null, debounceMs = 200L)
+        vm.refreshAppsOnResume()
+
+        val state = vm.uiState.value
+        assertFalse(yt in state.pinnedPackages)
+        assertFalse(yt in state.orbitPackages)
+        assertFalse(yt in state.dockPackages)
+        assertEquals(listOf("com.example.keep"), state.folders.first { it.title == "Video" }.packageNames)
+    }
+
+    @Test
+    fun orbLiveBridge_cachesPersistedThemeUntilRefreshed() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val prefs = app.getSharedPreferences(WakeWordContract.PREFS_NAME, Context.MODE_PRIVATE)
+        VyomOrbLiveBridge.resetForTest()
+        prefs.edit().putString("appearance_orb_theme", OrbThemeMode.STEALTH_EMERALD.name).commit()
+
+        val snap1 = VyomOrbLiveBridge.currentSnapshot(app)
+        assertEquals(OrbThemeMode.STEALTH_EMERALD, snap1.themeMode)
+
+        // Mutating prefs without refresh keeps cached theme (proving zero 60fps disk reads)
+        prefs.edit().putString("appearance_orb_theme", OrbThemeMode.AMBER_MK2.name).commit()
+        val snapCached = VyomOrbLiveBridge.currentSnapshot(app)
+        assertEquals(OrbThemeMode.STEALTH_EMERALD, snapCached.themeMode)
+
+        // Explicit refresh on resume picks up new theme
+        VyomOrbLiveBridge.refreshPersistedTheme(app)
+        val snapRefreshed = VyomOrbLiveBridge.currentSnapshot(app)
+        assertEquals(OrbThemeMode.AMBER_MK2, snapRefreshed.themeMode)
+        VyomOrbLiveBridge.resetForTest()
+    }
+
+    @Test
+    fun orbitPhysicsAndConstellations_roundTripInConfig() {
+        val cfg = LauncherConfig(
+            orbitPhysicsMode = OrbitPhysicsMode.DUAL_RING_GALAXY,
+            activeConstellation = LauncherConstellation.WORK_STUDY,
+            autoConstellationEnabled = true,
+            touchShockwavesEnabled = true,
+            warpLaunchEnabled = true,
+            intentSatellitesEnabled = true,
+            notificationSparksEnabled = true,
+        )
+        val encoded = LauncherBackupCodec.encodeConfig(cfg)
+        val decoded = LauncherBackupCodec.decodeConfig(encoded)
+
+        assertEquals(OrbitPhysicsMode.DUAL_RING_GALAXY, decoded.orbitPhysicsMode)
+        assertEquals(LauncherConstellation.WORK_STUDY, decoded.activeConstellation)
+        assertTrue(decoded.autoConstellationEnabled)
+        assertTrue(decoded.touchShockwavesEnabled)
+        assertTrue(decoded.warpLaunchEnabled)
+        assertTrue(decoded.intentSatellitesEnabled)
+        assertTrue(decoded.notificationSparksEnabled)
+    }
+
+    @Test
+    fun appIntentSatelliteEngine_resolvesActionSatellites() {
+        val ytApp = LauncherAppEntry(
+            packageName = "com.google.android.youtube",
+            activityClassName = "com.google.android.youtube.HomeActivity",
+            label = "YouTube",
+        )
+        val ytSats = AppIntentSatelliteEngine.resolveSatellites(ytApp)
+        assertTrue(ytSats.isNotEmpty())
+        assertTrue(ytSats.any { it.label.contains("Search", ignoreCase = true) })
+
+        val camApp = LauncherAppEntry(
+            packageName = "com.google.android.GoogleCamera",
+            activityClassName = "com.android.camera.CameraLauncher",
+            label = "Camera",
+        )
+        val camSats = AppIntentSatelliteEngine.resolveSatellites(camApp)
+        assertTrue(camSats.any { it.label.contains("Selfie", ignoreCase = true) })
+
+        val waApp = LauncherAppEntry(
+            packageName = "com.whatsapp",
+            activityClassName = "com.whatsapp.HomeActivity",
+            label = "WhatsApp",
+        )
+        val waSats = AppIntentSatelliteEngine.resolveSatellites(waApp)
+        assertTrue(waSats.any { it.label.contains("Chat", ignoreCase = true) })
+    }
+
+    @Test
+    fun launcherUiState_constellationInferenceAndFiltering() {
+        val calNight = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 23) }
+        val calWork = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 14) }
+        val calCommute = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 8) }
+        val calMedia = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 20) }
+
+        val state = com.example.launcher.LauncherUiState(
+            focusGuardActive = false,
+            config = LauncherConfig(autoConstellationEnabled = true),
+        )
+
+        assertEquals(LauncherConstellation.NIGHT_REST, state.inferCurrentConstellation(calNight))
+        assertEquals(LauncherConstellation.WORK_STUDY, state.inferCurrentConstellation(calWork))
+        assertEquals(LauncherConstellation.COMMUTE, state.inferCurrentConstellation(calCommute))
+        assertEquals(LauncherConstellation.MUSIC_MEDIA, state.inferCurrentConstellation(calMedia))
+
+        val focusState = state.copy(focusGuardActive = true)
+        assertEquals(LauncherConstellation.WORK_STUDY, focusState.inferCurrentConstellation(calNight))
     }
 }

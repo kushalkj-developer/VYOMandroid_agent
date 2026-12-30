@@ -288,13 +288,15 @@ class LiveVoiceForegroundService : Service() {
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && am != null) {
             val listener = AudioManager.OnModeChangedListener { mode ->
+                val ownLiveScreenShareCommunication =
+                    mode == AudioManager.MODE_IN_COMMUNICATION && ScreenShareBus.isActive.value
                 val inCall = mode == AudioManager.MODE_RINGTONE ||
                     mode == AudioManager.MODE_IN_CALL ||
-                    mode == AudioManager.MODE_IN_COMMUNICATION
+                    (mode == AudioManager.MODE_IN_COMMUNICATION && !ownLiveScreenShareCommunication)
                 if (inCall) {
                     LiveSessionController.pauseForIncomingCall()
                     if (!LiveSessionController.hasAttachedHost()) stopStandaloneRecognition()
-                } else {
+                } else if (!ownLiveScreenShareCommunication) {
                     LiveSessionController.resumeFromCall()
                     if (!LiveSessionController.hasAttachedHost() &&
                         LiveSessionController.snapshot.value.phase == LiveSessionPhase.LISTENING

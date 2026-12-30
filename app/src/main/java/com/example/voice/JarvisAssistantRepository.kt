@@ -45,6 +45,7 @@ data class AssistantRuntimeContext(
     val accessibilityControlEnabled: Boolean = false,
     val overlayPermissionGranted: Boolean = false,
     val visionAgentEnabled: Boolean = true,
+    val behaviorDirective: String = "",
 )
 
 data class StreamedAiResult(
@@ -370,6 +371,9 @@ class JarvisAssistantRepository(
         return buildString {
             append("You are VYOM, an Android AI assistant and operator. ")
             append(toneDirective)
+            if (ctx.behaviorDirective.isNotBlank()) {
+                append(" [${ctx.behaviorDirective.trim()}]")
+            }
             append(" Preserve clean structure: when showing code or commands, use properly indented fenced code blocks (```lang ... ```); use natural spacing and lists where helpful.")
             append(buildCapabilityTruthBlock(ctx))
             append(" If the request requires deep multi-step reasoning, complex coding/math, long-context synthesis, or you cannot answer completely and reliably, respond ONLY with ${ModelEscalationPolicy.ESCALATE_TAG}.")
@@ -399,6 +403,9 @@ class JarvisAssistantRepository(
         return buildString {
             append("You are VYOM operating in Deep Reasoning mode inside the VYOM output console. ")
             append(toneDirective)
+            if (ctx.behaviorDirective.isNotBlank()) {
+                append(" [${ctx.behaviorDirective.trim()}]")
+            }
             append(buildCapabilityTruthBlock(ctx))
             append(" Break complex problems into clear, numbered, step-by-step sections with concise headings. ")
             append("When coding, provide complete, ready-to-run snippets with brief rationale. ")

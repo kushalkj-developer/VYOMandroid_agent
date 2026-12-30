@@ -216,6 +216,7 @@ data class JarvisSettings(
     val universalVisionAgentMaxSteps: Int = 8,
     val universalVisionAgentConfirmHighRisk: Boolean = true,
     val universalVisionAgentBlockedPackages: Set<String> = DEFAULT_BLOCKED_SENSITIVE_PACKAGES,
+    val behavior: com.example.vyomcore.AssistantBehaviorConfig = com.example.vyomcore.AssistantBehaviorConfig(),
 ) {
     fun selectedModelForSlot(slot: ModelWorkSlot): String = when (slot) {
         ModelWorkSlot.AUDIO -> selectedAudioModelId
@@ -320,6 +321,10 @@ data class VoiceUiState(
     val macroRunning: Boolean = false,
     val macroProgressBanner: String = "",
     val projectApiKeyPreviews: Map<com.example.vyomcore.VyomApiProjectSlot, String> = emptyMap(),
+    val geminiLiveKeyPreview: String = "",
+    val geminiLiveWsTestBusy: Boolean = false,
+    val geminiLiveWsTestSuccess: Boolean? = null,
+    val geminiLiveWsTestMessage: String = "",
     val availableGeminiModels: List<GeminiAvailableModel> = emptyList(),
     val slotSelectionNotices: Map<ModelWorkSlot, String> = emptyMap(),
     val projectSlotModelNotices: Map<com.example.vyomcore.VyomApiProjectSlot, String> = emptyMap(),

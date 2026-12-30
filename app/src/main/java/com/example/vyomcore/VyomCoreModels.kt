@@ -94,3 +94,31 @@ data class VyomReply(
     val voiceLine: String,
     val fullDetail: String = "",
 )
+
+/**
+ * Optional 6th KeyStore credential slot reserved exclusively for `gemini-live-1`
+ * bidirectional WebSocket sessions when Screen Share is active.
+ */
+object VyomLiveScreenShareKeyContract {
+    const val SLOT_6_GEMINI_LIVE_SCREEN_SHARE = "gemini_live_screen_share_api_key"
+    const val MODEL_GEMINI_LIVE_1 = "models/gemini-live-1"
+    const val BADGE = "LIVE-6"
+
+    /**
+     * Exact key resolution priority when Screen Share starts:
+     * `liveSlotKey.takeIf { it.isNotBlank() } ?: api5AgentKey.takeIf { it.isNotBlank() } ?: api4ChatKey`
+     */
+    fun resolveLiveScreenShareApiKey(
+        liveSlotKey: String?,
+        api5AgentKey: String?,
+        api4ChatKey: String?,
+    ): String? {
+        val live = liveSlotKey?.trim().orEmpty()
+        val agent = api5AgentKey?.trim().orEmpty()
+        val chat = api4ChatKey?.trim().orEmpty()
+        return live.takeIf { it.isNotBlank() }
+            ?: agent.takeIf { it.isNotBlank() }
+            ?: chat.takeIf { it.isNotBlank() }
+    }
+}
+

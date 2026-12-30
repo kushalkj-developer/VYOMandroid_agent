@@ -100,6 +100,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.OutlinedButton
 import com.example.firebase.OwnerFeatureAccess
@@ -215,6 +216,7 @@ fun JarvisSettingsScreen(
             HubSection.SETTINGS -> stringResource(R.string.settings_title)
         }
         SettingsSubBranch.CONNECTORS -> stringResource(R.string.connectors_title)
+        SettingsSubBranch.BEHAVIOR -> stringResource(R.string.branch_behavior_title)
         SettingsSubBranch.VOICE_OUTPUT -> stringResource(R.string.branch_voice_output_title)
         SettingsSubBranch.WAKE_WORD -> stringResource(R.string.branch_wake_word_title)
         SettingsSubBranch.MOTION_GESTURES -> stringResource(R.string.branch_motion_title)
@@ -626,6 +628,14 @@ fun JarvisSettingsScreen(
                                     HudSectionLabel(stringResource(R.string.settings_group_personal))
                                     HudGlassCard {
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            SubBranchNavRow(
+                                                icon = Icons.Rounded.Psychology,
+                                                title = stringResource(R.string.branch_behavior_title),
+                                                subtitle = stringResource(R.string.branch_behavior_desc),
+                                                badge = "${settings.behavior.effectiveAssistantName} · ${settings.behavior.personaPreset.shortBadge}",
+                                                onClick = { activeBranch = SettingsSubBranch.BEHAVIOR },
+                                                tag = "branch_behavior_button",
+                                            )
                                             val totalMemoryBadgeCount = state.savedNotes.size + state.episodicMemories.size
                                             SubBranchNavRow(
                                                 icon = Icons.Rounded.Person,
@@ -900,6 +910,12 @@ fun JarvisSettingsScreen(
                                 onPhraseDraftChange = { phraseDraft = it },
                                 onPhraseErrorChange = { phraseError = it },
                                 onToggleWakeWord = onToggleWakeWord,
+                                onBackToRoot = backToRoot,
+                            )
+                            SettingsSubBranch.BEHAVIOR.name -> BehaviorSettingsSubBranch(
+                                state = state,
+                                viewModel = viewModel,
+                                onOpenPersonaMemory = { activeBranch = SettingsSubBranch.PERSONA_MEMORY },
                                 onBackToRoot = backToRoot,
                             )
                             SettingsSubBranch.MOTION_GESTURES.name -> MotionGestureSubBranch(state, viewModel, backToRoot)

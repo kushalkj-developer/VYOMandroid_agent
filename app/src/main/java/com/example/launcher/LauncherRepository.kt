@@ -16,8 +16,10 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.LruCache
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.toBitmap
+import com.example.R
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
@@ -33,7 +35,9 @@ object LauncherRepository {
     private const val PREFS_NAME = "vyom_launcher_prefs"
     private const val KEY_CONFIG_JSON = "launcher_config_json"
     private const val KEY_PINNED = "launcher_pinned_packages"
+    private const val KEY_ORBIT = "launcher_orbit_packages"
     private const val KEY_DOCK = "launcher_dock_packages"
+    private const val KEY_VYOM_DOCK_SEEDED = "launcher_vyom_dock_seeded"
     private const val KEY_HIDDEN = "launcher_hidden_packages"
     private const val KEY_CUSTOM_LABELS = "launcher_custom_labels_json"
     private const val KEY_CUSTOM_CATEGORIES = "launcher_custom_categories_json"
@@ -41,6 +45,7 @@ object LauncherRepository {
     private const val KEY_USAGE_STATS = "launcher_usage_stats_json"
     private const val KEY_WIDGET_IDS = "launcher_widget_ids_json"
     private const val CUSTOM_WALLPAPER_FILE = "vyom_launcher_custom_wallpaper.jpg"
+    const val EXTRA_OPEN_MAIN_APP = "vyom_launcher_open_main_app"
 
     private val iconCache = object : LruCache<String, Bitmap>(160) {}
     private var cachedIconPackPkg: String = ""
@@ -68,11 +73,25 @@ object LauncherRepository {
         prefs(context).edit().putString(KEY_PINNED, JSONArray(packages.distinct()).toString()).apply()
     }
 
+    fun loadOrbitPackages(context: Context): List<String> =
+        decodeList(prefs(context).getString(KEY_ORBIT, null)).take(MAX_ORBIT_APPS)
+
+    fun saveOrbitPackages(context: Context, packages: List<String>) {
+        prefs(context).edit().putString(KEY_ORBIT, JSONArray(packages.distinct().take(MAX_ORBIT_APPS)).toString()).apply()
+    }
+
     fun loadDockPackages(context: Context): List<String> =
         decodeList(prefs(context).getString(KEY_DOCK, null))
 
     fun saveDockPackages(context: Context, packages: List<String>) {
         prefs(context).edit().putString(KEY_DOCK, JSONArray(packages.distinct()).toString()).apply()
+    }
+
+    fun isVyomDockSeeded(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_VYOM_DOCK_SEEDED, false)
+
+    fun markVyomDockSeeded(context: Context) {
+        prefs(context).edit().putBoolean(KEY_VYOM_DOCK_SEEDED, true).apply()
     }
 
     fun loadHiddenPackages(context: Context): Set<String> =
@@ -187,6 +206,7 @@ object LauncherRepository {
         LauncherBackupPayload(
             config = loadConfig(context),
             pinnedPackages = loadPinnedPackages(context),
+            orbitPackages = loadOrbitPackages(context),
             dockPackages = loadDockPackages(context),
             hiddenPackages = loadHiddenPackages(context),
             customLabels = loadCustomLabels(context),
@@ -199,6 +219,7 @@ object LauncherRepository {
         val payload = LauncherBackupCodec.decodeBackup(rawJson) ?: return false
         saveConfig(context, payload.config)
         savePinnedPackages(context, payload.pinnedPackages)
+        saveOrbitPackages(context, payload.orbitPackages)
         saveDockPackages(context, payload.dockPackages)
         saveHiddenPackages(context, payload.hiddenPackages)
         saveCustomLabels(context, payload.customLabels)
@@ -260,10 +281,11 @@ object LauncherRepository {
                 ?.trim()
                 ?.ifEmpty { pkg.substringAfterLast('.') }
                 ?: pkg.substringAfterLast('.')
-            val appInfo = ai.applicationInfo
             val pkgInfo = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull()
+            val appInfo = ai.applicationInfo ?: pkgInfo?.applicationInfo
             val inferred = inferCategory(pkg, label, appInfo)
             val isSystem = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val isUpdatedSystem = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
             seen[pkg] = LauncherAppEntry(
                 packageName = pkg,
                 activityClassName = ai.name.orEmpty(),
@@ -276,9 +298,39 @@ object LauncherRepository {
                 isDistracting = pkg in distractingPackages,
                 installTimeMillis = pkgInfo?.firstInstallTime ?: 0L,
                 isSystemApp = isSystem,
+                isUpdatedSystemApp = isUpdatedSystem,
+            )
+        }
+
+        // Dedicated "VYOM" app shortcut so tapping VYOM in the Dock or App Drawer opens the full app UI
+        if (!seen.containsKey(selfPkg)) {
+            seen[selfPkg] = LauncherAppEntry(
+                packageName = selfPkg,
+                activityClassName = "com.example.MainActivity",
+                label = "VYOM",
+                customLabel = customLabels[selfPkg].orEmpty(),
+                category = customCategories[selfPkg] ?: AppCategory.TOOLS,
+                isHidden = selfPkg in hiddenPackages,
+                isPinned = selfPkg in pinnedPackages,
+                isDock = selfPkg in dockPackages,
+                isDistracting = false,
+                installTimeMillis = 0L,
+                isSystemApp = false,
+                isUpdatedSystemApp = false,
             )
         }
         return seen.values.sortedBy { it.displayLabel.lowercase(Locale.US) }
+    }
+
+    fun isUninstallable(
+        applicationInfo: ApplicationInfo?,
+        packageName: String,
+        selfPackageName: String,
+    ): Boolean {
+        if (packageName.isBlank() || packageName == selfPackageName || applicationInfo == null) return false
+        val isSystem = (applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        val isUpdatedSystem = (applicationInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        return !isSystem || isUpdatedSystem
     }
 
     private fun inferCategory(pkg: String, label: String, appInfo: ApplicationInfo?): AppCategory {
@@ -498,7 +550,17 @@ object LauncherRepository {
         sourceBounds: android.graphics.Rect? = null,
     ): Boolean {
         return runCatching {
-            val intent = if (activityClassName.isNotBlank()) {
+            val intent = if (packageName == context.packageName) {
+                Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                    component = ComponentName(
+                        context.packageName,
+                        activityClassName.ifBlank { "com.example.MainActivity" },
+                    )
+                    putExtra(EXTRA_OPEN_MAIN_APP, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            } else if (activityClassName.isNotBlank()) {
                 Intent(Intent.ACTION_MAIN).apply {
                     addCategory(Intent.CATEGORY_LAUNCHER)
                     component = ComponentName(packageName, activityClassName)
@@ -554,25 +616,77 @@ object LauncherRepository {
         }
     }
 
-    fun requestUninstall(context: Context, packageName: String) {
-        runCatching {
+    fun evictPackageIcon(packageName: String) {
+        if (packageName.isBlank()) return
+        val needle = "|$packageName|"
+        iconCache.snapshot().keys.forEach { key ->
+            if (key.contains(needle)) {
+                iconCache.remove(key)
+            }
+        }
+    }
+
+    fun requestUninstall(context: Context, packageName: String): Boolean {
+        if (packageName.isBlank() || packageName == context.packageName) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.launcher_uninstall_protected_error),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return false
+        }
+        return try {
             val intent = Intent(Intent.ACTION_DELETE).apply {
                 data = Uri.fromParts("package", packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.launcher_uninstall_failed_error),
+                Toast.LENGTH_SHORT,
+            ).show()
+            false
         }
     }
 
-    fun registerPackageChangeReceiver(context: Context, onChanged: () -> Unit): BroadcastReceiver {
+    fun registerPackageChangeReceiver(
+        context: Context,
+        onChanged: (removedPackage: String?) -> Unit,
+    ): BroadcastReceiver {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                onChanged()
+                val action = intent?.action
+                val pkg = intent?.data?.schemeSpecificPart
+                val replacing = intent?.getBooleanExtra(Intent.EXTRA_REPLACING, false) == true
+                if (!pkg.isNullOrBlank() &&
+                    (
+                        action == Intent.ACTION_PACKAGE_REMOVED ||
+                            action == Intent.ACTION_PACKAGE_FULLY_REMOVED ||
+                            action == Intent.ACTION_PACKAGE_REPLACED ||
+                            action == Intent.ACTION_PACKAGE_CHANGED
+                        )
+                ) {
+                    evictPackageIcon(pkg)
+                }
+                val removedPkg = if (
+                    (action == Intent.ACTION_PACKAGE_REMOVED || action == Intent.ACTION_PACKAGE_FULLY_REMOVED) &&
+                    !replacing &&
+                    !pkg.isNullOrBlank()
+                ) {
+                    pkg
+                } else {
+                    null
+                }
+                onChanged(removedPkg)
             }
         }
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
             addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED)
             addAction(Intent.ACTION_PACKAGE_CHANGED)
             addAction(Intent.ACTION_PACKAGE_REPLACED)
             addDataScheme("package")

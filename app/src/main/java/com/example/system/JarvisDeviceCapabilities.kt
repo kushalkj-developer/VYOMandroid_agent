@@ -49,6 +49,18 @@ class JarvisDeviceCapabilities(private val context: Context) {
         return match?.label
     }
 
+    fun resolveAppPackageName(query: String): String? {
+        val candidates = com.example.hub.VyomCommandRegistry.cleanAppQueryCandidates(query)
+            .map { normalizeLabelOnly(it) }
+            .filter { it.isNotEmpty() }
+        if (candidates.isEmpty()) return null
+        val match = matchAppFromCandidates(loadLauncherApps(), candidates) ?: run {
+            cachedApps = null
+            matchAppFromCandidates(loadLauncherApps(), candidates)
+        }
+        return match?.packageName
+    }
+
     fun resolvePackageLabel(packageName: String): String? {
         return try {
             val info = pm.getApplicationInfo(packageName, 0)
@@ -141,30 +153,113 @@ class JarvisDeviceCapabilities(private val context: Context) {
         return Result.failure(NoSuchElementException("Requested app is not installed"))
     }
 
+    data class AlarmSetResult(
+        val success: Boolean,
+        val silentApplied: Boolean,
+        val clockAppLabel: String = "Clock",
+    )
+
+    fun resolveClockPackageName(): String? {
+        val probe = Intent(AlarmClock.ACTION_SET_ALARM)
+        val candidates = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(probe, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val preferredOrder = listOf(
+            "com.google.android.deskclock",
+            "com.sec.android.app.clockpackage",
+            "com.android.deskclock",
+            "com.oneplus.deskclock",
+            "com.coloros.alarmclock",
+            "com.miui.clock",
+            "com.vivo.alarmclock",
+            "com.asus.deskclock",
+        )
+        val resolvedPkgs = candidates.mapNotNull { it.activityInfo?.packageName }.distinct()
+        for (pref in preferredOrder) {
+            if (pref in resolvedPkgs) return pref
+        }
+        resolvedPkgs.firstOrNull()?.let { return it }
+        // Direct package fallback check if implicit query was restricted
+        for (pref in preferredOrder) {
+            if (pm.getLaunchIntentForPackage(pref) != null) return pref
+        }
+        return null
+    }
+
     fun setTimer(seconds: Int, label: String? = null): Boolean {
         val safeSeconds = seconds.coerceIn(1, 24 * 3600)
+        val clockPkg = resolveClockPackageName()
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (clockPkg != null) setPackage(clockPkg)
             putExtra(AlarmClock.EXTRA_LENGTH, safeSeconds)
             putExtra(AlarmClock.EXTRA_SKIP_UI, true)
             if (!label.isNullOrBlank()) {
                 putExtra(AlarmClock.EXTRA_MESSAGE, label)
             }
         }
-        return startIntentSafely(intent)
-    }
-
-    fun setAlarm(hour24: Int, minute: Int, label: String? = null): Boolean {
-        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+        if (startIntentSafely(intent)) return true
+        // Retry without package pin or skipUi if OEM Clock rejects background intent
+        val fallbackIntent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(AlarmClock.EXTRA_HOUR, hour24.coerceIn(0, 23))
-            putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
-            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            putExtra(AlarmClock.EXTRA_LENGTH, safeSeconds)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             if (!label.isNullOrBlank()) {
                 putExtra(AlarmClock.EXTRA_MESSAGE, label)
             }
         }
-        return startIntentSafely(intent)
+        return startIntentSafely(fallbackIntent)
+    }
+
+    fun setAlarm(hour24: Int, minute: Int, label: String? = null, skipUi: Boolean = true): Boolean =
+        setAlarmDetailed(hour24, minute, label, skipUi).success
+
+    fun setAlarmDetailed(
+        hour24: Int,
+        minute: Int,
+        label: String? = null,
+        skipUi: Boolean = true,
+    ): AlarmSetResult {
+        val h = hour24.coerceIn(0, 23)
+        val m = minute.coerceIn(0, 59)
+        val clockPkg = resolveClockPackageName()
+        val clockLabel = clockPkg?.let { resolvePackageLabel(it) }.orEmpty().ifBlank { "Clock" }
+
+        fun buildAlarmIntent(targetPkg: String?, silent: Boolean): Intent =
+            Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (targetPkg != null) setPackage(targetPkg)
+                putExtra(AlarmClock.EXTRA_HOUR, h)
+                putExtra(AlarmClock.EXTRA_MINUTES, m)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, silent)
+                if (!label.isNullOrBlank()) {
+                    putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                }
+            }
+
+        if (skipUi) {
+            if (clockPkg != null && startIntentSafely(buildAlarmIntent(clockPkg, silent = true))) {
+                return AlarmSetResult(success = true, silentApplied = true, clockAppLabel = clockLabel)
+            }
+            if (startIntentSafely(buildAlarmIntent(targetPkg = null, silent = true))) {
+                return AlarmSetResult(success = true, silentApplied = true, clockAppLabel = clockLabel)
+            }
+        }
+        // Fallback: pre-fill in Clock app UI if silent background alarm creation is blocked by OEM/OS
+        if (clockPkg != null && startIntentSafely(buildAlarmIntent(clockPkg, silent = false))) {
+            return AlarmSetResult(success = true, silentApplied = false, clockAppLabel = clockLabel)
+        }
+        if (startIntentSafely(buildAlarmIntent(targetPkg = null, silent = false))) {
+            return AlarmSetResult(success = true, silentApplied = false, clockAppLabel = clockLabel)
+        }
+        return AlarmSetResult(success = false, silentApplied = false, clockAppLabel = clockLabel)
     }
 
     @Volatile

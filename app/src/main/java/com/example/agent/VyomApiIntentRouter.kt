@@ -149,7 +149,7 @@ object VyomApiIntentRouter {
     )
 
     private val ANDROID_DEVICE_REGEX = Regex(
-        """(?i)\b(open|launch|start|close|battery|flashlight|torch|volume|mute|unmute|brightness|timer|alarm|reminder|wifi|wi-fi|bluetooth|hotspot|airplane|dnd|do\s+not\s+disturb|ring\s+phone|find\s+phone|call|dial|sms|text\s+message|whatsapp|youtube|chrome|spotify|instagram|maps|camera|gallery|settings|calculator|clock|calendar|play|pause|resume|next\s+song|previous\s+song|skip\s+song|take\s+(?:a\s+)?screenshot|lock\s+(?:my\s+)?(?:phone|device|screen)|scroll|tap|click|type)\b""",
+        """(?i)\b(open|launch|start|khol|kholo|close|battery|flashlight|torch|volume|mute|unmute|brightness|timer|alarm|utha\s+de|reminder|wifi|wi-fi|bluetooth|hotspot|airplane|dnd|do\s+not\s+disturb|ring\s+phone|find\s+phone|call|dial|sms|text\s+message|whatsapp|youtube|chrome|spotify|instagram|maps|camera|gallery|settings|calculator|clock|calendar|play|bajao|chalao|pause|resume|next\s+song|previous\s+song|skip\s+song|take\s+(?:a\s+)?screenshot|lock\s+(?:my\s+)?(?:phone|device|screen)|scroll|tap|click|type)\b""",
     )
 
     private val GENERATIVE_WRITE_REGEX = Regex(
@@ -586,6 +586,7 @@ object VyomApiIntentRouter {
             return ApiRouteDecision(
                 route = ApiRouteDecisionType.ANDROID_CONTROL,
                 intent = clean,
+                actionType = if (needsCursor) "UI_AUTOMATION" else "DEVICE_CONTROL",
                 androidGoal = if (needsCursor) clean else "",
             )
         }
@@ -611,7 +612,10 @@ object VyomApiIntentRouter {
     private fun isSingleAppAndAction(text: String): Boolean {
         val clean = text.trim()
         if (Regex(
-                """(?i)^(?:open|launch|go\s+to|start)\s+[a-z0-9 .+\-]{2,28}\s+and\s+(?:then\s+)?(?:search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+.+$""",
+                """(?i)^(?:open|launch|go\s+to|start)\s+[a-z0-9 .+\-]{2,28}\s+(?:and|aur|phir|fir)\s+(?:then\s+)?(?:search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+.+$""",
+            ).matches(clean) ||
+            Regex(
+                """(?i)^[a-z0-9 .+\-]{2,28}\s+(?:app\s+)?(?:khol\s+ke|khol\s+kar|kholo|khol|open\s+karke|open\s+karo|open\s+kar)\s*(?:aur|phir|fir|,|and)?\s*.+$""",
             ).matches(clean) ||
             Regex(
                 """(?i)^(?:search(?:\s+for)?|find|look\s+up|ask(?:\s+about)?)\s+.+\s+(?:on|in)\s+(?:youtube|chrome|google|spotify|amazon|maps|instagram|reddit|play\s*store|whatsapp|flipkart|netflix|telegram|gmail|gemini|chatgpt|claude|perplexity|copilot)\s*$""",
@@ -637,8 +641,11 @@ object VyomApiIntentRouter {
         return false
     }
 
-    private fun isAppLaunchClause(text: String): Boolean =
-        Regex("""(?i)^(?:open|launch|start)\s+.+$""").matches(text.trim())
+    private fun isAppLaunchClause(text: String): Boolean {
+        val trimmed = text.trim()
+        return Regex("""(?i)^(?:open|launch|start)\s+.+$""").matches(trimmed) ||
+            Regex("""(?i)^.+\s+(?:khol|kholo|open\s+kar|open\s+karo|launch\s+kar|chalu\s+kar)[.!?]*$""").matches(trimmed)
+    }
 
     private fun isSearchClause(text: String): Boolean =
         Regex("""(?i)^(?:search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+.+$""").matches(text.trim())

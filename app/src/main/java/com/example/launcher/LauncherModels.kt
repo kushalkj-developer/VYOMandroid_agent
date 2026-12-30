@@ -67,6 +67,96 @@ enum class LauncherClockStyle(val displayName: String) {
     ARCHITECTURAL_SANS("Architectural Sans"),
 }
 
+enum class OrbitLoopShape(val displayName: String) {
+    CIRCLE("Circle"),
+    ELLIPSE("Ellipse"),
+    ROUNDED_SQUARE("Rounded Square"),
+    DIAMOND("Diamond"),
+    HEXAGON("Hexagon"),
+}
+
+enum class OrbitExtraLoopsStyle(val displayName: String, val subtitle: String) {
+    CONCENTRIC_TELEMETRY(
+        displayName = "Concentric Telemetry",
+        subtitle = "Breathing inner pulse ring & dashed outer guide",
+    ),
+    RADAR_TICKS(
+        displayName = "Radar & Arcs",
+        subtitle = "Degree tick ring inside & segmented outer HUD arcs",
+    ),
+    DUAL_PHOTON_NODES(
+        displayName = "Dual Hairline & Nodes",
+        subtitle = "Thin twin rings with counter-moving light nodes",
+    ),
+    NONE(
+        displayName = "Clean Single Loop",
+        subtitle = "Only the primary app orbit ring",
+    ),
+}
+
+enum class OrbitPhysicsMode(val displayName: String, val shortBadge: String, val subtitle: String) {
+    WATCH_DIAL(
+        displayName = "Watch-Dial Spin",
+        shortBadge = "DIAL",
+        subtitle = "Rotary drag with angular inertia, momentum & apex haptics",
+    ),
+    ZERO_GRAVITY_TILT(
+        displayName = "Zero-Gravity Tilt",
+        shortBadge = "GRAVITY",
+        subtitle = "Elastic floating nodes magnetically reacting to gyro tilt",
+    ),
+    DUAL_RING_GALAXY(
+        displayName = "Dual-Ring Galaxy",
+        shortBadge = "GALAXY",
+        subtitle = "Concentric twin orbits for primary apps and action satellites",
+    ),
+    REACTIVE_PULSE(
+        displayName = "Reactive Shockwaves",
+        shortBadge = "PULSE",
+        subtitle = "Radial acoustic shockwaves emanating from touch & motion",
+    ),
+}
+
+enum class LauncherConstellation(val displayName: String, val shortBadge: String, val subtitle: String) {
+    ALL_APPS(
+        displayName = "All Orbit",
+        shortBadge = "ALL",
+        subtitle = "Your default custom pinned orbit constellation",
+    ),
+    WORK_STUDY(
+        displayName = "Work & Study",
+        shortBadge = "STUDY",
+        subtitle = "Productivity, docs, notes, calendar, and task apps",
+    ),
+    MUSIC_MEDIA(
+        displayName = "Music & Media",
+        shortBadge = "MEDIA",
+        subtitle = "Streaming, audio, video, camera, and gallery apps",
+    ),
+    COMMUTE(
+        displayName = "Commute & Travel",
+        shortBadge = "COMMUTE",
+        subtitle = "Maps, navigation, transit, calls, and quick messaging",
+    ),
+    NIGHT_REST(
+        displayName = "Night & Rest",
+        shortBadge = "REST",
+        subtitle = "Clock, alarms, meditation, reading, and battery health",
+    ),
+}
+
+data class AppIntentSatellite(
+    val id: String,
+    val label: String,
+    val iconSymbol: String,
+    val actionType: String = "LAUNCH",
+    val intentAction: String? = null,
+    val searchQuery: String? = null,
+    val extraUri: String? = null,
+)
+
+const val MAX_ORBIT_APPS = 15
+
 enum class AppCategory(val label: String) {
     ALL("All"),
     STUDY_WORK("Study & Work"),
@@ -114,6 +204,48 @@ enum class UsageBucket {
             else -> NIGHT
         }
     }
+
+    fun launchSatellite(context: android.content.Context, app: LauncherAppEntry, satellite: AppIntentSatellite): Boolean {
+        return runCatching {
+            val intent: android.content.Intent = when (satellite.actionType) {
+                "CAMERA_FRONT" -> android.content.Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                    putExtra("android.intent.extras.CAMERA_FACING", 1)
+                    putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+                }
+                "CAMERA_VIDEO" -> android.content.Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE)
+                "APP_INFO" -> android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = android.net.Uri.parse("package:${app.packageName}")
+                }
+                "APP_SHARE" -> android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, "Check out ${app.displayLabel}: https://play.google.com/store/apps/details?id=${app.packageName}")
+                }
+                "INTENT_ACTION" -> android.content.Intent(satellite.intentAction ?: android.content.Intent.ACTION_VIEW).apply {
+                    if (!satellite.extraUri.isNullOrBlank()) {
+                        data = android.net.Uri.parse(satellite.extraUri)
+                    }
+                    if (app.packageName.isNotEmpty()) {
+                        setPackage(app.packageName)
+                    }
+                }
+                "INTENT_EXTRA" -> android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                    if (!satellite.extraUri.isNullOrBlank()) {
+                        data = android.net.Uri.parse(satellite.extraUri)
+                    }
+                    if (app.packageName.isNotEmpty()) {
+                        setPackage(app.packageName)
+                    }
+                }
+                "SEARCH" -> android.content.Intent(android.content.Intent.ACTION_WEB_SEARCH).apply {
+                    putExtra("query", "${app.displayLabel} ")
+                }
+                else -> context.packageManager.getLaunchIntentForPackage(app.packageName) ?: android.content.Intent(android.content.Intent.ACTION_MAIN)
+            }
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
 }
 
 data class LauncherAppEntry(
@@ -128,6 +260,7 @@ data class LauncherAppEntry(
     val isDistracting: Boolean = false,
     val installTimeMillis: Long = 0L,
     val isSystemApp: Boolean = false,
+    val isUpdatedSystemApp: Boolean = false,
 ) {
     val displayLabel: String
         get() = customLabel.trim().ifEmpty { label }
@@ -137,6 +270,11 @@ data class LauncherAppEntry(
             val first = displayLabel.trim().firstOrNull()?.uppercaseChar() ?: '#'
             return if (first in 'A'..'Z') first.toString() else "#"
         }
+
+    fun canUninstall(selfPackageName: String): Boolean =
+        packageName.isNotBlank() &&
+            packageName != selfPackageName &&
+            (!isSystemApp || isUpdatedSystemApp)
 }
 
 data class LauncherFolder(
@@ -175,6 +313,16 @@ data class LauncherConfig(
     val focusShieldEnabled: Boolean = true,
     val vaultBiometricEnabled: Boolean = true,
     val vaultSecretPhrase: String = "vault",
+    val orbitLoopShape: OrbitLoopShape = OrbitLoopShape.CIRCLE,
+    val orbitExtraLoopsStyle: OrbitExtraLoopsStyle = OrbitExtraLoopsStyle.CONCENTRIC_TELEMETRY,
+    val orbitRotationPaused: Boolean = false,
+    val orbitPhysicsMode: OrbitPhysicsMode = OrbitPhysicsMode.WATCH_DIAL,
+    val activeConstellation: LauncherConstellation = LauncherConstellation.ALL_APPS,
+    val autoConstellationEnabled: Boolean = true,
+    val touchShockwavesEnabled: Boolean = true,
+    val warpLaunchEnabled: Boolean = true,
+    val intentSatellitesEnabled: Boolean = true,
+    val notificationSparksEnabled: Boolean = true,
     val gestures: Map<LauncherGestureSlot, LauncherGestureAction> = defaultGestures(),
 ) {
     fun actionFor(slot: LauncherGestureSlot): LauncherGestureAction =
@@ -243,6 +391,7 @@ data class LauncherBackupPayload(
     val schemaVersion: Int = 1,
     val config: LauncherConfig,
     val pinnedPackages: List<String>,
+    val orbitPackages: List<String> = emptyList(),
     val dockPackages: List<String>,
     val hiddenPackages: Set<String>,
     val customLabels: Map<String, String>,
@@ -276,6 +425,16 @@ object LauncherBackupCodec {
         put("focusShieldEnabled", config.focusShieldEnabled)
         put("vaultBiometricEnabled", config.vaultBiometricEnabled)
         put("vaultSecretPhrase", config.vaultSecretPhrase.trim().ifEmpty { "vault" })
+        put("orbitLoopShape", config.orbitLoopShape.name)
+        put("orbitExtraLoopsStyle", config.orbitExtraLoopsStyle.name)
+        put("orbitRotationPaused", config.orbitRotationPaused)
+        put("orbitPhysicsMode", config.orbitPhysicsMode.name)
+        put("activeConstellation", config.activeConstellation.name)
+        put("autoConstellationEnabled", config.autoConstellationEnabled)
+        put("touchShockwavesEnabled", config.touchShockwavesEnabled)
+        put("warpLaunchEnabled", config.warpLaunchEnabled)
+        put("intentSatellitesEnabled", config.intentSatellitesEnabled)
+        put("notificationSparksEnabled", config.notificationSparksEnabled)
         put("gestures", JSONObject().apply {
             LauncherGestureSlot.entries.forEach { slot ->
                 put(slot.name, config.actionFor(slot).name)
@@ -334,6 +493,24 @@ object LauncherBackupCodec {
             focusShieldEnabled = obj.optBoolean("focusShieldEnabled", true),
             vaultBiometricEnabled = obj.optBoolean("vaultBiometricEnabled", true),
             vaultSecretPhrase = obj.optString("vaultSecretPhrase", "vault").trim().ifEmpty { "vault" },
+            orbitLoopShape = runCatching {
+                OrbitLoopShape.valueOf(obj.optString("orbitLoopShape", OrbitLoopShape.CIRCLE.name))
+            }.getOrDefault(OrbitLoopShape.CIRCLE),
+            orbitExtraLoopsStyle = runCatching {
+                OrbitExtraLoopsStyle.valueOf(obj.optString("orbitExtraLoopsStyle", OrbitExtraLoopsStyle.CONCENTRIC_TELEMETRY.name))
+            }.getOrDefault(OrbitExtraLoopsStyle.CONCENTRIC_TELEMETRY),
+            orbitRotationPaused = obj.optBoolean("orbitRotationPaused", false),
+            orbitPhysicsMode = runCatching {
+                OrbitPhysicsMode.valueOf(obj.optString("orbitPhysicsMode", OrbitPhysicsMode.WATCH_DIAL.name))
+            }.getOrDefault(OrbitPhysicsMode.WATCH_DIAL),
+            activeConstellation = runCatching {
+                LauncherConstellation.valueOf(obj.optString("activeConstellation", LauncherConstellation.ALL_APPS.name))
+            }.getOrDefault(LauncherConstellation.ALL_APPS),
+            autoConstellationEnabled = obj.optBoolean("autoConstellationEnabled", true),
+            touchShockwavesEnabled = obj.optBoolean("touchShockwavesEnabled", true),
+            warpLaunchEnabled = obj.optBoolean("warpLaunchEnabled", true),
+            intentSatellitesEnabled = obj.optBoolean("intentSatellitesEnabled", true),
+            notificationSparksEnabled = obj.optBoolean("notificationSparksEnabled", true),
             gestures = gestures,
         )
     }
@@ -342,6 +519,7 @@ object LauncherBackupCodec {
         put("schemaVersion", payload.schemaVersion)
         put("config", encodeConfig(payload.config))
         put("pinnedPackages", JSONArray(payload.pinnedPackages))
+        put("orbitPackages", JSONArray(payload.orbitPackages.take(MAX_ORBIT_APPS)))
         put("dockPackages", JSONArray(payload.dockPackages))
         put("hiddenPackages", JSONArray(payload.hiddenPackages.sorted()))
         put("customLabels", JSONObject().apply {
@@ -365,6 +543,7 @@ object LauncherBackupCodec {
         val root = JSONObject(rawJson)
         val config = decodeConfig(root.optJSONObject("config"))
         val pinned = readStringList(root.optJSONArray("pinnedPackages"))
+        val orbit = readStringList(root.optJSONArray("orbitPackages")).take(MAX_ORBIT_APPS)
         val dock = readStringList(root.optJSONArray("dockPackages"))
         val hidden = readStringList(root.optJSONArray("hiddenPackages")).toSet()
         val labelsObj = root.optJSONObject("customLabels")
@@ -396,6 +575,7 @@ object LauncherBackupCodec {
             schemaVersion = root.optInt("schemaVersion", 1),
             config = config,
             pinnedPackages = pinned,
+            orbitPackages = orbit,
             dockPackages = dock,
             hiddenPackages = hidden,
             customLabels = labels,
@@ -464,6 +644,54 @@ object LauncherBackupCodec {
                 val item = arr.optString(i).trim()
                 if (item.isNotEmpty()) add(item)
             }
+        }
+    }
+}
+
+object AppIntentSatelliteEngine {
+    fun resolveSatellites(app: LauncherAppEntry): List<AppIntentSatellite> {
+        val pkg = app.packageName.lowercase(Locale.US)
+        val label = app.displayLabel.lowercase(Locale.US)
+        return when {
+            pkg.contains("youtube") || label.contains("youtube") -> listOf(
+                AppIntentSatellite("yt_search", "Search", "search", actionType = "SEARCH", searchQuery = ""),
+                AppIntentSatellite("yt_subs", "Subscribed", "video", actionType = "INTENT_EXTRA", extraUri = "https://www.youtube.com/feed/subscriptions"),
+            )
+            pkg.contains("whatsapp") || label.contains("whatsapp") -> listOf(
+                AppIntentSatellite("wa_chat", "Chat", "chat", actionType = "INTENT_ACTION", intentAction = "android.intent.action.VIEW"),
+                AppIntentSatellite("wa_status", "Status", "history", actionType = "LAUNCH"),
+            )
+            pkg.contains("camera") || label.contains("camera") -> listOf(
+                AppIntentSatellite("cam_selfie", "Selfie", "selfie", actionType = "CAMERA_FRONT"),
+                AppIntentSatellite("cam_video", "Video", "video", actionType = "CAMERA_VIDEO"),
+            )
+            pkg.contains("spotify") || label.contains("spotify") -> listOf(
+                AppIntentSatellite("spot_search", "Search", "search", actionType = "SEARCH"),
+                AppIntentSatellite("spot_liked", "Liked", "heart", actionType = "INTENT_EXTRA", extraUri = "spotify:collection:tracks"),
+            )
+            pkg.contains("chrome") || pkg.contains("browser") || label.contains("browser") -> listOf(
+                AppIntentSatellite("brw_search", "Search", "search", actionType = "SEARCH"),
+                AppIntentSatellite("brw_tab", "New Tab", "tab", actionType = "INTENT_ACTION", intentAction = "android.intent.action.VIEW"),
+            )
+            pkg.contains("deskclock") || pkg.contains("clock") || label.contains("clock") -> listOf(
+                AppIntentSatellite("clk_alarm", "Alarm", "alarm", actionType = "INTENT_ACTION", intentAction = "android.intent.action.SET_ALARM"),
+                AppIntentSatellite("clk_timer", "Timer", "timer", actionType = "INTENT_ACTION", intentAction = "android.intent.action.SET_TIMER"),
+            )
+            pkg.contains("maps") || label.contains("maps") -> listOf(
+                AppIntentSatellite("map_home", "Directions", "navigation", actionType = "INTENT_EXTRA", extraUri = "geo:0,0?q="),
+                AppIntentSatellite("map_explore", "Nearby", "explore", actionType = "INTENT_EXTRA", extraUri = "geo:0,0?q=restaurants"),
+            )
+            pkg.contains("dialer") || pkg.contains("phone") || label.contains("phone") -> listOf(
+                AppIntentSatellite("ph_dial", "Keypad", "dialpad", actionType = "INTENT_ACTION", intentAction = "android.intent.action.DIAL"),
+                AppIntentSatellite("ph_recents", "Recent", "call", actionType = "INTENT_ACTION", intentAction = "android.intent.action.VIEW"),
+            )
+            pkg.contains("gm") || pkg.contains("email") || pkg.contains("mail") || label.contains("mail") -> listOf(
+                AppIntentSatellite("mail_compose", "Compose", "edit", actionType = "INTENT_ACTION", intentAction = "android.intent.action.SEND"),
+            )
+            else -> listOf(
+                AppIntentSatellite("gen_info", "App Info", "info", actionType = "APP_INFO"),
+                AppIntentSatellite("gen_share", "Share", "share", actionType = "APP_SHARE"),
+            )
         }
     }
 }

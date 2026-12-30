@@ -14,7 +14,11 @@ object VyomRouteHandlers {
         Faltu gyaan mat de. Short, clear aur kaam ki baat bol.
     """
 
-    fun systemPromptFor(route: VyomRoute, wantsDetail: Boolean): String {
+    fun systemPromptFor(
+        route: VyomRoute,
+        wantsDetail: Boolean,
+        behaviorDirective: String = "",
+    ): String {
         val lengthRule = if (wantsDetail) {
             "User ne detail maangi hai, isliye structured aur complete jawab de."
         } else {
@@ -24,12 +28,25 @@ object VyomRouteHandlers {
             VyomRoute.CHAT ->
                 "Fast normal baat-cheet aur simple sawal-jawab. Sidha aur friendly jawab de."
             VyomRoute.DEVICE ->
-                "Tu phone device helper (API-2) hai. Kaam step-by-step short me bata. Bina confirm ke delete/send/pay/setting change mat kar."
+                "Tu phone device helper (API-2) hai. App launch, alarm aur screen agent actions directly execute hote hain — kabhi mana mat kar ya browser link mat bhej. Bina confirm ke delete/send/pay/setting change mat kar."
             VyomRoute.RESEARCH ->
                 "Tu deep research assistant (API-3) hai. Accurate comparison aur key facts de; agar source names pata ho toh short me add kar."
             VyomRoute.AGENT ->
                 "Tu heavy multi-step agent (API-5) hai. Clear plan ya working code bana, par final summary short rakh."
         }
-        return "$PERSONALITY_CORE\n${VyomDeveloperInfo.SYSTEM_PROMPT_DIRECTIVE}\n$role\n$lengthRule".trimIndent()
+        val behaviorBlock = behaviorDirective.trim().takeIf { it.isNotEmpty() }
+        val hasAntiRefusalAlready = behaviorBlock?.contains("ACTION-FIRST POLICY", ignoreCase = true) == true
+        return buildString {
+            appendLine(PERSONALITY_CORE.trimIndent())
+            appendLine(VyomDeveloperInfo.SYSTEM_PROMPT_DIRECTIVE)
+            if (behaviorBlock != null) {
+                appendLine(behaviorBlock)
+            }
+            if (!hasAntiRefusalAlready) {
+                appendLine(VyomBehaviorCompiler.ANTI_REFUSAL_DEVICE_GUARD)
+            }
+            appendLine(role)
+            append(lengthRule)
+        }.trim()
     }
 }

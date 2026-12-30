@@ -182,6 +182,8 @@ class VyomOrb3DRenderer(
     private var coreBodyShader: RadialGradient? = null
     private var coreHotShader: RadialGradient? = null
     private var bgColors = intArrayOf(0, 0, 0)
+    private var cachedHourOfDay: Int = 12
+    private var lastHourCheckElapsedMs: Long = -1L
 
     fun setPageOffset(xOffset: Float) {
         pageOffsetX = xOffset.coerceIn(0f, 1f)
@@ -337,7 +339,12 @@ class VyomOrb3DRenderer(
         val cy = height * (0.5f + config.verticalOffsetFraction) + parallaxShiftY
 
         // 1. Deep void circadian nebula backdrop
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        if (lastHourCheckElapsedMs < 0L || nowElapsed - lastHourCheckElapsedMs >= 60_000L) {
+            cachedHourOfDay = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            lastHourCheckElapsedMs = nowElapsed
+        }
+        val hour = cachedHourOfDay
         val circadianTint = when (hour) {
             in 5..9 -> 0xFF10131C.toInt()   // crisp dawn slate
             in 10..16 -> 0xFF0A0D14.toInt() // deep daylight obsidian

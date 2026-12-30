@@ -9,12 +9,19 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -233,6 +240,22 @@ fun VoiceOrb(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val ringAngles = remember { FloatArray(ORBIT_RINGS.size) { i -> i * 2.1f } }
     val sphereRy = remember { mutableFloatStateOf(0.6f) }
     val coreScale = remember { mutableFloatStateOf(1f) }
@@ -240,7 +263,8 @@ fun VoiceOrb(
     val lastBaseSize = remember { mutableFloatStateOf(500f) }
     val frameTick = remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(dust) {
+    LaunchedEffect(dust, isResumed) {
+        if (!isResumed) return@LaunchedEffect
         val startNanos = withFrameNanos { it }
         var lastTickNanos = startNanos
         var lastDrawNanos = 0L

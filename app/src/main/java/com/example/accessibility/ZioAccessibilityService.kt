@@ -129,28 +129,33 @@ class ZioAccessibilityService : AccessibilityService() {
             }
             maybeAutoSkipYouTubeAd(pkg)
         } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            val now = System.currentTimeMillis()
-            val pkg = event.packageName?.toString().orEmpty()
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastContentEventMs < 90L) return
             lastContentEventMs = now
+            val pkg = event.packageName?.toString().orEmpty()
+            val wallNow = System.currentTimeMillis()
             ScreenControlBus.emitWindowChange(
                 WindowChangeSnapshot(
                     packageName = pkg,
                     className = event.className?.toString().orEmpty(),
                     eventType = type,
-                    timestampMillis = now,
+                    timestampMillis = wallNow,
                 ),
             )
-            maybeAutoSkipYouTubeAd(pkg, now)
+            if (ScreenControlBus.autoSkipYouTubeAdsEnabled) {
+                maybeAutoSkipYouTubeAd(pkg, wallNow)
+            }
         } else if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            val now = System.currentTimeMillis()
-            val pkg = event.packageName?.toString().orEmpty()
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastContentEventMs < 90L) return
             lastContentEventMs = now
+            val pkg = event.packageName?.toString().orEmpty()
             ScreenControlBus.emitWindowChange(
                 WindowChangeSnapshot(
                     packageName = pkg,
                     className = event.className?.toString().orEmpty(),
                     eventType = type,
-                    timestampMillis = now,
+                    timestampMillis = System.currentTimeMillis(),
                 ),
             )
         }

@@ -24,7 +24,10 @@ class VyomRouter(
     private val systemPrompt = """
         Decision-only router. NO analysis, NO explanation.
         Return ONLY JSON: {"route":"chat|device|research|agent","task":"short","needs_confirmation":false}
-        chat=normal talk/Q&A, device=phone action/app+task/setting, research=deep info/compare/sources, agent=multi-step/code.
+        device=ANY phone action, installed app open+task ("open X and Y", "X khol aur Y"), alarm ("X am pe alarm laga"), timer, call/message, setting. Never put app/alarm tasks in chat!
+        chat=normal talk/general Q&A only.
+        research=deep info/compare/sources.
+        agent=multi-step screen automation/coding/scripts.
         needs_confirmation=true only for delete/send/pay/setting-change.
     """.trimIndent()
 

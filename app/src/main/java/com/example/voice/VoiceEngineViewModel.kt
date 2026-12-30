@@ -67,8 +67,10 @@ import androidx.compose.ui.graphics.toArgb
 import com.example.live.ArCameraVisionEngine
 import com.example.live.ArVisionTargetBox
 import com.example.live.FloatingOrbSize
+import com.example.live.GeminiLiveScreenShareClient
 import com.example.live.JarvisTask
 import com.example.live.JarvisTasksCodec
+import com.example.live.LiveAccessibilityToolExecutor
 import com.example.live.LiveChatMessage
 import com.example.live.LiveIntegrations
 import com.example.live.LiveInterpreterEngine
@@ -294,6 +296,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         com.example.vyomcore.VyomApiProjectSlot.entries.associateWith { slot ->
             apiKeyStore.getSlotMaskedPreview(slot.slotId)
         }
+    private val initialGeminiLiveKeyPreview: String =
+        apiKeyStore.getSlotMaskedPreview(
+            com.example.vyomcore.VyomLiveScreenShareKeyContract.SLOT_6_GEMINI_LIVE_SCREEN_SHARE,
+        )
     private val initialAvailableModels = GeminiModelSelector.deduplicateModels(
         GeminiModelSelector.decodeModelsJson(
             prefs.getString(KEY_AVAILABLE_GEMINI_MODELS_JSON, null),
@@ -361,6 +367,25 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         },
     )
     private var modelRefreshJob: Job? = null
+    private var geminiLiveWsTestJob: Job? = null
+
+    @Volatile
+    private var geminiLiveQuotaBlockedForCurrentShare: Boolean = false
+
+    private val liveAccessibilityToolExecutor by lazy {
+        LiveAccessibilityToolExecutor(
+            context = application,
+            capabilities = capabilities,
+            blockedPackagesProvider = { _uiState.value.settings.universalVisionAgentBlockedPackages },
+        )
+    }
+
+    private val geminiLiveScreenShareClient by lazy {
+        GeminiLiveScreenShareClient(
+            context = application,
+            toolExecutor = liveAccessibilityToolExecutor,
+        )
+    }
     private val adminManager = JarvisDeviceAdminManager(application)
     private val capabilities = JarvisDeviceCapabilities(application)
     private val comms = CommunicationsManager(application)
@@ -474,6 +499,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             motionSensorsAvailable = motionDriver.sensorsAvailable,
             accessibilityServiceEnabled = ScreenControlBus.isServiceEnabledInSystem(application),
             projectApiKeyPreviews = initialProjectApiKeyPreviews,
+            geminiLiveKeyPreview = initialGeminiLiveKeyPreview,
             availableGeminiModels = initialAvailableModels,
             modelsLastRefreshedMillis = initialModelsLastRefreshed,
             slotSelectionNotices = initialSlotSelectionNotices,
@@ -1030,6 +1056,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     availableModels = st.availableGeminiModels,
                 ).effectiveModelId
             },
+            enableAndroidActionHandoff = true,
+            behaviorPromptProvider = { buildCurrentBehaviorDirective(forceDetailed = false) },
         )
     }
 
@@ -1065,7 +1093,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     focusGuardActive = st.focusGuardState.active,
                     unreadCount = com.example.system.NotificationFeedStore.packageCounts.value.values.sum(),
                 )
-                if (!st.liveState.active) return@collect
+                if (!st.liveState.active || st.liveState.geminiLiveScreenShareActive) return@collect
                 val snap = LiveSessionController.snapshot.value
                 LiveSessionController.setWhisperMode(st.isWhisperModeActive)
                 if (snap.pausedForCall || snap.pausedForScreenOff) return@collect
@@ -1292,11 +1320,17 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 if (sharing) {
                     val promptToRun = pendingScreenPrompt
-                    if (promptToRun != null) {
+                    if (promptToRun != null && !_uiState.value.liveState.active) {
                         pendingScreenPrompt = null
                         delay(450L)
                         analyzeCapturedScreenWithPrompt(promptToRun)
+                    } else {
+                        pendingScreenPrompt = null
+                        startGeminiLiveScreenShareSessionIfEligible()
                     }
+                } else {
+                    geminiLiveQuotaBlockedForCurrentShare = false
+                    stopGeminiLiveScreenShareSession(resumeLegacyIfActive = true)
                 }
             }
         }
@@ -2480,6 +2514,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         restartJob?.cancel()
         restartJob = null
         mainHandler.removeCallbacksAndMessages(null)
+        if (geminiLiveScreenShareClient.isRunning()) {
+            geminiLiveScreenShareClient.setMuted(true)
+        }
         stopSpeechRecognizer()
         stopAudioRecordCapture()
         if (speakingNow) {
@@ -2492,6 +2529,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun resumeLiveHardwareIfEligible() {
         val st = _uiState.value
+        if (geminiLiveScreenShareClient.isRunning()) {
+            val shouldMute = st.liveState.micMuted || st.liveState.paused
+            geminiLiveScreenShareClient.setMuted(shouldMute)
+            LiveSessionController.setMicSessionActive(!shouldMute)
+            return
+        }
         if (st.liveState.active && !st.liveState.micMuted && !st.liveState.paused &&
             !speakingNow && !thinkingNow && hasRecordAudioPermission()
         ) {
@@ -2725,6 +2768,309 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         apiKeyStore.clearSlotKey(slot.slotId)
         _uiState.update { st ->
             st.copy(projectApiKeyPreviews = st.projectApiKeyPreviews + (slot to ""))
+        }
+    }
+
+    fun saveGeminiLiveScreenShareKey(rawKey: String): Boolean {
+        val clean = GeminiApiKeyHelper.sanitizeInput(rawKey)
+        if (!GeminiApiKeyHelper.isPlausibleKey(clean)) return false
+        val slotId = com.example.vyomcore.VyomLiveScreenShareKeyContract.SLOT_6_GEMINI_LIVE_SCREEN_SHARE
+        val saved = apiKeyStore.saveSlotKey(slotId, clean)
+        if (!saved) return false
+        val masked = apiKeyStore.getSlotMaskedPreview(slotId)
+        _uiState.update { st ->
+            st.copy(
+                geminiLiveKeyPreview = masked,
+                geminiLiveWsTestSuccess = null,
+                geminiLiveWsTestMessage = "",
+            )
+        }
+        return true
+    }
+
+    fun clearGeminiLiveScreenShareKey() {
+        val slotId = com.example.vyomcore.VyomLiveScreenShareKeyContract.SLOT_6_GEMINI_LIVE_SCREEN_SHARE
+        apiKeyStore.clearSlotKey(slotId)
+        _uiState.update { st ->
+            st.copy(
+                geminiLiveKeyPreview = "",
+                geminiLiveWsTestSuccess = null,
+                geminiLiveWsTestMessage = "",
+            )
+        }
+    }
+
+    fun resolveGeminiLiveScreenShareApiKey(): String? {
+        return com.example.vyomcore.VyomLiveScreenShareKeyContract.resolveLiveScreenShareApiKey(
+            liveSlotKey = apiKeyStore.loadSlotKey(
+                com.example.vyomcore.VyomLiveScreenShareKeyContract.SLOT_6_GEMINI_LIVE_SCREEN_SHARE,
+            ),
+            api5AgentKey = apiKeyStore.loadSlotKey(com.example.vyomcore.VyomApiProjectSlot.AGENT.slotId),
+            api4ChatKey = apiKeyStore.loadSlotKey(com.example.vyomcore.VyomApiProjectSlot.CHAT.slotId),
+        )
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun seedApiKeyForJvmTest(slotId: String, rawKey: String): Boolean {
+        if (!apiKeyStore.seedSlotKeyForJvmTest(slotId, rawKey)) return false
+        val masked = apiKeyStore.getSlotMaskedPreview(slotId)
+        if (slotId == com.example.vyomcore.VyomLiveScreenShareKeyContract.SLOT_6_GEMINI_LIVE_SCREEN_SHARE) {
+            _uiState.update { it.copy(geminiLiveKeyPreview = masked) }
+        } else {
+            val slot = com.example.vyomcore.VyomApiProjectSlot.entries.firstOrNull { it.slotId == slotId }
+            if (slot != null) {
+                _uiState.update { it.copy(projectApiKeyPreviews = it.projectApiKeyPreviews + (slot to masked)) }
+            }
+        }
+        return true
+    }
+
+    fun testGeminiLiveWebSocket() {
+        val apiKey = resolveGeminiLiveScreenShareApiKey()
+        if (apiKey.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    geminiLiveWsTestBusy = false,
+                    geminiLiveWsTestSuccess = false,
+                    geminiLiveWsTestMessage = "Save Slot 6, API-5 Agent, or API-4 Chat key first.",
+                )
+            }
+            return
+        }
+        geminiLiveWsTestJob?.cancel()
+        _uiState.update {
+            it.copy(
+                geminiLiveWsTestBusy = true,
+                geminiLiveWsTestSuccess = null,
+                geminiLiveWsTestMessage = "Testing models/gemini-live-1 WebSocket…",
+            )
+        }
+        geminiLiveWsTestJob = viewModelScope.launch {
+            val (ok, msg) = withContext(Dispatchers.IO) {
+                GeminiLiveScreenShareClient.verifyWebSocketConnection(
+                    apiKey = apiKey,
+                    voiceName = resolvedLiveVoiceName(),
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    geminiLiveWsTestBusy = false,
+                    geminiLiveWsTestSuccess = ok,
+                    geminiLiveWsTestMessage = msg,
+                )
+            }
+        }
+    }
+
+    private fun resolvedLiveVoiceName(): String {
+        val settings = _uiState.value.settings
+        return settings.activeVoiceName
+            .ifBlank { settings.voiceStyle.geminiVoiceName }
+            .ifBlank { "Puck" }
+    }
+
+    private fun startGeminiLiveScreenShareSessionIfEligible() {
+        if (!ScreenShareBus.isActive.value || geminiLiveQuotaBlockedForCurrentShare) return
+        val st = _uiState.value
+        if (st.isEffectivelyOffline) {
+            setLiveNotice("Offline mode is active; Gemini Live Screen Share paused.")
+            return
+        }
+        if (!hasRecordAudioPermission()) {
+            setLiveNotice("Microphone permission required for Gemini Live Screen Share.")
+            return
+        }
+        val apiKey = resolveGeminiLiveScreenShareApiKey()
+        if (apiKey.isNullOrBlank()) {
+            setLiveNotice("No Gemini key found (Live Slot 6, API-5, or API-4). Using standard vision loop.")
+            return
+        }
+
+        // Suspend legacy STT/TTS turn loop cleanly without tearing down LiveVoiceForegroundService.
+        aiTurnJob?.cancel()
+        aiTurnJob = null
+        restartJob?.cancel()
+        restartJob = null
+        liveVoiceWatchdogJob?.cancel()
+        liveVoiceWatchdogJob = null
+        levelLoopJob?.cancel()
+        levelLoopJob = null
+        mainHandler.removeCallbacksAndMessages(null)
+        stopAllVoiceOutput()
+        stopSpeechRecognizer()
+        stopAudioRecordCapture()
+        liveInterpreterEngine.stopListeningOnly()
+        active = false
+        simulating = false
+        thinkingNow = false
+        speakingNow = false
+
+        val app = getApplication<Application>()
+        val overlayGranted = try {
+            Settings.canDrawOverlays(app)
+        } catch (_: Exception) {
+            false
+        }
+        if (!LiveSessionController.snapshot.value.isServiceRunning) {
+            LiveSessionController.setOverlaySettings(currentLiveOverlaySettings())
+            LiveSessionController.startSession(
+                hasOverlayPermission = overlayGranted,
+                isWhisperMode = st.isWhisperModeActive,
+            )
+            LiveVoiceForegroundService.start(app, fromAssist = false)
+        }
+
+        val startMuted = st.liveState.micMuted || st.liveState.paused
+        LiveSessionController.setMicSessionActive(!startMuted)
+
+        val styleDir = st.settings.customFreeformPrompt.ifBlank {
+            VoiceStyleDeliveryEngine.findPreset(st.settings.activePresetId)?.geminiStyleDirective.orEmpty()
+        }
+        val directive = buildString {
+            append(buildCurrentBehaviorDirective(forceDetailed = false))
+            if (styleDir.isNotBlank()) {
+                append("\nVoice style: ")
+                append(styleDir)
+            }
+        }.trim()
+
+        val started = geminiLiveScreenShareClient.start(
+            apiKey = apiKey,
+            voiceName = resolvedLiveVoiceName(),
+            systemDirective = directive,
+            initiallyMuted = startMuted,
+            onPhaseChanged = { phase, caption ->
+                mainHandler.post {
+                    LiveSessionController.transitionTo(phase, caption)
+                    _uiState.update { cur ->
+                        val nextStatus = when (phase) {
+                            LiveSessionPhase.LISTENING -> VoiceEngineStatus.LISTENING
+                            LiveSessionPhase.THINKING -> VoiceEngineStatus.THINKING
+                            LiveSessionPhase.SPEAKING -> VoiceEngineStatus.SPEAKING
+                            LiveSessionPhase.MUTED,
+                            LiveSessionPhase.IDLE,
+                            LiveSessionPhase.STOPPED,
+                            -> VoiceEngineStatus.IDLE
+                        }
+                        cur.copy(
+                            status = nextStatus,
+                            isListening = phase == LiveSessionPhase.LISTENING,
+                        )
+                    }
+                }
+            },
+            onAudioLevel = { level ->
+                _liveAudioLevel.value = level
+                LiveSessionController.updateAudioLevel(level)
+            },
+            onAssistantTranscript = { text ->
+                mainHandler.post {
+                    _uiState.update { it.copy(assistantReply = text) }
+                    appendLiveMessage(LiveMessageSender.JARVIS, text, viaVoice = true)
+                }
+            },
+            onUserTranscript = { text ->
+                mainHandler.post {
+                    _uiState.update { it.copy(interim = text, lastUserCommand = text) }
+                    appendLiveMessage(LiveMessageSender.USER, text, viaVoice = true)
+                }
+            },
+            onQuotaFallback = { reason ->
+                mainHandler.post {
+                    geminiLiveQuotaBlockedForCurrentShare = true
+                    LiveSessionController.updateCaption(reason)
+                    _uiState.update { cur ->
+                        cur.copy(
+                            status = VoiceEngineStatus.IDLE,
+                            isListening = false,
+                            liveState = cur.liveState.copy(
+                                geminiLiveScreenShareActive = false,
+                                noticeMessage = reason,
+                            ),
+                        )
+                    }
+                    if (_uiState.value.liveState.active &&
+                        !_uiState.value.liveState.micMuted &&
+                        !_uiState.value.liveState.paused &&
+                        hasRecordAudioPermission()
+                    ) {
+                        startListeningWithPermissionGranted()
+                    }
+                }
+            },
+            onConnectionClosed = { reason ->
+                mainHandler.post {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            status = VoiceEngineStatus.IDLE,
+                            isListening = false,
+                            liveState = cur.liveState.copy(
+                                geminiLiveScreenShareActive = false,
+                                noticeMessage = reason ?: cur.liveState.noticeMessage,
+                            ),
+                        )
+                    }
+                    if (ScreenShareBus.isActive.value &&
+                        !geminiLiveQuotaBlockedForCurrentShare &&
+                        _uiState.value.liveState.active &&
+                        !_uiState.value.liveState.micMuted &&
+                        !_uiState.value.liveState.paused &&
+                        hasRecordAudioPermission()
+                    ) {
+                        startListeningWithPermissionGranted()
+                    }
+                }
+            },
+        )
+
+        if (started) {
+            _uiState.update { cur ->
+                cur.copy(
+                    status = if (startMuted) VoiceEngineStatus.IDLE else VoiceEngineStatus.LISTENING,
+                    isListening = !startMuted,
+                    liveState = cur.liveState.copy(
+                        geminiLiveScreenShareActive = true,
+                        noticeMessage = "Gemini Live Screen Share active (1 FPS)",
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun stopGeminiLiveScreenShareSession(resumeLegacyIfActive: Boolean) {
+        val wasActive = geminiLiveScreenShareClient.isRunning() ||
+            _uiState.value.liveState.geminiLiveScreenShareActive
+        if (!wasActive) return
+
+        geminiLiveScreenShareClient.stop()
+        _liveAudioLevel.value = 0f
+        LiveSessionController.updateAudioLevel(0f)
+
+        val st = _uiState.value
+        _uiState.update { cur ->
+            cur.copy(
+                status = VoiceEngineStatus.IDLE,
+                isListening = false,
+                liveState = cur.liveState.copy(
+                    geminiLiveScreenShareActive = false,
+                ),
+            )
+        }
+
+        if (resumeLegacyIfActive && st.liveState.active) {
+            if (!st.liveState.micMuted && !st.liveState.paused && hasRecordAudioPermission()) {
+                active = false
+                thinkingNow = false
+                speakingNow = false
+                simulating = false
+                LiveSessionController.transitionTo(LiveSessionPhase.LISTENING, "Listening…")
+                startListeningWithPermissionGranted()
+            } else {
+                LiveSessionController.transitionTo(LiveSessionPhase.MUTED, "Mic muted")
+            }
+        } else if (!st.liveState.active && LiveSessionController.snapshot.value.isServiceRunning) {
+            LiveSessionController.endSession("Screen Share stopped")
+            LiveVoiceForegroundService.stop(getApplication())
         }
     }
 
@@ -3375,6 +3721,60 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun setShowPipelineTrace(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SHOW_PIPELINE_TRACE, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(showPipelineTrace = enabled)) }
+    }
+
+    internal fun buildCurrentBehaviorDirective(forceDetailed: Boolean = false): String {
+        val st = _uiState.value
+        val s = st.settings
+        return com.example.vyomcore.VyomBehaviorCompiler.buildDirective(
+            behavior = s.behavior,
+            userName = s.userName,
+            userCity = s.userCity,
+            honorific = RespectEtiquetteEngine.effectiveHonorific(s.etiquette),
+            respectSummary = RespectEtiquetteEngine.buildPromptDirective(s.etiquette),
+            customBehaviorPrompt = CustomMasterPromptHelper.sanitize(s.customMasterPrompt),
+            applyCustomPrompt = s.applyCustomPromptEnabled,
+            forceDetailed = forceDetailed,
+        )
+    }
+
+    private inline fun updateBehaviorConfig(
+        crossinline transform: (com.example.vyomcore.AssistantBehaviorConfig) -> com.example.vyomcore.AssistantBehaviorConfig,
+    ) {
+        val updated = transform(_uiState.value.settings.behavior)
+        com.example.vyomcore.VyomBehaviorCompiler.saveToPrefs(prefs, updated)
+        _uiState.update { it.copy(settings = it.settings.copy(behavior = updated)) }
+    }
+
+    fun setAssistantName(rawName: String) {
+        val clean = rawName.trim()
+            .ifBlank { com.example.vyomcore.AssistantBehaviorConfig.DEFAULT_ASSISTANT_NAME }
+            .take(24)
+        updateBehaviorConfig { it.copy(assistantName = clean) }
+    }
+
+    fun setBehaviorPersonaPreset(preset: com.example.vyomcore.BehaviorPersonaPreset) {
+        updateBehaviorConfig { it.copy(personaPreset = preset) }
+    }
+
+    fun setBehaviorReplyLanguage(language: com.example.vyomcore.BehaviorLanguageMode) {
+        updateBehaviorConfig { it.copy(replyLanguage = language) }
+    }
+
+    fun setBehaviorReplyLength(length: com.example.vyomcore.BehaviorLengthMode) {
+        updateBehaviorConfig { it.copy(replyLength = length) }
+    }
+
+    fun setBehaviorActionFirstEnabled(enabled: Boolean) {
+        updateBehaviorConfig { it.copy(actionFirstEnabled = enabled) }
+    }
+
+    fun setBehaviorAutoAgentAppTasks(enabled: Boolean) {
+        updateBehaviorConfig { it.copy(autoExecuteAppTasksViaAgent = enabled) }
+    }
+
+    fun setBehaviorSilentBackgroundAlarms(enabled: Boolean) {
+        updateBehaviorConfig { it.copy(silentBackgroundAlarms = enabled) }
     }
 
     fun addStandingRule(
@@ -4833,6 +5233,17 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun toggleLiveMicMute() {
         val nextMuted = !_uiState.value.liveState.micMuted
         _uiState.update { it.copy(liveState = it.liveState.copy(micMuted = nextMuted)) }
+        if (geminiLiveScreenShareClient.isRunning()) {
+            LiveSessionController.setMicSessionActive(!nextMuted && !_uiState.value.liveState.paused)
+            geminiLiveScreenShareClient.setMuted(nextMuted || _uiState.value.liveState.paused)
+            _uiState.update {
+                it.copy(
+                    isListening = !nextMuted && !_uiState.value.liveState.paused,
+                    status = if (nextMuted) VoiceEngineStatus.IDLE else VoiceEngineStatus.LISTENING,
+                )
+            }
+            return
+        }
         if (nextMuted) {
             // Immediately flip hard mic gate FIRST so no stale TTS/onError/onResults callbacks can re-enable mic.
             LiveSessionController.setMicSessionActive(false)
@@ -4861,6 +5272,21 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     fun toggleLivePause() {
         val nextPaused = !_uiState.value.liveState.paused
         _uiState.update { it.copy(liveState = it.liveState.copy(paused = nextPaused)) }
+        if (geminiLiveScreenShareClient.isRunning()) {
+            val shouldMute = nextPaused || _uiState.value.liveState.micMuted
+            LiveSessionController.setMicSessionActive(!shouldMute)
+            geminiLiveScreenShareClient.setMuted(shouldMute)
+            _uiState.update {
+                it.copy(
+                    isListening = !shouldMute,
+                    status = if (shouldMute) VoiceEngineStatus.IDLE else VoiceEngineStatus.LISTENING,
+                )
+            }
+            if (nextPaused) {
+                LiveSessionController.transitionTo(LiveSessionPhase.MUTED, "Live paused")
+            }
+            return
+        }
         if (nextPaused) {
             LiveSessionController.setMicSessionActive(false)
             autoResumeAfterSpeech = false
@@ -4889,6 +5315,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun bargeInLiveTurn() {
+        if (geminiLiveScreenShareClient.isRunning()) {
+            geminiLiveScreenShareClient.bargeInInterrupt()
+            return
+        }
         if (!_uiState.value.liveState.active) {
             interruptToListen()
             return
@@ -5569,6 +5999,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun startListeningWithPermissionGranted() {
+        if (geminiLiveScreenShareClient.isRunning()) return
         if (active && !thinkingNow && !speakingNow && !simulating) return
         aiTurnJob?.cancel()
         aiTurnJob = null
@@ -5690,6 +6121,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun stopMicHardwareOnly(reason: String = "Mic stopped") {
         LiveSessionController.setMicSessionActive(false)
+        stopGeminiLiveScreenShareSession(resumeLegacyIfActive = false)
         active = false
         simulating = false
         speakingNow = false
@@ -5845,6 +6277,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             accessibilityControlEnabled = accessibilityEnabled,
             overlayPermissionGranted = overlayGranted,
             visionAgentEnabled = state.settings.universalVisionAgentEnabled,
+            behaviorDirective = buildCurrentBehaviorDirective(forceDetailed = false),
         )
     }
 
@@ -6024,6 +6457,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     )
                 }
 
+                is com.example.vyomcore.VyomTurnOutcome.AndroidActionRequired -> {
+                    executeAndroidActionFromVyomCore(
+                        cleanUtterance = outcome.rawUtterance,
+                        isVoice = isVoice,
+                        inputKind = inputKind,
+                        confirmed = confirmed,
+                        rescued = outcome.rescuedFromNonDeviceRoute,
+                    )
+                }
+
                 is com.example.vyomcore.VyomTurnOutcome.ConfirmationRequired -> {
                     val slotBadge = outcome.decision.route.projectSlot.badge
                     pendingSendConfirmAction = {
@@ -6096,6 +6539,80 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
+    }
+
+    private fun executeAndroidActionFromVyomCore(
+        cleanUtterance: String,
+        isVoice: Boolean,
+        inputKind: ConsoleEntryKind,
+        confirmed: Boolean,
+        rescued: Boolean,
+    ) {
+        val st = _uiState.value
+        val s = st.settings
+        val localCmd = VoiceDeviceCommandHandler.parse(
+            rawUtterance = cleanUtterance,
+            whatsappMacroEnabled = s.whatsappMacroEnabled,
+            youtubeMacroEnabled = s.youtubeMacroEnabled,
+            genericSearchMacroEnabled = s.genericAppSearchMacroEnabled,
+        )
+        if (localCmd != null && isSkillEnabledForCommand(localCmd)) {
+            _uiState.update {
+                it.copy(lastRouteBadge = if (rescued) "RESCUE · EXEC" else "API-2 · EXEC")
+            }
+            executeLocalDeviceCommand(localCmd)
+            return
+        }
+
+        val fallbackRouting = com.example.agent.VyomApiIntentRouter.fallbackClassify(
+            rawInput = cleanUtterance,
+            pcOnline = st.handoffState.running,
+        )
+        val hasAndroidRoute = fallbackRouting.decisions.any {
+            it.route == com.example.agent.ApiRouteDecisionType.ANDROID_CONTROL
+        }
+
+        if (!s.behavior.autoExecuteAppTasksViaAgent) {
+            val fastApp = fallbackRouting.decisions.firstOrNull()?.appName?.takeIf { it.isNotBlank() }
+                ?: com.example.agent.AgentSafetyGuard.extractFastLaunchAppFromGoal(cleanUtterance)
+            if (!fastApp.isNullOrBlank()) {
+                val res = capabilities.findAndLaunchApp(fastApp)
+                val msg = if (res.isSuccess) {
+                    "Opened $fastApp. Auto-agent steps inside apps are turned off in Behavior settings."
+                } else {
+                    res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "$fastApp nahi mila."
+                }
+                _uiState.update { it.copy(lastRouteBadge = "APP · OPEN") }
+                speakLocalReply(msg, resumeListeningAfter = s.autoListenAfterReply)
+                return
+            }
+        }
+
+        if (hasAndroidRoute) {
+            planExecutor.executeRoutingPlan(
+                rawUtterance = cleanUtterance,
+                isVoice = isVoice,
+                inputKind = inputKind,
+                routing = fallbackRouting,
+                alreadyLoggedUser = true,
+                forceMobileLocal = false,
+                skipSendConfirm = confirmed,
+            )
+            return
+        }
+
+        val fastApp = com.example.agent.AgentSafetyGuard.extractFastLaunchAppFromGoal(cleanUtterance)
+        _uiState.update { it.copy(lastRouteBadge = "AGENT · EXEC") }
+        speakLocalReply(
+            replyText = fastApp?.let { "Opening $it and executing your task…" } ?: "Executing on your phone now…",
+            resumeListeningAfter = s.autoListenAfterReply,
+        )
+        missionCoordinator.startMission(
+            goal = cleanUtterance,
+            isPcInitiated = false,
+            queueTitle = (fastApp ?: cleanUtterance).take(30),
+            fallbackAppName = fastApp,
+        )
     }
 
     private fun handleUserUtterance(rawUtterance: String) {
@@ -7050,12 +7567,29 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             is LocalDeviceCommand.SetAlarm -> {
-                val ok = capabilities.setAlarm(command.hour24, command.minute)
-                val msg = if (ok) {
-                    val timeStr = String.format(Locale.US, "%02d:%02d", command.hour24, command.minute)
-                    "Alarm configured for $timeStr."
+                val silentPreferred = _uiState.value.settings.behavior.silentBackgroundAlarms
+                val res = capabilities.setAlarmDetailed(
+                    hour24 = command.hour24,
+                    minute = command.minute,
+                    label = command.label,
+                    skipUi = silentPreferred,
+                )
+                val msg = if (res.success) {
+                    val h12 = when {
+                        command.hour24 == 0 -> 12
+                        command.hour24 > 12 -> command.hour24 - 12
+                        else -> command.hour24
+                    }
+                    val amPm = if (command.hour24 >= 12) "PM" else "AM"
+                    val formattedTime = String.format(Locale.US, "%d:%02d %s", h12, command.minute, amPm)
+                    val labelPart = command.label?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    if (res.silentApplied) {
+                        "Alarm set for $formattedTime$labelPart in ${res.clockAppLabel}."
+                    } else {
+                        "Opened ${res.clockAppLabel} with alarm for $formattedTime$labelPart."
+                    }
                 } else {
-                    "No compatible clock app was found to set an alarm."
+                    "No compatible clock app was found on this device to set an alarm."
                 }
                 speakLocalReply(msg, resumeListeningAfter = autoResume)
             }
@@ -10888,6 +11422,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             universalVisionAgentEnabled = prefs.getBoolean("universal_vision_agent_enabled", true),
             universalVisionAgentMaxSteps = prefs.getInt("universal_vision_agent_max_steps", 8).coerceIn(3, 10),
             universalVisionAgentConfirmHighRisk = prefs.getBoolean("universal_vision_agent_confirm_high_risk", true),
+            behavior = com.example.vyomcore.VyomBehaviorCompiler.loadFromPrefs(prefs),
         )
     }
 
@@ -11633,6 +12168,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         macroBannerClearJob?.cancel()
         proactiveSchedulerJob?.cancel()
         motionDriver.release()
+        geminiLiveWsTestJob?.cancel()
+        geminiLiveScreenShareClient.stop()
         stop()
         handoffServer.stop()
         networkMonitor.release()

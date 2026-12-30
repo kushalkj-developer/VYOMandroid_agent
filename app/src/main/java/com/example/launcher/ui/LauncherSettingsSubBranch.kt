@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,9 +65,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.launcher.AppDrawerMode
 import com.example.launcher.HomeLayoutPreset
 import com.example.launcher.LauncherClockStyle
+import com.example.launcher.LauncherConstellation
 import com.example.launcher.LauncherGestureAction
 import com.example.launcher.LauncherGestureSlot
 import com.example.launcher.LauncherViewModel
+import com.example.launcher.MAX_ORBIT_APPS
+import com.example.launcher.OrbitExtraLoopsStyle
+import com.example.launcher.OrbitLoopShape
+import com.example.launcher.OrbitPhysicsMode
 import com.example.launcher.VyomLauncherActivity
 import com.example.launcher.security.EncryptedFileVault
 import com.example.launcher.security.VyomSecurityVault
@@ -109,6 +115,7 @@ fun LauncherSettingsSubBranch(
     var showFileVaultDialog by remember { mutableStateOf(false) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var showAppLockDialog by remember { mutableStateOf(false) }
+    var showOrbitPicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         VyomSecurityVault.ensureLoaded(context)
@@ -266,6 +273,142 @@ fun LauncherSettingsSubBranch(
                         )
                     }
                 }
+            }
+        }
+
+        // Orbit Loop Shape, Decorative Rings & Rotation
+        HudSectionLabel("Orbit Loop & Rotation")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Orbit Loop Shape", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OrbitLoopShape.entries.forEach { shape ->
+                        HudSelectChip(
+                            label = shape.displayName,
+                            selected = cfg.orbitLoopShape == shape,
+                            onClick = { launcherViewModel.updateConfig { it.copy(orbitLoopShape = shape) } },
+                            tag = "launcher_orbit_shape_${shape.name.lowercase(Locale.US)}",
+                        )
+                    }
+                }
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+                Text("Extra Decorative Loops", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OrbitExtraLoopsStyle.entries.forEach { style ->
+                        HudSelectChip(
+                            label = style.displayName,
+                            selected = cfg.orbitExtraLoopsStyle == style,
+                            onClick = { launcherViewModel.updateConfig { it.copy(orbitExtraLoopsStyle = style) } },
+                            tag = "launcher_orbit_extra_${style.name.lowercase(Locale.US)}",
+                        )
+                    }
+                }
+                Text(cfg.orbitExtraLoopsStyle.subtitle, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+                HudSettingToggleRow(
+                    title = "Pause Orbit Rotation",
+                    subtitle = "Hold orbital icons stationary instead of rotating 360° every 60 seconds",
+                    checked = cfg.orbitRotationPaused,
+                    onCheckedChange = { paused -> launcherViewModel.updateConfig { it.copy(orbitRotationPaused = paused) } },
+                    tag = "launcher_orbit_pause_toggle",
+                )
+                OutlinedButton(
+                    onClick = { showOrbitPicker = true },
+                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.6f)),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("launcher_edit_orbit_apps_btn"),
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Edit Orbit Apps (${state.orbitApps.size} / $MAX_ORBIT_APPS)", color = palette.accent)
+                }
+            }
+        }
+
+        // Orbit Physics & Live Intelligence
+        HudSectionLabel("Orbit Physics & Live Intelligence")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Orbit Physical Dynamic Mode", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OrbitPhysicsMode.entries.forEach { mode ->
+                        HudSelectChip(
+                            label = mode.displayName,
+                            selected = cfg.orbitPhysicsMode == mode,
+                            onClick = { launcherViewModel.setOrbitPhysicsMode(mode) },
+                            tag = "launcher_orbit_physics_${mode.name.lowercase(Locale.US)}",
+                        )
+                    }
+                }
+                Text(cfg.orbitPhysicsMode.subtitle, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+
+                Text("Active Context Constellation", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LauncherConstellation.entries.forEach { constellation ->
+                        HudSelectChip(
+                            label = constellation.displayName,
+                            selected = state.effectiveConstellation == constellation,
+                            onClick = { launcherViewModel.setActiveConstellation(constellation) },
+                            tag = "launcher_constellation_${constellation.name.lowercase(Locale.US)}",
+                        )
+                    }
+                }
+                Text(state.effectiveConstellation.subtitle, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+
+                HudSettingToggleRow(
+                    title = "Auto Context Constellations",
+                    subtitle = "Automatically adapts the orbit based on time of day (Commute, Work/Study, Media, Night) and Focus Guard",
+                    checked = cfg.autoConstellationEnabled,
+                    onCheckedChange = { launcherViewModel.setAutoConstellationEnabled(it) },
+                    tag = "launcher_auto_constellation_toggle",
+                )
+
+                HudSettingToggleRow(
+                    title = "Touch Shockwaves",
+                    subtitle = "Radial acoustic wavefront shockwave ripples emanate from touches and motion across the canvas",
+                    checked = cfg.touchShockwavesEnabled,
+                    onCheckedChange = { launcherViewModel.setTouchShockwavesEnabled(it) },
+                    tag = "launcher_touch_shockwaves_toggle",
+                )
+
+                HudSettingToggleRow(
+                    title = "Warp Launch Hyper-drive",
+                    subtitle = "High-speed radial warp streaks and hyper-space rings when launching an app node",
+                    checked = cfg.warpLaunchEnabled,
+                    onCheckedChange = { launcherViewModel.setWarpLaunchEnabled(it) },
+                    tag = "launcher_warp_launch_toggle",
+                )
+
+                HudSettingToggleRow(
+                    title = "2nd-Ring App Intent Satellites",
+                    subtitle = "Micro satellite badge quick actions (Selfie, Search, Alarm, Chat) orbiting around apps",
+                    checked = cfg.intentSatellitesEnabled,
+                    onCheckedChange = { launcherViewModel.setIntentSatellitesEnabled(it) },
+                    tag = "launcher_intent_satellites_toggle",
+                )
+
+                HudSettingToggleRow(
+                    title = "Live Radar Notification Sparks",
+                    subtitle = "Luminous photon sparks traveling along orbit tracks toward apps with unread notifications",
+                    checked = cfg.notificationSparksEnabled,
+                    onCheckedChange = { launcherViewModel.setNotificationSparksEnabled(it) },
+                    tag = "launcher_notification_sparks_toggle",
+                )
             }
         }
 
@@ -753,6 +896,16 @@ fun LauncherSettingsSubBranch(
             lockedPackages = vaultConfig.lockedPackages,
             onToggleLock = { pkg -> VyomSecurityVault.toggleLockedPackage(context, pkg) },
             onDismiss = { showAppLockDialog = false },
+        )
+    }
+
+    if (showOrbitPicker) {
+        OrbitAppPickerDialog(
+            orbitApps = state.orbitApps,
+            allApps = state.visibleApps,
+            onAddOrToggle = launcherViewModel::toggleOrbitApp,
+            onMoveStep = launcherViewModel::moveOrbitAppByStep,
+            onDismiss = { showOrbitPicker = false },
         )
     }
 }

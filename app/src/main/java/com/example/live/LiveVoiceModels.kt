@@ -198,6 +198,7 @@ data class LiveSessionState(
     val cameraSharing: Boolean = false,
     val useFrontCamera: Boolean = false,
     val screenSharing: Boolean = false,
+    val geminiLiveScreenShareActive: Boolean = false,
     val pendingAttachment: LiveMediaAttachment? = null,
     val heavyToolsPaused: Boolean = false,
     val pausedToolNames: List<String> = emptyList(),

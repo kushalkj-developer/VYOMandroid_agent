@@ -44,7 +44,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +61,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.launcher.LauncherConfig
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
@@ -88,6 +94,27 @@ fun DefaultOrbWallpaperBackdrop(
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val palette = LocalOrbPalette.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestTilt = rememberUpdatedState(tilt)
+    val latestFocusGuard = rememberUpdatedState(focusGuardActive)
+    val latestUnread = rememberUpdatedState(unreadCount)
+    val latestPaletteMode = rememberUpdatedState(palette.mode)
+
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val renderer = remember(density) {
         VyomOrb3DRenderer(
             density = density,
@@ -102,6 +129,15 @@ fun DefaultOrbWallpaperBackdrop(
 
     val batteryPct = remember { readBackdropBatteryPercent(context) }
     val frameTick = remember { mutableLongStateOf(0L) }
+    val frameSnapshotState = remember {
+        mutableStateOf(
+            VyomOrbLiveSnapshot(
+                themeMode = palette.mode,
+                focusGuardActive = focusGuardActive,
+                unreadCount = unreadCount,
+            ),
+        )
+    }
 
     val passiveConfig = remember(dimPercent) {
         VyomOrbWallpaperConfig(
@@ -117,7 +153,8 @@ fun DefaultOrbWallpaperBackdrop(
         )
     }
 
-    LaunchedEffect(renderer, passiveConfig) {
+    LaunchedEffect(renderer, passiveConfig, isResumed) {
+        if (!isResumed) return@LaunchedEffect
         var lastTick = withFrameNanos { it }
         var lastDraw = 0L
         val frameIntervalNs = 33_333_333L // ~30fps battery-safe idle backdrop
@@ -127,18 +164,22 @@ fun DefaultOrbWallpaperBackdrop(
                 val dt = ((now - lastTick) / 1_000_000_000f).coerceIn(0f, 0.05f)
                 lastTick = now
                 lastDraw = now
+                val bridgeSnap = VyomOrbLiveBridge.currentSnapshot(context)
+                val focusOn = latestFocusGuard.value
                 val snap = VyomOrbLiveSnapshot(
-                    state = if (focusGuardActive) OrbAnimState.IDLE else VyomOrbLiveBridge.currentSnapshot(context).state,
-                    audioLevel = VyomOrbLiveBridge.currentSnapshot(context).audioLevel,
-                    themeMode = palette.mode,
-                    focusGuardActive = focusGuardActive,
-                    unreadCount = unreadCount,
+                    state = if (focusOn) OrbAnimState.IDLE else bridgeSnap.state,
+                    audioLevel = bridgeSnap.audioLevel,
+                    themeMode = latestPaletteMode.value,
+                    focusGuardActive = focusOn,
+                    unreadCount = latestUnread.value,
                     updatedAtMillis = System.currentTimeMillis(),
                 )
+                frameSnapshotState.value = snap
+                val curTilt = latestTilt.value
                 renderer.step(
                     dtSec = dt,
-                    rawTiltX = tilt.first * 0.48f,
-                    rawTiltY = tilt.second * 0.48f,
+                    rawTiltX = curTilt.first * 0.48f,
+                    rawTiltY = curTilt.second * 0.48f,
                     config = passiveConfig,
                     snapshot = snap,
                 )
@@ -150,14 +191,7 @@ fun DefaultOrbWallpaperBackdrop(
     Canvas(modifier = modifier.fillMaxSize()) {
         @Suppress("UNUSED_EXPRESSION")
         frameTick.longValue
-        val snap = VyomOrbLiveSnapshot(
-            state = VyomOrbLiveBridge.currentSnapshot(context).state,
-            audioLevel = VyomOrbLiveBridge.currentSnapshot(context).audioLevel,
-            themeMode = palette.mode,
-            focusGuardActive = focusGuardActive,
-            unreadCount = unreadCount,
-            updatedAtMillis = System.currentTimeMillis(),
-        )
+        val snap = frameSnapshotState.value
         drawIntoCanvas { canvas ->
             renderer.draw(
                 canvas = canvas.nativeCanvas,

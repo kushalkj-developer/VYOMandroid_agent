@@ -82,6 +82,18 @@ class EncryptedApiKeyStore(context: Context) {
             .apply()
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun seedSlotKeyForJvmTest(slotId: String, rawKey: String): Boolean {
+        val clean = GeminiApiKeyHelper.sanitizeInput(rawKey)
+        if (!GeminiApiKeyHelper.isPlausibleKey(clean)) return false
+        cachedSlotPlaintext[slotId] = clean
+        val p = slotPrefix(slotId)
+        prefs.edit()
+            .putString("${p}_masked_preview", GeminiApiKeyHelper.maskForDisplay(clean))
+            .apply()
+        return true
+    }
+
     private fun slotPrefix(slotId: String): String =
         "slot_${slotId.replace(Regex("[^A-Za-z0-9_]"), "_")}"
 
