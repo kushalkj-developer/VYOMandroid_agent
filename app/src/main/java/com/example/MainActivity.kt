@@ -635,6 +635,11 @@ class MainActivity : ComponentActivity() {
                             showVyomHub = true
                         },
                         isOwnerAccessEnabled = isOwnerAccount,
+                        onOpenLiveVoice = {
+                            activeHubSection = null
+                            activeSettingsBranch = com.example.ui.screens.SettingsSubBranch.ROOT
+                            voiceViewModel.enterLiveMode()
+                        },
                     )
                 }
 

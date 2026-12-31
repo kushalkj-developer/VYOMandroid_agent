@@ -397,6 +397,9 @@ class ZioGestureAccessibilityService : AccessibilityService() {
         fun performSplitScreen(): Boolean = executeGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN, "Split Screen")
 
         @JvmStatic
+        fun performPowerDialog(): Boolean = executeGlobalAction(GLOBAL_ACTION_POWER_DIALOG, "Power Menu")
+
+        @JvmStatic
         fun performTakeScreenshot(): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                 notifyFailure(appContext, "Screenshots via Accessibility require Android 9 or newer")

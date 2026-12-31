@@ -113,6 +113,7 @@ enum class SettingsSubBranch {
     DEVICE_ADMIN,
     PERFORMANCE_DIAGNOSTICS,
     GEMINI_API_ENGINE,
+    MODELS,
     CLOUD_SYNC,
     VYOM_HUB,
     LAUNCHER_HUB,

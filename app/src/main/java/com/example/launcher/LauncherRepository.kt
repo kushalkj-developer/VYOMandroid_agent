@@ -369,6 +369,7 @@ object LauncherRepository {
             "org.adw.launcher.THEMES",
             "com.novalauncher.THEME",
             "com.anddoes.launcher.THEME",
+            "com.gau.go.launcherex.theme",
         )
         val packs = LinkedHashMap<String, LauncherIconPackInfo>()
         actions.forEach { action ->

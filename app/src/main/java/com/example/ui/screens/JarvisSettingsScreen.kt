@@ -30,8 +30,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
@@ -108,6 +108,11 @@ import com.example.firebase.findActivity
 import com.example.hub.VyomHubTab
 import com.example.hub.VyomHubViewModel
 import com.example.ui.components.FeatureComingSoonCard
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.chatspace.ChatSpaceViewModel
+import com.example.chatspace.ui.ChatModelsSettingsSubBranch
+import com.example.chatspace.ui.ChatSpaceScreen
+import com.example.vyomcore.VyomApiProjectSlot
 import com.example.voice.GeminiApiKeyHelper
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.WakeWordMatcher
@@ -124,10 +129,12 @@ fun JarvisSettingsScreen(
     onOpenVyomHub: (VyomHubTab) -> Unit = {},
     isOwnerAccessEnabled: Boolean = OwnerFeatureAccess.isOwnerCurrentUser(),
     initialBranch: SettingsSubBranch = SettingsSubBranch.ROOT,
+    onOpenLiveVoice: () -> Unit = {},
 ) {
     var activeSection by rememberSaveable(initialSection) { mutableStateOf(initialSection) }
     var activeBranch by rememberSaveable(initialBranch) { mutableStateOf(initialBranch) }
     val scrollState = rememberScrollState()
+    val chatSpaceViewModel: ChatSpaceViewModel = viewModel()
 
     BackHandler(enabled = activeBranch == SettingsSubBranch.ROOT, onBack = onBack)
 
@@ -140,6 +147,39 @@ fun JarvisSettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val settings = state.settings
     val palette = LocalOrbPalette.current
+
+    LaunchedEffect(viewModel, state.projectApiKeyPreviews, settings.projectSlotModels) {
+        chatSpaceViewModel.bindExistingVyomGeminiSource(
+            keyProvider = {
+                val slots = listOf(
+                    VyomApiProjectSlot.CHAT,
+                    VyomApiProjectSlot.AGENT,
+                    VyomApiProjectSlot.RESEARCH,
+                    VyomApiProjectSlot.DEVICE,
+                    VyomApiProjectSlot.ROUTER,
+                )
+                slots.firstNotNullOfOrNull { viewModel.getProjectApiKey(it)?.takeIf { k -> k.isNotBlank() } }
+            },
+            modelProvider = {
+                val slots = listOf(
+                    VyomApiProjectSlot.CHAT,
+                    VyomApiProjectSlot.AGENT,
+                    VyomApiProjectSlot.RESEARCH,
+                    VyomApiProjectSlot.DEVICE,
+                    VyomApiProjectSlot.ROUTER,
+                )
+                slots.firstNotNullOfOrNull { settings.selectedModelForProjectSlot(it).takeIf { m -> m.isNotBlank() } }
+            },
+        )
+    }
+
+    LaunchedEffect(vyomHubViewModel) {
+        if (vyomHubViewModel != null) {
+            chatSpaceViewModel.bindPcCommandDispatcher { action, paramsJson ->
+                vyomHubViewModel.sendAgentPcCommand(action, paramsJson)
+            }
+        }
+    }
 
     var phraseDraft by remember { mutableStateOf(settings.wakePhrase) }
     var phraseError by remember { mutableStateOf(false) }
@@ -234,6 +274,7 @@ fun JarvisSettingsScreen(
         SettingsSubBranch.DEVICE_ADMIN -> stringResource(R.string.branch_admin_title)
         SettingsSubBranch.PERFORMANCE_DIAGNOSTICS -> stringResource(R.string.branch_perf_title)
         SettingsSubBranch.GEMINI_API_ENGINE -> stringResource(R.string.branch_api_engine_title)
+        SettingsSubBranch.MODELS -> stringResource(R.string.branch_models_title)
         SettingsSubBranch.CLOUD_SYNC -> stringResource(R.string.branch_cloud_title)
         SettingsSubBranch.VYOM_HUB -> stringResource(R.string.vyom_hub_settings_title)
         SettingsSubBranch.LAUNCHER_HUB -> stringResource(R.string.branch_launcher_title)
@@ -274,9 +315,9 @@ fun JarvisSettingsScreen(
                                 icon = {
                                     Icon(
                                         imageVector = if (activeSection == HubSection.CONSOLE) {
-                                            Icons.Rounded.Terminal
+                                            Icons.Rounded.ChatBubble
                                         } else {
-                                            Icons.Outlined.Terminal
+                                            Icons.Outlined.ChatBubbleOutline
                                         },
                                         contentDescription = stringResource(R.string.hub_tab_console),
                                     )
@@ -379,67 +420,76 @@ fun JarvisSettingsScreen(
                 }
             },
         ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            val isChatSpaceFullHeight = activeBranch == SettingsSubBranch.ROOT && activeSection == HubSection.CONSOLE
+            if (isChatSpaceFullHeight) {
+                ChatSpaceScreen(
+                    chatViewModel = chatSpaceViewModel,
+                    onBack = onBack,
+                    onOpenModelsSettings = {
+                        activeSection = HubSection.SETTINGS
+                        activeBranch = SettingsSubBranch.MODELS
+                    },
+                    onOpenLiveVoice = onOpenLiveVoice,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
+            } else {
                 Column(
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 640.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Column(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 640.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            IconButton(
-                                onClick = {
-                                    if (activeBranch == SettingsSubBranch.ROOT) onBack()
-                                    else activeBranch = SettingsSubBranch.ROOT
-                                },
-                                modifier = Modifier.testTag("settings_back_button"),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = stringResource(
-                                        if (activeBranch == SettingsSubBranch.ROOT) R.string.cd_back
-                                        else R.string.branch_back_hub,
-                                    ),
-                                    tint = palette.accent,
+                                IconButton(
+                                    onClick = {
+                                        if (activeBranch == SettingsSubBranch.ROOT) onBack()
+                                        else activeBranch = SettingsSubBranch.ROOT
+                                    },
+                                    modifier = Modifier.testTag("settings_back_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = stringResource(
+                                            if (activeBranch == SettingsSubBranch.ROOT) R.string.cd_back
+                                            else R.string.branch_back_hub,
+                                        ),
+                                        tint = palette.accent,
+                                    )
+                                }
+                                Text(
+                                    text = headerTitle,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = Color.White,
                                 )
                             }
-                            Text(
-                                text = headerTitle,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = Color.White,
-                            )
+                            StatusBadge(status = state.status)
                         }
-                        StatusBadge(status = state.status)
-                    }
 
-                    val navKey = if (activeBranch == SettingsSubBranch.ROOT) "root_$activeSection" else activeBranch.name
-                    Crossfade(
-                        targetState = navKey,
-                        animationSpec = tween(durationMillis = 180),
-                        label = "hub_navigation_fade",
-                    ) { key ->
-                        when (key) {
-                            "root_${HubSection.CONSOLE}" -> {
-                                ConsoleArchiveContent(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    onContinueBranch = onBack,
-                                )
-                            }
+                        val navKey = if (activeBranch == SettingsSubBranch.ROOT) "root_$activeSection" else activeBranch.name
+                        Crossfade(
+                            targetState = navKey,
+                            animationSpec = tween(durationMillis = 180),
+                            label = "hub_navigation_fade",
+                        ) { key ->
+                            when (key) {
+                                "root_${HubSection.CONSOLE}" -> Unit
 
                             "root_${HubSection.CONNECTORS}" -> {
                                 if (!isOwnerAccessEnabled) {
@@ -719,6 +769,14 @@ fun JarvisSettingsScreen(
                                                 tag = "branch_api_engine_button",
                                             )
                                             SubBranchNavRow(
+                                                icon = Icons.Rounded.Tune,
+                                                title = stringResource(R.string.branch_models_title),
+                                                subtitle = stringResource(R.string.branch_models_desc),
+                                                badge = "BYO",
+                                                onClick = { activeBranch = SettingsSubBranch.MODELS },
+                                                tag = "branch_models_button",
+                                            )
+                                            SubBranchNavRow(
                                                 icon = Icons.Rounded.CloudDone,
                                                 title = stringResource(R.string.branch_cloud_title),
                                                 subtitle = stringResource(R.string.branch_cloud_desc),
@@ -943,6 +1001,10 @@ fun JarvisSettingsScreen(
                             )
                             SettingsSubBranch.PERFORMANCE_DIAGNOSTICS.name -> PerformanceDiagnosticsSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.GEMINI_API_ENGINE.name -> GeminiApiSettingsSubBranch(state, viewModel, backToRoot)
+                            SettingsSubBranch.MODELS.name -> ChatModelsSettingsSubBranch(
+                                chatViewModel = chatSpaceViewModel,
+                                onBackToRoot = backToRoot,
+                            )
                             SettingsSubBranch.CLOUD_SYNC.name -> CloudSyncSettingsSubBranch(state, viewModel, backToRoot)
                             SettingsSubBranch.LAUNCHER_HUB.name -> com.example.launcher.ui.LauncherSettingsSubBranch(
                                 onBackToRoot = backToRoot,
@@ -1014,6 +1076,7 @@ fun JarvisSettingsScreen(
                     }
                 }
             }
+        }
         }
     }
 }

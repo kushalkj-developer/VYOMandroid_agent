@@ -1,5 +1,7 @@
 package com.example.launcher
 
+import com.example.launcher.theme.PseudoOsConfig
+import com.example.launcher.theme.PseudoOsPrefs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -323,6 +325,7 @@ data class LauncherConfig(
     val warpLaunchEnabled: Boolean = true,
     val intentSatellitesEnabled: Boolean = true,
     val notificationSparksEnabled: Boolean = true,
+    val pseudoOsConfig: PseudoOsConfig = PseudoOsConfig(),
     val gestures: Map<LauncherGestureSlot, LauncherGestureAction> = defaultGestures(),
 ) {
     fun actionFor(slot: LauncherGestureSlot): LauncherGestureAction =
@@ -435,6 +438,7 @@ object LauncherBackupCodec {
         put("warpLaunchEnabled", config.warpLaunchEnabled)
         put("intentSatellitesEnabled", config.intentSatellitesEnabled)
         put("notificationSparksEnabled", config.notificationSparksEnabled)
+        put(PseudoOsPrefs.JSON_FIELD_NAME, config.pseudoOsConfig.toJson())
         put("gestures", JSONObject().apply {
             LauncherGestureSlot.entries.forEach { slot ->
                 put(slot.name, config.actionFor(slot).name)
@@ -511,6 +515,7 @@ object LauncherBackupCodec {
             warpLaunchEnabled = obj.optBoolean("warpLaunchEnabled", true),
             intentSatellitesEnabled = obj.optBoolean("intentSatellitesEnabled", true),
             notificationSparksEnabled = obj.optBoolean("notificationSparksEnabled", true),
+            pseudoOsConfig = PseudoOsConfig.fromJson(obj.optJSONObject(PseudoOsPrefs.JSON_FIELD_NAME)),
             gestures = gestures,
         )
     }

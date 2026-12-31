@@ -470,8 +470,8 @@
     <string name="sources_label">Sources</string>
     <string name="route_badge_deep">DEEP</string>
 
-    <string name="hub_tab_console">Console</string>
-    <string name="console_title">Console Archive</string>
+    <string name="hub_tab_console">Chat</string>
+    <string name="console_title">Chat</string>
     <string name="console_chip_label">CONSOLE</string>
     <string name="console_search_hint">Search voice, chat, replies…</string>
     <string name="console_filter_all">All</string>
@@ -666,6 +666,8 @@
 
     <string name="branch_api_engine_title">Gemini API &amp; Engine</string>
     <string name="branch_api_engine_desc">5-Project Gemini API keys (API-1..API-5), per-slot model picker &amp; encrypted storage</string>
+    <string name="branch_models_title">Models</string>
+    <string name="branch_models_desc">BYO OpenAI-compatible, Gemini &amp; Anthropic providers, capabilities &amp; encrypted keys</string>
     <string name="api_engine_section_five_projects">5-Project API Keys</string>
     <string name="api_engine_five_projects_title">Create 5 Separate Projects</string>
     <string name="api_engine_five_projects_desc">Make 5 separate projects in Google AI Studio and paste each project\'s Gemini API key in its own box below. Keys stay encrypted on this device and never sync to cloud.</string>

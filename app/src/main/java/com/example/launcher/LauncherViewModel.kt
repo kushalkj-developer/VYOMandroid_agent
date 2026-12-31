@@ -16,6 +16,9 @@ import com.example.admin.JarvisDeviceAdminManager
 import com.example.admin.ProtectedCommandAction
 import com.example.accessibility.ZioGestureAccessibilityService
 import com.example.launcher.security.VyomSecurityVault
+import com.example.launcher.theme.PseudoOsConfig
+import com.example.launcher.theme.PseudoOsId
+import com.example.launcher.theme.PseudoOsVariant
 import com.example.system.CapturedNotification
 import com.example.system.FocusGuardEngine
 import com.example.system.NotificationFeedStore
@@ -1020,6 +1023,39 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             showStatus("Failed to send quick reply.")
         }
         return ok
+    }
+
+    fun updatePseudoOsConfig(transform: (PseudoOsConfig) -> PseudoOsConfig) {
+        updateConfig { cur ->
+            val nextOs = transform(cur.pseudoOsConfig)
+            val syncedPack = if (nextOs.iconPackPackage != cur.pseudoOsConfig.iconPackPackage) {
+                nextOs.iconPackPackage
+            } else {
+                cur.selectedIconPackPackage
+            }
+            cur.copy(
+                pseudoOsConfig = nextOs,
+                selectedIconPackPackage = syncedPack,
+            )
+        }
+    }
+
+    fun selectPseudoOs(osId: PseudoOsId) {
+        updatePseudoOsConfig { it.copy(activeOs = osId) }
+        showStatus("Theme switched to ${osId.displayName}")
+    }
+
+    fun selectPseudoOsVariant(variant: PseudoOsVariant) {
+        updatePseudoOsConfig { it.copy(variantId = variant.id) }
+    }
+
+    fun setPseudoOsIconPack(packageName: String) {
+        updateConfig { cur ->
+            cur.copy(
+                selectedIconPackPackage = packageName,
+                pseudoOsConfig = cur.pseudoOsConfig.copy(iconPackPackage = packageName),
+            )
+        }
     }
 
     fun buildOpenSelfSettingsIntent(context: Context): Intent =

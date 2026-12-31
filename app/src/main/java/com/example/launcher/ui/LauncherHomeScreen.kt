@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -94,6 +95,9 @@ import com.example.launcher.LauncherRepository
 import com.example.launcher.LauncherUiState
 import com.example.launcher.LauncherViewModel
 import com.example.launcher.security.VyomSecurityVault
+import com.example.launcher.theme.PseudoOsId
+import com.example.launcher.theme.PseudoOsPalettes
+import com.example.launcher.theme.PseudoOsPlatformBridge
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.LocalOrbPalette
@@ -133,9 +137,18 @@ fun LauncherHomeScreen(
     var showWidgetsSheet by remember { mutableStateOf(false) }
     var showWallpaperSheet by remember { mutableStateOf(false) }
     var showOrbitPicker by remember { mutableStateOf(false) }
+    var showThemePicker by remember { mutableStateOf(false) }
+    var showControlCentre by remember { mutableStateOf(false) }
+    var showNotificationShade by remember { mutableStateOf(false) }
+    var showLockAod by remember { mutableStateOf(false) }
+    var showPowerSheet by remember { mutableStateOf(false) }
+    var showBootSplash by remember { mutableStateOf(false) }
     var appLockError by remember { mutableStateOf<String?>(null) }
     var openFolder by remember { mutableStateOf<LauncherFolder?>(null) }
     var renameTarget by remember { mutableStateOf<LauncherAppEntry?>(null) }
+
+    val pseudoConfig = cfg.pseudoOsConfig
+    val pseudoPalette = remember(pseudoConfig) { PseudoOsPalettes.resolve(pseudoConfig) }
 
     val wallpaperPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -196,7 +209,9 @@ fun LauncherHomeScreen(
         }
     }
 
-    val batteryPct = remember(clockTick) { readBatteryPercent(context) }
+    val batteryInfo = remember(clockTick) { PseudoOsPlatformBridge.readBattery(context) }
+    val batteryPct = batteryInfo.percent
+    val isCharging = batteryInfo.isCharging
     val timeText = remember(clockTick) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(clockTick)) }
     val dateText = remember(clockTick) { SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(Date(clockTick)) }
     val focusRemainingText = remember(state.focusRemainingSeconds) { formatRemaining(state.focusRemainingSeconds) }
@@ -208,11 +223,23 @@ fun LauncherHomeScreen(
             showWidgetsSheet ||
             showWallpaperSheet ||
             showOrbitPicker ||
+            showThemePicker ||
+            showControlCentre ||
+            showNotificationShade ||
+            showLockAod ||
+            showPowerSheet ||
+            showBootSplash ||
             auraTargetApp != null ||
             openFolder != null ||
             state.pendingAppUnlock != null,
     ) {
         when {
+            showBootSplash -> showBootSplash = false
+            showPowerSheet -> showPowerSheet = false
+            showLockAod -> showLockAod = false
+            showControlCentre -> showControlCentre = false
+            showNotificationShade -> showNotificationShade = false
+            showThemePicker -> showThemePicker = false
             state.pendingAppUnlock != null -> {
                 appLockError = null
                 viewModel.cancelPendingAppUnlock()
@@ -461,6 +488,17 @@ fun LauncherHomeScreen(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                     ) {
                         IconButton(
+                            onClick = { showThemePicker = true },
+                            modifier = Modifier.testTag("launcher_top_themes_btn"),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Palette,
+                                contentDescription = "OS Themes",
+                                tint = if (pseudoConfig.isPseudoOsActive) pseudoPalette.accent else TextMuted,
+                                modifier = Modifier.size(19.dp),
+                            )
+                        }
+                        IconButton(
                             onClick = { showWallpaperSheet = true },
                             modifier = Modifier.testTag("launcher_top_wallpaper_btn"),
                         ) {
@@ -507,6 +545,47 @@ fun LauncherHomeScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = palette.accent)
                 }
+            } else if (pseudoConfig.isPseudoOsActive) {
+                if (pseudoConfig.showDynamicIsland) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    ) {
+                        PseudoOsDynamicIsland(
+                            palette = pseudoPalette,
+                            timeText = timeText,
+                            unreadCount = state.badgeCounts.values.sum(),
+                            onTapOrb = onOpenVoiceOrb,
+                            onTapShade = { showNotificationShade = true },
+                        )
+                    }
+                }
+                PseudoOsHomeScreenHost(
+                    palette = pseudoPalette,
+                    pseudoConfig = pseudoConfig,
+                    state = state,
+                    timeText = timeText,
+                    dateText = dateText,
+                    batteryPct = batteryPct,
+                    isCharging = isCharging,
+                    appWidgetHost = appWidgetHost,
+                    appWidgetManager = appWidgetManager,
+                    onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
+                    onLongPressApp = { app ->
+                        auraTargetApp = app
+                        auraAnchorCenter = Offset.Zero
+                    },
+                    onOpenDrawer = { autoSearch ->
+                        drawerAutoFocusSearch = autoSearch
+                        drawerVisible = true
+                    },
+                    onOpenVoiceOrb = onOpenVoiceOrb,
+                    onOpenThemePicker = { showThemePicker = true },
+                    onOpenControlCentre = { showControlCentre = true },
+                    onOpenNotificationShade = { showNotificationShade = true },
+                    onOpenWidgetsSheet = { showWidgetsSheet = true },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
             } else {
                 Crossfade(
                     targetState = cfg.layoutPreset,
@@ -582,7 +661,7 @@ fun LauncherHomeScreen(
                 }
             }
 
-            if (cfg.layoutPreset != HomeLayoutPreset.CLASSIC_GRID && cfg.layoutPreset != HomeLayoutPreset.ORBITAL_GRAVITY) {
+            if (!pseudoConfig.isPseudoOsActive && cfg.layoutPreset != HomeLayoutPreset.CLASSIC_GRID && cfg.layoutPreset != HomeLayoutPreset.ORBITAL_GRAVITY) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -638,29 +717,159 @@ fun LauncherHomeScreen(
             onDismiss = { auraTargetApp = null },
         )
 
-        // App Drawer Overlay
-        LauncherAppDrawerSheet(
-            visible = drawerVisible,
-            autoFocusSearch = drawerAutoFocusSearch,
-            state = state,
-            onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
-            onTogglePin = viewModel::togglePinned,
-            onToggleOrbit = { pkg -> viewModel.toggleOrbitApp(pkg) },
-            orbitPackages = state.orbitPackages,
-            onToggleDock = viewModel::toggleDock,
-            onHideInVault = { viewModel.setHidden(it, true) },
-            onToggleAppLock = { pkg -> viewModel.toggleAppLock(pkg) },
-            lockedPackages = vaultConfig.lockedPackages,
-            onAddToFolder = viewModel::createOrAddToFolder,
-            onRenameCategory = { pkg, name, cat ->
-                viewModel.renameApp(pkg, name)
-                viewModel.setAppCategory(pkg, cat)
+        // App Drawer Overlay (VYOM original or authentic OS drawer)
+        if (pseudoConfig.isPseudoOsActive) {
+            PseudoOsAppDrawerOverlay(
+                visible = drawerVisible,
+                autoFocusSearch = drawerAutoFocusSearch,
+                palette = pseudoPalette,
+                pseudoConfig = pseudoConfig,
+                state = state,
+                onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
+                onLongPressApp = { app ->
+                    auraTargetApp = app
+                    auraAnchorCenter = Offset.Zero
+                },
+                onOpenVoiceOrb = onOpenVoiceOrb,
+                onOpenVault = { showVaultDialog = true },
+                onDismiss = { drawerVisible = false },
+            )
+        } else {
+            LauncherAppDrawerSheet(
+                visible = drawerVisible,
+                autoFocusSearch = drawerAutoFocusSearch,
+                state = state,
+                onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
+                onTogglePin = viewModel::togglePinned,
+                onToggleOrbit = { pkg -> viewModel.toggleOrbitApp(pkg) },
+                orbitPackages = state.orbitPackages,
+                onToggleDock = viewModel::toggleDock,
+                onHideInVault = { viewModel.setHidden(it, true) },
+                onToggleAppLock = { pkg -> viewModel.toggleAppLock(pkg) },
+                lockedPackages = vaultConfig.lockedPackages,
+                onAddToFolder = viewModel::createOrAddToFolder,
+                onRenameCategory = { pkg, name, cat ->
+                    viewModel.renameApp(pkg, name)
+                    viewModel.setAppCategory(pkg, cat)
+                },
+                onAskVyom = onAskVyom,
+                onOpenVoiceOrb = onOpenVoiceOrb,
+                onOpenVault = { showVaultDialog = true },
+                onOpenFileVault = { showFileVaultDialog = true },
+                onDismiss = { drawerVisible = false },
+            )
+        }
+
+        // Optional Pseudo-OS Edge Panel
+        if (pseudoConfig.isPseudoOsActive && pseudoConfig.showEdgePanel) {
+            PseudoOsEdgePanelHost(
+                palette = pseudoPalette,
+                apps = state.pinnedApps.ifEmpty { state.visibleApps },
+                iconPackPackage = pseudoConfig.iconPackPackage.ifBlank { cfg.selectedIconPackPackage },
+                monochrome = pseudoConfig.monochromeIconsEnabled || pseudoPalette.defaultMonochromeIcons,
+                onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
+                onOpenVoiceOrb = onOpenVoiceOrb,
+            )
+        }
+
+        // Pseudo-OS Overlays (Control Centre, Notification Shade, Lock/AOD, Power Sheet, Theme Picker, Boot Splash)
+        PseudoOsControlCentreOverlay(
+            visible = showControlCentre,
+            palette = pseudoPalette,
+            pseudoConfig = pseudoConfig,
+            timeText = timeText,
+            dateText = dateText,
+            batteryPct = batteryPct,
+            onStatusMessage = viewModel::showStatus,
+            onOpenShade = {
+                showControlCentre = false
+                showNotificationShade = true
             },
-            onAskVyom = onAskVyom,
-            onOpenVoiceOrb = onOpenVoiceOrb,
-            onOpenVault = { showVaultDialog = true },
-            onOpenFileVault = { showFileVaultDialog = true },
-            onDismiss = { drawerVisible = false },
+            onOpenPowerSheet = {
+                showControlCentre = false
+                showPowerSheet = true
+            },
+            onDismiss = { showControlCentre = false },
+        )
+
+        PseudoOsNotificationShadeOverlay(
+            visible = showNotificationShade,
+            palette = pseudoPalette,
+            pseudoConfig = pseudoConfig,
+            notifications = state.recentNotifications,
+            notificationAccessEnabled = state.notificationAccessEnabled,
+            timeText = timeText,
+            dateText = dateText,
+            onReply = { key, text -> viewModel.replyToNotification(context, key, text) },
+            onOpenControlCentre = {
+                showNotificationShade = false
+                showControlCentre = true
+            },
+            onDismiss = { showNotificationShade = false },
+        )
+
+        PseudoOsLockAndAodOverlay(
+            visible = showLockAod,
+            palette = pseudoPalette,
+            pseudoConfig = pseudoConfig,
+            timeText = timeText,
+            dateText = dateText,
+            batteryPct = batteryPct,
+            isCharging = isCharging,
+            unreadCount = state.badgeCounts.values.sum(),
+            onUnlock = { showLockAod = false },
+        )
+
+        PseudoOsPowerSheetOverlay(
+            visible = showPowerSheet,
+            palette = pseudoPalette,
+            pseudoConfig = pseudoConfig,
+            onStatusMessage = viewModel::showStatus,
+            onDismiss = { showPowerSheet = false },
+        )
+
+        PseudoOsThemePickerOverlay(
+            visible = showThemePicker,
+            config = pseudoConfig,
+            iconPacks = state.iconPacks,
+            onSelectOs = { osId ->
+                viewModel.selectPseudoOs(osId)
+                if (pseudoConfig.enableBootSplash && osId != PseudoOsId.VYOM_DEFAULT) {
+                    showThemePicker = false
+                    showBootSplash = true
+                }
+            },
+            onSelectVariant = viewModel::selectPseudoOsVariant,
+            onUpdateConfig = viewModel::updatePseudoOsConfig,
+            onSelectIconPack = viewModel::setPseudoOsIconPack,
+            onScanIconPacks = { viewModel.refreshApps() },
+            onPreviewControlCentre = {
+                showThemePicker = false
+                showControlCentre = true
+            },
+            onPreviewShade = {
+                showThemePicker = false
+                showNotificationShade = true
+            },
+            onPreviewLockAod = {
+                showThemePicker = false
+                showLockAod = true
+            },
+            onPreviewPowerSheet = {
+                showThemePicker = false
+                showPowerSheet = true
+            },
+            onPreviewBootSplash = {
+                showThemePicker = false
+                showBootSplash = true
+            },
+            onDismiss = { showThemePicker = false },
+        )
+
+        PseudoOsBootSplashOverlay(
+            visible = showBootSplash,
+            palette = pseudoPalette,
+            onFinished = { showBootSplash = false },
         )
 
         // Status Toast / Snackbar

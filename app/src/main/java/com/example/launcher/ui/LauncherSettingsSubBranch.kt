@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -116,6 +117,7 @@ fun LauncherSettingsSubBranch(
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var showAppLockDialog by remember { mutableStateOf(false) }
     var showOrbitPicker by remember { mutableStateOf(false) }
+    var showThemePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         VyomSecurityVault.ensureLoaded(context)
@@ -236,6 +238,32 @@ fun LauncherSettingsSubBranch(
                         Spacer(Modifier.width(6.dp))
                         Text("Open Launcher", color = palette.accent)
                     }
+                }
+            }
+        }
+
+        // Pseudo-OS Theme Engine Entry Point
+        HudSectionLabel("Pseudo-OS Theme Engine")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Active Theme: ${cfg.pseudoOsConfig.activeOs.displayName} (${cfg.pseudoOsConfig.variant.displayName})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.accent,
+                )
+                Text(
+                    text = "Switch non-destructively between One UI, HyperOS, ColorOS, Nothing OS, Pixel, and VYOM Default. Your apps, folders, orbit pins, widgets, wallpaper, and backups stay untouched.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextBody,
+                )
+                Button(
+                    onClick = { showThemePicker = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("settings_open_pseudo_os_picker_btn"),
+                ) {
+                    Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Theme Studio")
                 }
             }
         }
@@ -841,6 +869,25 @@ fun LauncherSettingsSubBranch(
     }
 
     val isVaultOpen = state.vaultUnlocked || !vaultConfig.hideLockEnabled
+
+    if (showThemePicker) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showThemePicker = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            PseudoOsThemePickerOverlay(
+                visible = true,
+                config = cfg.pseudoOsConfig,
+                iconPacks = state.iconPacks,
+                onSelectOs = launcherViewModel::selectPseudoOs,
+                onSelectVariant = launcherViewModel::selectPseudoOsVariant,
+                onUpdateConfig = launcherViewModel::updatePseudoOsConfig,
+                onSelectIconPack = launcherViewModel::setPseudoOsIconPack,
+                onScanIconPacks = { launcherViewModel.refreshApps() },
+                onDismiss = { showThemePicker = false },
+            )
+        }
+    }
 
     if (showVaultDialog) {
         HiddenVaultDialog(

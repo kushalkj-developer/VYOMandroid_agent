@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pseudo-OS / OneOS Theme Engine color tokens (non-destructive addition) -->
+    <color name="oneos_void_black">#FF05070B</color>
+    <color name="oneos_surface_glass">#D9121620</color>
+    <color name="oneos_oneui_primary">#FF2F7BFF</color>
+    <color name="oneos_oneui_accent">#FF70B5FF</color>
+    <color name="oneos_oneui_surface">#FF0D1526</color>
+    <color name="oneos_hyperos_primary">#FFFF6A3D</color>
+    <color name="oneos_hyperos_accent">#FFFFB07C</color>
+    <color name="oneos_hyperos_surface">#FF171321</color>
+    <color name="oneos_coloros_primary">#FF00C7A8</color>
+    <color name="oneos_coloros_accent">#FF6EEFD7</color>
+    <color name="oneos_coloros_surface">#FF0C1B1E</color>
+    <color name="oneos_nothing_primary">#FFE5E5E5</color>
+    <color name="oneos_nothing_accent">#FFD71921</color>
+    <color name="oneos_nothing_surface">#FF050505</color>
+    <color name="oneos_pixel_primary">#FFA8C7FA</color>
+    <color name="oneos_pixel_accent">#FFC2E7B8</color>
+    <color name="oneos_pixel_surface">#FF121417</color>
+    <color name="oneos_text_primary">#FFF5F7FA</color>
+    <color name="oneos_text_secondary">#FF9AA3B2</color>
+</resources>

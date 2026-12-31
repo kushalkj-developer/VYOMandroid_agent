@@ -1348,6 +1348,7 @@ class ZioAccessibilityService : AccessibilityService() {
             GlobalNavTarget.NOTIFICATIONS -> GLOBAL_ACTION_NOTIFICATIONS
             GlobalNavTarget.QUICK_SETTINGS -> GLOBAL_ACTION_QUICK_SETTINGS
             GlobalNavTarget.SPLIT_SCREEN -> GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
+            GlobalNavTarget.POWER_DIALOG -> GLOBAL_ACTION_POWER_DIALOG
             GlobalNavTarget.TAKE_SCREENSHOT -> {
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                     return AccessibilityActionOutcome(

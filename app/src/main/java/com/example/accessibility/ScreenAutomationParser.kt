@@ -57,6 +57,7 @@ enum class GlobalNavTarget(val label: String) {
     QUICK_SETTINGS("QUICK SETTINGS"),
     TAKE_SCREENSHOT("SCREENSHOT"),
     SPLIT_SCREEN("SPLIT SCREEN"),
+    POWER_DIALOG("POWER MENU"),
 }
 
 /**
