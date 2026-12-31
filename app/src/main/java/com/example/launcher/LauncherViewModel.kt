@@ -931,6 +931,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         onOpenVault: () -> Unit,
         onOpenSettings: () -> Unit,
         onOpenStudyGuard: () -> Unit,
+        onOpenChatSpace: () -> Unit = {},
     ) {
         when (action) {
             LauncherGestureAction.NONE -> Unit
@@ -940,6 +941,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             LauncherGestureAction.OPEN_HIDDEN_VAULT -> onOpenVault()
             LauncherGestureAction.OPEN_SETTINGS -> onOpenSettings()
             LauncherGestureAction.OPEN_STUDY_GUARD -> onOpenStudyGuard()
+            LauncherGestureAction.OPEN_CHAT_SPACE -> onOpenChatSpace()
             LauncherGestureAction.EXPAND_NOTIFICATIONS -> {
                 if (!ZioGestureAccessibilityService.performNotifications()) {
                     showStatus("Enable VYOM Gesture Accessibility to pull notifications.")

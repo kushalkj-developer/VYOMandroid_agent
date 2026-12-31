@@ -55,9 +55,22 @@ object LauncherRepository {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun loadConfig(context: Context): LauncherConfig {
-        val raw = prefs(context).getString(KEY_CONFIG_JSON, null) ?: return LauncherConfig()
-        return runCatching { LauncherBackupCodec.decodeConfig(JSONObject(raw)) }
+        val sp = prefs(context)
+        val raw = sp.getString(KEY_CONFIG_JSON, null) ?: return LauncherConfig()
+        val decoded = runCatching { LauncherBackupCodec.decodeConfig(JSONObject(raw)) }
             .getOrDefault(LauncherConfig())
+        val migratedKey = "swipe_right_chat_space_migrated_v1"
+        if (!sp.getBoolean(migratedKey, false)) {
+            sp.edit().putBoolean(migratedKey, true).apply()
+            if (decoded.actionFor(LauncherGestureSlot.SWIPE_RIGHT) == LauncherGestureAction.OPEN_VOICE_ORB) {
+                val updated = decoded.copy(
+                    gestures = decoded.gestures + (LauncherGestureSlot.SWIPE_RIGHT to LauncherGestureAction.OPEN_CHAT_SPACE),
+                )
+                saveConfig(context, updated)
+                return updated
+            }
+        }
+        return decoded
     }
 
     fun saveConfig(context: Context, config: LauncherConfig) {

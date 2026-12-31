@@ -187,6 +187,7 @@ enum class LauncherGestureAction(val label: String) {
     OPEN_HIDDEN_VAULT("Open Hidden Vault"),
     OPEN_SETTINGS("Open Launcher Settings"),
     OPEN_STUDY_GUARD("Open Study Guard"),
+    OPEN_CHAT_SPACE("Open Chat Space"),
 }
 
 enum class UsageBucket {
@@ -337,7 +338,7 @@ data class LauncherConfig(
             LauncherGestureSlot.SWIPE_DOWN to LauncherGestureAction.EXPAND_NOTIFICATIONS,
             LauncherGestureSlot.DOUBLE_TAP to LauncherGestureAction.LOCK_SCREEN,
             LauncherGestureSlot.SWIPE_LEFT to LauncherGestureAction.OPEN_STUDY_GUARD,
-            LauncherGestureSlot.SWIPE_RIGHT to LauncherGestureAction.OPEN_VOICE_ORB,
+            LauncherGestureSlot.SWIPE_RIGHT to LauncherGestureAction.OPEN_CHAT_SPACE,
         )
     }
 }

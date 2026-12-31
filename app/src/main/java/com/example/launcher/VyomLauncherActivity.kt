@@ -118,6 +118,7 @@ class VyomLauncherActivity : ComponentActivity() {
                     },
                     onOpenLauncherSettings = { openMainAssistant(extraAction = EXTRA_OPEN_LAUNCHER_SETTINGS) },
                     onOpenStudyGuard = { openMainAssistant(extraAction = EXTRA_OPEN_STUDY_GUARD) },
+                    onOpenChatSpace = { openMainAssistant(extraAction = EXTRA_OPEN_CHAT_SPACE) },
                     appWidgetHost = appWidgetHost,
                     appWidgetManager = appWidgetManager,
                     onRequestAddWidget = { launchWidgetPicker() },
@@ -173,5 +174,6 @@ class VyomLauncherActivity : ComponentActivity() {
         const val EXTRA_LIVE_VOICE_AI = "vyom_launcher_open_live_voice_ai"
         const val EXTRA_OPEN_LAUNCHER_SETTINGS = "vyom_launcher_open_settings"
         const val EXTRA_OPEN_STUDY_GUARD = "vyom_launcher_open_study_guard"
+        const val EXTRA_OPEN_CHAT_SPACE = "vyom_launcher_open_chat_space"
     }
 }

@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
     private var pendingSpotifyCallbackUri by mutableStateOf<Uri?>(null)
     private var pendingOpenLauncherSettings by mutableStateOf(false)
     private var pendingOpenStudyGuard by mutableStateOf(false)
+    private var pendingOpenChatSpace by mutableStateOf(false)
     private var pendingOpenMainApp by mutableStateOf(false)
     private var launchedFromAssist by mutableStateOf(false)
 
@@ -518,7 +519,7 @@ class MainActivity : ComponentActivity() {
                     showLiveMode = true
                 }
             }
-            LaunchedEffect(pendingOpenLauncherSettings, pendingOpenStudyGuard, pendingOpenMainApp) {
+            LaunchedEffect(pendingOpenLauncherSettings, pendingOpenStudyGuard, pendingOpenChatSpace, pendingOpenMainApp) {
                 if (pendingOpenLauncherSettings) {
                     pendingOpenLauncherSettings = false
                     showDeskDock = false
@@ -538,6 +539,16 @@ class MainActivity : ComponentActivity() {
                     showDocBuddy = false
                     showVyomHub = false
                     showFocusGuard = true
+                } else if (pendingOpenChatSpace) {
+                    pendingOpenChatSpace = false
+                    activeSettingsBranch = com.example.ui.screens.SettingsSubBranch.ROOT
+                    showDeskDock = false
+                    showLiveMode = false
+                    showFocusGuard = false
+                    showInterpreter = false
+                    showDocBuddy = false
+                    showVyomHub = false
+                    activeHubSection = HubSection.CONSOLE
                 } else if (pendingOpenMainApp) {
                     pendingOpenMainApp = false
                     activeHubSection = null
@@ -751,6 +762,9 @@ class MainActivity : ComponentActivity() {
         } else if (launchIntent.getBooleanExtra(com.example.launcher.VyomLauncherActivity.EXTRA_OPEN_STUDY_GUARD, false)) {
             launchIntent.removeExtra(com.example.launcher.VyomLauncherActivity.EXTRA_OPEN_STUDY_GUARD)
             pendingOpenStudyGuard = true
+        } else if (launchIntent.getBooleanExtra(com.example.launcher.VyomLauncherActivity.EXTRA_OPEN_CHAT_SPACE, false)) {
+            launchIntent.removeExtra(com.example.launcher.VyomLauncherActivity.EXTRA_OPEN_CHAT_SPACE)
+            pendingOpenChatSpace = true
         } else if (launchIntent.action == Intent.ACTION_SEND) {
             val subject = launchIntent.getStringExtra(Intent.EXTRA_SUBJECT)
                 ?: launchIntent.getStringExtra(Intent.EXTRA_TITLE)

@@ -120,6 +120,7 @@ fun LauncherHomeScreen(
     onAskVyom: (String) -> Unit,
     onOpenLauncherSettings: () -> Unit,
     onOpenStudyGuard: () -> Unit,
+    onOpenChatSpace: () -> Unit = {},
     appWidgetHost: AppWidgetHost? = null,
     appWidgetManager: AppWidgetManager? = null,
     onRequestAddWidget: (() -> Unit)? = null,
@@ -277,6 +278,7 @@ fun LauncherHomeScreen(
             onOpenVault = { showVaultDialog = true },
             onOpenSettings = onOpenLauncherSettings,
             onOpenStudyGuard = onOpenStudyGuard,
+            onOpenChatSpace = onOpenChatSpace,
         )
     }
 
