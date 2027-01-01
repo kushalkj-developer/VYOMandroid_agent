@@ -1,7 +1,5 @@
 package com.example.launcher
 
-import com.example.launcher.theme.PseudoOsConfig
-import com.example.launcher.theme.PseudoOsPrefs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -12,6 +10,21 @@ enum class HomeLayoutPreset(val displayName: String, val shortBadge: String, val
         displayName = "Orbital Gravity",
         shortBadge = "ORBIT",
         subtitle = "Curving frosted capsules orbiting a live 3D VYOM Orb",
+    ),
+    SPATIAL_GLOBE(
+        displayName = "3D App Globe",
+        shortBadge = "GLOBE",
+        subtitle = "Interactive 360° Fibonacci sphere of apps with true Z-depth & inertia",
+    ),
+    ATOMIC_ORBITS(
+        displayName = "Atomic Orbits",
+        shortBadge = "ATOMIC",
+        subtitle = "Multi-plane 3D Keplerian orbital rings with orbiting micro-moons",
+    ),
+    STARK_HOLO_DECK(
+        displayName = "Stark Holo Deck",
+        shortBadge = "HOLO",
+        subtitle = "Multi-Z holographic HUD layers with volumetric telemetry & live wings",
     ),
     NEURAL_BLADE(
         displayName = "Neural Blade",
@@ -40,10 +53,41 @@ enum class HomeLayoutPreset(val displayName: String, val shortBadge: String, val
     ),
 }
 
+enum class BackdropAtmosphereMode(val displayName: String, val shortBadge: String, val subtitle: String) {
+    NEURAL_STARFIELD(
+        displayName = "Neural Starfield",
+        shortBadge = "STARS",
+        subtitle = "3D parallax starfield linked by glowing synaptic constellation filaments",
+    ),
+    CYBER_HORIZON_GRID(
+        displayName = "Cyber Horizon Grid",
+        shortBadge = "CYBER",
+        subtitle = "True perspective 3D wireframe terrain & glowing horizon vanishing grid",
+    ),
+    OBSIDIAN_VOLUMETRIC(
+        displayName = "Obsidian Light",
+        shortBadge = "OBSIDIAN",
+        subtitle = "Minimal obsidian space with tilt-reactive volumetric god-ray cones",
+    ),
+    DYNAMIC_AURORA(
+        displayName = "Dynamic Aurora",
+        shortBadge = "AURORA",
+        subtitle = "Flowing volumetric aurora ribbons shifting with time, battery & Focus Guard",
+    ),
+}
+
 enum class AppDrawerMode(val displayName: String, val subtitle: String) {
     COMMAND_DECK(
         displayName = "Command Deck",
         subtitle = "Glass categories, magnetic A–Z scrub rail & AI command bar",
+    ),
+    HOLO_SPHERE(
+        displayName = "3D Holo Sphere",
+        subtitle = "Spin your entire app library in 360° perspective with search zoom",
+    ),
+    DNA_HELIX(
+        displayName = "3D DNA Helix",
+        subtitle = "Twin twisting 3D helical strands carrying your apps through space",
     ),
     RADIAL_THUMB(
         displayName = "Radial Wheel",
@@ -61,6 +105,12 @@ enum class AppDrawerMode(val displayName: String, val subtitle: String) {
         displayName = "A–Z & Tabs",
         subtitle = "Alphabet scrub rail & smart category tabs",
     ),
+}
+
+enum class DrawerSortOrder(val displayName: String, val shortBadge: String) {
+    ALPHABETICAL("A–Z", "A–Z"),
+    MOST_USED("Most Used", "TOP"),
+    RECENT_INSTALL("Recent", "NEW"),
 }
 
 enum class LauncherClockStyle(val displayName: String) {
@@ -184,7 +234,7 @@ enum class LauncherGestureAction(val label: String) {
     OPEN_VOICE_ORB("Launch Voice Orb"),
     EXPAND_NOTIFICATIONS("Expand Notifications"),
     LOCK_SCREEN("Lock Screen"),
-    OPEN_HIDDEN_VAULT("Open Hidden Vault"),
+    OPEN_HIDDEN_VAULT("Open Private Space"),
     OPEN_SETTINGS("Open Launcher Settings"),
     OPEN_STUDY_GUARD("Open Study Guard"),
     OPEN_CHAT_SPACE("Open Chat Space"),
@@ -294,6 +344,7 @@ data class LauncherIconPackInfo(
 data class LauncherConfig(
     val layoutPreset: HomeLayoutPreset = HomeLayoutPreset.ORBITAL_GRAVITY,
     val drawerMode: AppDrawerMode = AppDrawerMode.COMMAND_DECK,
+    val drawerSortOrder: DrawerSortOrder = DrawerSortOrder.ALPHABETICAL,
     val clockStyle: LauncherClockStyle = LauncherClockStyle.HOLOGRAPHIC_CURVE,
     val gyroDepthMultiplier: Float = 1.0f,
     val glassOpacity: Float = 0.68f,
@@ -320,13 +371,17 @@ data class LauncherConfig(
     val orbitExtraLoopsStyle: OrbitExtraLoopsStyle = OrbitExtraLoopsStyle.CONCENTRIC_TELEMETRY,
     val orbitRotationPaused: Boolean = false,
     val orbitPhysicsMode: OrbitPhysicsMode = OrbitPhysicsMode.WATCH_DIAL,
+    val backdropAtmosphere: BackdropAtmosphereMode = BackdropAtmosphereMode.NEURAL_STARFIELD,
     val activeConstellation: LauncherConstellation = LauncherConstellation.ALL_APPS,
     val autoConstellationEnabled: Boolean = true,
     val touchShockwavesEnabled: Boolean = true,
     val warpLaunchEnabled: Boolean = true,
     val intentSatellitesEnabled: Boolean = true,
     val notificationSparksEnabled: Boolean = true,
-    val pseudoOsConfig: PseudoOsConfig = PseudoOsConfig(),
+    val spacetimeWarpEnabled: Boolean = true,
+    val notificationCometsEnabled: Boolean = true,
+    val focusDomeEnabled: Boolean = true,
+    val aiContextDockEnabled: Boolean = true,
     val gestures: Map<LauncherGestureSlot, LauncherGestureAction> = defaultGestures(),
 ) {
     fun actionFor(slot: LauncherGestureSlot): LauncherGestureAction =
@@ -407,6 +462,7 @@ object LauncherBackupCodec {
     fun encodeConfig(config: LauncherConfig): JSONObject = JSONObject().apply {
         put("layoutPreset", config.layoutPreset.name)
         put("drawerMode", config.drawerMode.name)
+        put("drawerSortOrder", config.drawerSortOrder.name)
         put("clockStyle", config.clockStyle.name)
         put("gyroDepthMultiplier", config.gyroDepthMultiplier.coerceIn(0f, 1.8f).toDouble())
         put("glassOpacity", config.glassOpacity.coerceIn(0.30f, 0.95f).toDouble())
@@ -433,13 +489,17 @@ object LauncherBackupCodec {
         put("orbitExtraLoopsStyle", config.orbitExtraLoopsStyle.name)
         put("orbitRotationPaused", config.orbitRotationPaused)
         put("orbitPhysicsMode", config.orbitPhysicsMode.name)
+        put("backdropAtmosphere", config.backdropAtmosphere.name)
         put("activeConstellation", config.activeConstellation.name)
         put("autoConstellationEnabled", config.autoConstellationEnabled)
         put("touchShockwavesEnabled", config.touchShockwavesEnabled)
         put("warpLaunchEnabled", config.warpLaunchEnabled)
         put("intentSatellitesEnabled", config.intentSatellitesEnabled)
         put("notificationSparksEnabled", config.notificationSparksEnabled)
-        put(PseudoOsPrefs.JSON_FIELD_NAME, config.pseudoOsConfig.toJson())
+        put("spacetimeWarpEnabled", config.spacetimeWarpEnabled)
+        put("notificationCometsEnabled", config.notificationCometsEnabled)
+        put("focusDomeEnabled", config.focusDomeEnabled)
+        put("aiContextDockEnabled", config.aiContextDockEnabled)
         put("gestures", JSONObject().apply {
             LauncherGestureSlot.entries.forEach { slot ->
                 put(slot.name, config.actionFor(slot).name)
@@ -474,6 +534,9 @@ object LauncherBackupCodec {
         return LauncherConfig(
             layoutPreset = decodeLayoutPreset(obj.optString("layoutPreset", HomeLayoutPreset.ORBITAL_GRAVITY.name)),
             drawerMode = decodeDrawerMode(obj.optString("drawerMode", AppDrawerMode.COMMAND_DECK.name)),
+            drawerSortOrder = runCatching {
+                DrawerSortOrder.valueOf(obj.optString("drawerSortOrder", DrawerSortOrder.ALPHABETICAL.name))
+            }.getOrDefault(DrawerSortOrder.ALPHABETICAL),
             clockStyle = runCatching {
                 LauncherClockStyle.valueOf(obj.optString("clockStyle", LauncherClockStyle.HOLOGRAPHIC_CURVE.name))
             }.getOrDefault(LauncherClockStyle.HOLOGRAPHIC_CURVE),
@@ -508,6 +571,9 @@ object LauncherBackupCodec {
             orbitPhysicsMode = runCatching {
                 OrbitPhysicsMode.valueOf(obj.optString("orbitPhysicsMode", OrbitPhysicsMode.WATCH_DIAL.name))
             }.getOrDefault(OrbitPhysicsMode.WATCH_DIAL),
+            backdropAtmosphere = runCatching {
+                BackdropAtmosphereMode.valueOf(obj.optString("backdropAtmosphere", BackdropAtmosphereMode.NEURAL_STARFIELD.name))
+            }.getOrDefault(BackdropAtmosphereMode.NEURAL_STARFIELD),
             activeConstellation = runCatching {
                 LauncherConstellation.valueOf(obj.optString("activeConstellation", LauncherConstellation.ALL_APPS.name))
             }.getOrDefault(LauncherConstellation.ALL_APPS),
@@ -516,7 +582,10 @@ object LauncherBackupCodec {
             warpLaunchEnabled = obj.optBoolean("warpLaunchEnabled", true),
             intentSatellitesEnabled = obj.optBoolean("intentSatellitesEnabled", true),
             notificationSparksEnabled = obj.optBoolean("notificationSparksEnabled", true),
-            pseudoOsConfig = PseudoOsConfig.fromJson(obj.optJSONObject(PseudoOsPrefs.JSON_FIELD_NAME)),
+            spacetimeWarpEnabled = obj.optBoolean("spacetimeWarpEnabled", true),
+            notificationCometsEnabled = obj.optBoolean("notificationCometsEnabled", true),
+            focusDomeEnabled = obj.optBoolean("focusDomeEnabled", true),
+            aiContextDockEnabled = obj.optBoolean("aiContextDockEnabled", true),
             gestures = gestures,
         )
     }

@@ -1,8 +1,11 @@
 package com.example
 
+import com.example.hub.VyomCommandRegistry
 import com.example.launcher.AppCategory
 import com.example.launcher.AppDrawerMode
 import com.example.launcher.AppUsageStat
+import com.example.launcher.BackdropAtmosphereMode
+import com.example.launcher.DrawerSortOrder
 import com.example.launcher.HomeLayoutPreset
 import com.example.launcher.LauncherAppEntry
 import com.example.launcher.LauncherBackupCodec
@@ -22,9 +25,12 @@ import com.example.launcher.OrbitLoopShape
 import com.example.launcher.OrbitPhysicsMode
 import com.example.launcher.UsageBucket
 import com.example.launcher.VyomLauncherActivity
+import com.example.launcher.ui.Launcher3DMath
+import com.example.launcher.security.PrivateNoteVault
 import com.example.launcher.security.SecurityVaultConfig
 import com.example.launcher.security.VaultFileType
 import com.example.launcher.security.VyomSecurityVault
+import javax.crypto.spec.SecretKeySpec
 import com.example.ui.theme.OrbThemeMode
 import com.example.wallpaper.OrbAnimState
 import com.example.wallpaper.OrbGyroPhysics
@@ -647,5 +653,124 @@ class VyomLauncherSpecTest {
 
         val focusState = state.copy(focusGuardActive = true)
         assertEquals(LauncherConstellation.WORK_STUDY, focusState.inferCurrentConstellation(calNight))
+    }
+
+    @Test
+    fun spatialUniverse_roundTripsNewWorldsAtmospheresDrawerModesAndFlags() {
+        val cfg = LauncherConfig(
+            layoutPreset = HomeLayoutPreset.SPATIAL_GLOBE,
+            drawerMode = AppDrawerMode.DNA_HELIX,
+            backdropAtmosphere = BackdropAtmosphereMode.CYBER_HORIZON_GRID,
+            spacetimeWarpEnabled = false,
+            notificationCometsEnabled = true,
+            focusDomeEnabled = false,
+            aiContextDockEnabled = true,
+        )
+        val encoded = LauncherBackupCodec.encodeConfig(cfg)
+        val decoded = LauncherBackupCodec.decodeConfig(encoded)
+
+        assertEquals(HomeLayoutPreset.SPATIAL_GLOBE, decoded.layoutPreset)
+        assertEquals(AppDrawerMode.DNA_HELIX, decoded.drawerMode)
+        assertEquals(BackdropAtmosphereMode.CYBER_HORIZON_GRID, decoded.backdropAtmosphere)
+        assertFalse(decoded.spacetimeWarpEnabled)
+        assertTrue(decoded.notificationCometsEnabled)
+        assertFalse(decoded.focusDomeEnabled)
+        assertTrue(decoded.aiContextDockEnabled)
+    }
+
+    @Test
+    fun launcher3DMath_projectsFrontLargerThanBackAndValidatesGeodesicDome() {
+        val front = Launcher3DMath.project(Launcher3DMath.Vec3(0.2f, 0.1f, 0.9f), 500f, 800f, 300f)
+        val back = Launcher3DMath.project(Launcher3DMath.Vec3(0.2f, 0.1f, -0.9f), 500f, 800f, 300f)
+        assertTrue("Front hemisphere must render larger than back hemisphere", front.scale > back.scale)
+        assertTrue("Front hemisphere must render brighter than back hemisphere", front.alpha > back.alpha)
+        assertTrue(front.zNorm > 0f && back.zNorm < 0f)
+
+        for (i in 0 until 12) {
+            val pt = Launcher3DMath.fibonacciSpherePoint(i, 12)
+            assertTrue(kotlin.math.abs(pt.x) <= 1.01f)
+            assertTrue(kotlin.math.abs(pt.y) <= 1.01f)
+            assertTrue(kotlin.math.abs(pt.z) <= 1.01f)
+        }
+        assertEquals(12, Launcher3DMath.icosahedronVertices.size)
+        assertEquals(30, Launcher3DMath.icosahedronEdges.size)
+    }
+
+    @Test
+    fun drawerSortOrder_roundTripsThroughBackupCodec() {
+        DrawerSortOrder.entries.forEach { order ->
+            val encoded = LauncherBackupCodec.encodeConfig(LauncherConfig(drawerSortOrder = order))
+            val decoded = LauncherBackupCodec.decodeConfig(encoded)
+            assertEquals(order, decoded.drawerSortOrder)
+        }
+    }
+
+    @Test
+    fun privateNoteVault_encryptsPersistsPinsDeletesAndClearsMemoryOnLock() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        PrivateNoteVault.resetForTests()
+        val testKey = SecretKeySpec(ByteArray(32) { (it + 7).toByte() }, "AES")
+        PrivateNoteVault.testSecretKeyOverride = testKey
+        try {
+            val saved1 = PrivateNoteVault.upsertNote(
+                context = app,
+                title = "Bank Codes",
+                body = "Recovery phrase line 1",
+                tag = "Finance",
+                pinned = false,
+            )
+            assertTrue(saved1.isSuccess)
+            val entry1 = saved1.getOrThrow()
+
+            val saved2 = PrivateNoteVault.upsertNote(
+                context = app,
+                title = "Project Keys",
+                body = "Token ref alpha",
+                tag = "Work",
+                pinned = true,
+            )
+            assertTrue(saved2.isSuccess)
+
+            // Pinned note sorts ahead of unpinned note
+            val loaded = PrivateNoteVault.loadNotes(app)
+            assertEquals(2, loaded.size)
+            assertEquals("Project Keys", loaded[0].title)
+            assertEquals("Bank Codes", loaded[1].title)
+
+            // Toggle pin moves Bank Codes to pinned too; delete removes it cleanly
+            PrivateNoteVault.togglePinned(app, entry1.id)
+            assertTrue(PrivateNoteVault.notes.value.first { it.id == entry1.id }.pinned)
+
+            PrivateNoteVault.deleteNote(app, entry1.id)
+            assertEquals(1, PrivateNoteVault.notes.value.size)
+
+            // Lock wipes in-memory plaintext list
+            VyomSecurityVault.lockVaultSession(app)
+            assertTrue(PrivateNoteVault.notes.value.isEmpty())
+        } finally {
+            PrivateNoteVault.resetForTests()
+        }
+    }
+
+    @Test
+    fun vyomCommandRegistry_parsesExpandedPcActionsFromLauncherDrawer() {
+        val listApps = VyomCommandRegistry.parseDirectPcAction("list running apps on pc", assumePcTarget = true)
+        assertNotNull(listApps)
+        assertEquals("list_running_apps", listApps!!.action)
+
+        val clip = VyomCommandRegistry.parseDirectPcAction("copy hello world on pc", assumePcTarget = true)
+        assertNotNull(clip)
+        assertEquals("copy_clipboard", clip!!.action)
+        assertEquals("hello world", clip.params.optString("text"))
+
+        val folder = VyomCommandRegistry.parseDirectPcAction("open folder Downloads", assumePcTarget = true)
+        assertNotNull(folder)
+        assertEquals("open_folder", folder!!.action)
+        assertEquals("downloads", folder.params.optString("path").lowercase())
+
+        val agent = VyomCommandRegistry.parseDirectPcAction("agent task organize my desktop", assumePcTarget = true)
+        assertNotNull(agent)
+        assertEquals("agent_task", agent!!.action)
+        assertTrue(agent.params.optString("prompt").contains("organize"))
     }
 }

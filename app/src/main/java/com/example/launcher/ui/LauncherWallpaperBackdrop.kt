@@ -52,6 +52,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -64,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.launcher.BackdropAtmosphereMode
 import com.example.launcher.LauncherConfig
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
@@ -89,6 +91,10 @@ fun DefaultOrbWallpaperBackdrop(
     dimPercent: Int,
     focusGuardActive: Boolean,
     unreadCount: Int,
+    backdropAtmosphere: BackdropAtmosphereMode = BackdropAtmosphereMode.NEURAL_STARFIELD,
+    spacetimeWarpEnabled: Boolean = true,
+    touchSingularity: Offset? = null,
+    touchStrength: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -139,12 +145,12 @@ fun DefaultOrbWallpaperBackdrop(
         )
     }
 
-    val passiveConfig = remember(dimPercent) {
+    val passiveConfig = remember(dimPercent, backdropAtmosphere) {
         VyomOrbWallpaperConfig(
             gyroParallaxEnabled = true,
             tiltStrength = 1.0f,
             touchReactive = false,
-            showAmbientStars = true,
+            showAmbientStars = backdropAtmosphere == BackdropAtmosphereMode.NEURAL_STARFIELD,
             signatureChronoHalo = true,
             batterySaverCap = true,
             dimPercent = dimPercent.coerceIn(0, 85),
@@ -188,21 +194,33 @@ fun DefaultOrbWallpaperBackdrop(
         }
     }
 
-    Canvas(modifier = modifier.fillMaxSize()) {
-        @Suppress("UNUSED_EXPRESSION")
-        frameTick.longValue
-        val snap = frameSnapshotState.value
-        drawIntoCanvas { canvas ->
-            renderer.draw(
-                canvas = canvas.nativeCanvas,
-                width = size.width,
-                height = size.height,
-                config = passiveConfig,
-                snapshot = snap,
-                batteryPercent = batteryPct,
-                ambientMode = false,
-            )
+    Box(modifier = modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            @Suppress("UNUSED_EXPRESSION")
+            frameTick.longValue
+            val snap = frameSnapshotState.value
+            drawIntoCanvas { canvas ->
+                renderer.draw(
+                    canvas = canvas.nativeCanvas,
+                    width = size.width,
+                    height = size.height,
+                    config = passiveConfig,
+                    snapshot = snap,
+                    batteryPercent = batteryPct,
+                    ambientMode = false,
+                )
+            }
         }
+        SpatialAtmosphereCanvas(
+            atmosphere = backdropAtmosphere,
+            tilt = tilt,
+            touchPoint = touchSingularity,
+            touchIntensity = touchStrength,
+            spacetimeWarpEnabled = spacetimeWarpEnabled,
+            focusGuardActive = focusGuardActive,
+            batteryPercent = batteryPct,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

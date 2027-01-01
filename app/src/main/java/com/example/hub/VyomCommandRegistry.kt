@@ -484,6 +484,50 @@ object VyomCommandRegistry {
             )
         }
 
+        // 4b. Running Apps List (must precede generic open_app so "open apps" isn't treated as an app name)
+        if (command in setOf("list running apps", "running apps", "open apps", "active windows", "list apps")) {
+            return DirectPcAction(
+                action = "list_running_apps",
+                params = JSONObject(),
+                summary = "Listed running apps on PC.",
+                badge = "PC · RUNNING APPS",
+            )
+        }
+
+        // 4c. Open Folder / Search Files / Search Web (must precede generic open_app)
+        val folderMatch = Regex("""^(?:open\s+folder|show\s+folder)\s+(.+)""").find(command)
+        if (folderMatch != null) {
+            val path = folderMatch.groupValues[1].trim()
+            return DirectPcAction(
+                action = "open_folder",
+                params = JSONObject().put("path", path),
+                summary = "Opened folder $path on PC.",
+                badge = "PC · FOLDER",
+            )
+        }
+
+        val searchFilesMatch = Regex("""^(?:search\s+files?|find\s+files?)\s+(?:for\s+)?(.+)""").find(command)
+        if (searchFilesMatch != null) {
+            val q = searchFilesMatch.groupValues[1].trim()
+            return DirectPcAction(
+                action = "search_files",
+                params = JSONObject().put("query", q),
+                summary = "Searching PC files for \"$q\".",
+                badge = "PC · FIND FILES",
+            )
+        }
+
+        val searchWebMatch = Regex("""^(?:search\s+(?:the\s+)?web|google|web\s+search)\s+(?:for\s+)?(.+)""").find(command)
+        if (searchWebMatch != null) {
+            val q = searchWebMatch.groupValues[1].trim()
+            return DirectPcAction(
+                action = "search_web",
+                params = JSONObject().put("query", q),
+                summary = "Searching web on PC for \"$q\".",
+                badge = "PC · WEB SEARCH",
+            )
+        }
+
         // 5. Open App or Web URL
         val openMatch = Regex("""^(?:open|launch|start|visit|browse|go\s+to)\s+(.+)""").find(command)
         if (openMatch != null) {
@@ -631,6 +675,42 @@ object VyomCommandRegistry {
                 params = JSONObject(),
                 summary = "Captured PC screenshot.",
                 badge = "PC · SCREENSHOT",
+            )
+        }
+
+
+        // 13. Copy to PC Clipboard or Type on PC
+        val clipMatch = Regex("""^(?:copy\s+to\s+clipboard|copy|clipboard|send\s+to\s+clipboard)\s+(.+)""").find(command)
+        if (clipMatch != null) {
+            val txt = clipMatch.groupValues[1].trim()
+            return DirectPcAction(
+                action = "copy_clipboard",
+                params = JSONObject().put("text", txt),
+                summary = "Copied text to PC clipboard.",
+                badge = "PC · CLIPBOARD",
+            )
+        }
+
+        val typeMatch = Regex("""^(?:type\s+text|type|write)\s+(.+)""").find(command)
+        if (typeMatch != null) {
+            val txt = typeMatch.groupValues[1].trim()
+            return DirectPcAction(
+                action = "type_text",
+                params = JSONObject().put("text", txt),
+                summary = "Typed text on PC.",
+                badge = "PC · TYPE",
+            )
+        }
+
+        // 14. Autonomous PC Agent Task
+        val agentMatch = Regex("""^(?:agent\s+task|run\s+agent(?:\s+to)?|automate(?:\s+to)?)\s+(.+)""").find(command)
+        if (agentMatch != null) {
+            val goal = agentMatch.groupValues[1].trim()
+            return DirectPcAction(
+                action = "agent_task",
+                params = JSONObject().put("prompt", goal),
+                summary = "Started autonomous PC agent: $goal",
+                badge = "PC · AGENT",
             )
         }
 

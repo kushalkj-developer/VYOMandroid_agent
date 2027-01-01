@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -64,6 +63,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.launcher.AppDrawerMode
+import com.example.launcher.BackdropAtmosphereMode
+import com.example.launcher.DrawerSortOrder
 import com.example.launcher.HomeLayoutPreset
 import com.example.launcher.LauncherClockStyle
 import com.example.launcher.LauncherConstellation
@@ -76,6 +77,8 @@ import com.example.launcher.OrbitLoopShape
 import com.example.launcher.OrbitPhysicsMode
 import com.example.launcher.VyomLauncherActivity
 import com.example.launcher.security.EncryptedFileVault
+import com.example.launcher.security.PrivateNoteVault
+import com.example.launcher.security.PrivateSpaceTab
 import com.example.launcher.security.VyomSecurityVault
 import com.example.wallpaper.VyomOrbWallpaperCard
 import com.example.system.NotificationFeedStore
@@ -110,18 +113,21 @@ fun LauncherSettingsSubBranch(
 
     val vaultConfig by VyomSecurityVault.config.collectAsStateWithLifecycle()
     val vaultFiles by EncryptedFileVault.entries.collectAsStateWithLifecycle()
+    val privateNotes by PrivateNoteVault.notes.collectAsStateWithLifecycle()
 
     var secretDraft by remember(cfg.vaultSecretPhrase) { mutableStateOf(cfg.vaultSecretPhrase) }
-    var showVaultDialog by remember { mutableStateOf(false) }
-    var showFileVaultDialog by remember { mutableStateOf(false) }
+    var showPrivateSpaceDialog by remember { mutableStateOf(false) }
+    var privateSpaceInitialTab by remember { mutableStateOf(PrivateSpaceTab.ALL) }
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var showAppLockDialog by remember { mutableStateOf(false) }
     var showOrbitPicker by remember { mutableStateOf(false) }
-    var showThemePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         VyomSecurityVault.ensureLoaded(context)
-        withContext(Dispatchers.IO) { EncryptedFileVault.loadEntries(context) }
+        withContext(Dispatchers.IO) {
+            EncryptedFileVault.loadEntries(context)
+            PrivateNoteVault.loadNotes(context)
+        }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -238,32 +244,6 @@ fun LauncherSettingsSubBranch(
                         Spacer(Modifier.width(6.dp))
                         Text("Open Launcher", color = palette.accent)
                     }
-                }
-            }
-        }
-
-        // Pseudo-OS Theme Engine Entry Point
-        HudSectionLabel("Pseudo-OS Theme Engine")
-        HudGlassCard {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Active Theme: ${cfg.pseudoOsConfig.activeOs.displayName} (${cfg.pseudoOsConfig.variant.displayName})",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = palette.accent,
-                )
-                Text(
-                    text = "Switch non-destructively between One UI, HyperOS, ColorOS, Nothing OS, Pixel, and VYOM Default. Your apps, folders, orbit pins, widgets, wallpaper, and backups stay untouched.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextBody,
-                )
-                Button(
-                    onClick = { showThemePicker = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("settings_open_pseudo_os_picker_btn"),
-                ) {
-                    Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open Theme Studio")
                 }
             }
         }
@@ -437,6 +417,59 @@ fun LauncherSettingsSubBranch(
                     onCheckedChange = { launcherViewModel.setNotificationSparksEnabled(it) },
                     tag = "launcher_notification_sparks_toggle",
                 )
+
+                HudSettingToggleRow(
+                    title = "Touch Spacetime Grid Warp",
+                    subtitle = "Dragging bends an interactive gravitational lattice and warps nearby 3D particles",
+                    checked = cfg.spacetimeWarpEnabled,
+                    onCheckedChange = { launcherViewModel.setSpacetimeWarpEnabled(it) },
+                    tag = "launcher_spacetime_warp_toggle",
+                )
+
+                HudSettingToggleRow(
+                    title = "3D Orbiting Notification Comets",
+                    subtitle = "Live notifications orbit the core Orb as glowing comets—tap to reply or flick to dismiss",
+                    checked = cfg.notificationCometsEnabled,
+                    onCheckedChange = { launcherViewModel.setNotificationCometsEnabled(it) },
+                    tag = "launcher_notification_comets_toggle",
+                )
+
+                HudSettingToggleRow(
+                    title = "3D Geodesic Focus Shield Dome",
+                    subtitle = "Projects a rotating 3D wireframe containment dome around your workspace during Study Guard",
+                    checked = cfg.focusDomeEnabled,
+                    onCheckedChange = { launcherViewModel.setFocusDomeEnabled(it) },
+                    tag = "launcher_focus_dome_toggle",
+                )
+
+                HudSettingToggleRow(
+                    title = "Live AI Context Dock",
+                    subtitle = "Floating 3D glass dock highlighting time-of-day AI app picks on spatial layouts",
+                    checked = cfg.aiContextDockEnabled,
+                    onCheckedChange = { launcherViewModel.setAiContextDockEnabled(it) },
+                    tag = "launcher_ai_context_dock_toggle",
+                )
+            }
+        }
+
+        // 3D Visual Atmosphere
+        HudSectionLabel("3D Visual Atmosphere")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    BackdropAtmosphereMode.entries.forEach { atmo ->
+                        HudSelectChip(
+                            label = atmo.displayName,
+                            selected = cfg.backdropAtmosphere == atmo,
+                            onClick = { launcherViewModel.setBackdropAtmosphere(atmo) },
+                            tag = "launcher_atmosphere_${atmo.name.lowercase(Locale.US)}",
+                        )
+                    }
+                }
+                Text(cfg.backdropAtmosphere.subtitle, style = MaterialTheme.typography.bodySmall, color = TextMuted)
             }
         }
 
@@ -501,6 +534,21 @@ fun LauncherSettingsSubBranch(
                     }
                 }
                 Text(cfg.drawerMode.subtitle, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+                Text("Default Sort Order", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DrawerSortOrder.entries.forEach { order ->
+                        HudSelectChip(
+                            label = order.displayName,
+                            selected = cfg.drawerSortOrder == order,
+                            onClick = { launcherViewModel.setDrawerSortOrder(order) },
+                            tag = "launcher_drawer_sort_${order.name.lowercase(Locale.US)}",
+                        )
+                    }
+                }
                 HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
                 HudSettingToggleRow(
                     title = "Search Bar at Bottom",
@@ -717,13 +765,13 @@ fun LauncherSettingsSubBranch(
             }
         }
 
-        // Hide Lock, App Lock & Private File Vault
-        HudSectionLabel("Hide Lock, App Lock & File Vault")
+        // Private Space, Hide Lock & App Lock
+        HudSectionLabel("Private Space, Hide Lock & App Lock")
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HudSettingToggleRow(
-                    title = "Hide Lock",
-                    subtitle = "Lock Hidden Apps Vault and Private File Vault behind PIN or biometric",
+                    title = "Private Space Lock",
+                    subtitle = "Lock Private Space (Apps, Photos, Videos, Files & Notes) behind PIN or biometric",
                     checked = vaultConfig.hideLockEnabled,
                     onCheckedChange = { v -> VyomSecurityVault.updateConfig(context) { it.copy(hideLockEnabled = v) } },
                     tag = "security_hide_lock_toggle",
@@ -789,7 +837,7 @@ fun LauncherSettingsSubBranch(
                     onValueChange = { secretDraft = it },
                     singleLine = true,
                     label = { Text("Secret Drawer Search Phrase") },
-                    supportingText = { Text("Typing this in drawer search opens the Hidden Vault", color = TextMuted) },
+                    supportingText = { Text("Typing this in drawer search opens Private Space", color = TextMuted) },
                     modifier = Modifier.fillMaxWidth().testTag("launcher_vault_phrase_input"),
                 )
                 FlowRow(
@@ -809,22 +857,19 @@ fun LauncherSettingsSubBranch(
                         Text("Save Phrase")
                     }
                     OutlinedButton(
-                        onClick = { showVaultDialog = true },
+                        onClick = {
+                            privateSpaceInitialTab = PrivateSpaceTab.ALL
+                            showPrivateSpaceDialog = true
+                        },
                         border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("launcher_settings_open_vault_btn"),
                     ) {
-                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Hidden Apps (${state.hiddenApps.size})", color = palette.accent)
-                    }
-                    OutlinedButton(
-                        onClick = { showFileVaultDialog = true },
-                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("launcher_settings_open_file_vault_btn"),
-                    ) {
-                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Hide Files (${vaultFiles.size})", color = palette.accent)
+                        Text(
+                            "Open Private Space (${state.hiddenApps.size} apps · ${vaultFiles.size} files · ${privateNotes.size} notes)",
+                            color = palette.accent,
+                        )
                     }
                 }
             }
@@ -870,52 +915,24 @@ fun LauncherSettingsSubBranch(
 
     val isVaultOpen = state.vaultUnlocked || !vaultConfig.hideLockEnabled
 
-    if (showThemePicker) {
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = { showThemePicker = false },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        ) {
-            PseudoOsThemePickerOverlay(
-                visible = true,
-                config = cfg.pseudoOsConfig,
-                iconPacks = state.iconPacks,
-                onSelectOs = launcherViewModel::selectPseudoOs,
-                onSelectVariant = launcherViewModel::selectPseudoOsVariant,
-                onUpdateConfig = launcherViewModel::updatePseudoOsConfig,
-                onSelectIconPack = launcherViewModel::setPseudoOsIconPack,
-                onScanIconPacks = { launcherViewModel.refreshApps() },
-                onDismiss = { showThemePicker = false },
-            )
-        }
-    }
-
-    if (showVaultDialog) {
-        HiddenVaultDialog(
+    if (showPrivateSpaceDialog) {
+        PrivateSpaceDialog(
+            initialTab = privateSpaceInitialTab,
             hiddenApps = state.hiddenApps,
+            visibleApps = state.visibleApps,
+            lockedPackages = vaultConfig.lockedPackages,
             vaultUnlocked = isVaultOpen,
             iconPackPackage = cfg.selectedIconPackPackage,
             hasCustomPin = vaultConfig.hasCustomPin,
             allowBiometric = vaultConfig.biometricAllowed,
             onUnlockWithPin = { pin -> launcherViewModel.unlockVaultWithPin(pin) },
-            onUnlock = { launcherViewModel.unlockVault(context) },
-            onLaunch = { launcherViewModel.launchApp(it, context) },
-            onUnhide = { launcherViewModel.setHidden(it, false) },
-            onDismiss = {
-                showVaultDialog = false
-                launcherViewModel.lockVault()
-            },
-        )
-    }
-
-    if (showFileVaultDialog) {
-        PrivateFileVaultDialog(
-            vaultUnlocked = isVaultOpen,
-            hasCustomPin = vaultConfig.hasCustomPin,
-            allowBiometric = vaultConfig.biometricAllowed,
-            onUnlockWithPin = { pin -> launcherViewModel.unlockVaultWithPin(pin) },
             onUnlockWithBiometric = { launcherViewModel.unlockVault(context) },
+            onLaunchApp = { launcherViewModel.launchApp(it, context) },
+            onHideApp = { pkg -> launcherViewModel.setHidden(pkg, true) },
+            onUnhideApp = { pkg -> launcherViewModel.setHidden(pkg, false) },
+            onToggleAppLock = { pkg -> launcherViewModel.toggleAppLock(pkg) },
             onDismiss = {
-                showFileVaultDialog = false
+                showPrivateSpaceDialog = false
                 launcherViewModel.lockVault()
             },
         )

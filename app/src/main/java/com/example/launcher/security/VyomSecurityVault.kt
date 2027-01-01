@@ -214,6 +214,7 @@ object VyomSecurityVault {
 
     fun lockVaultSession(context: Context? = null) {
         vaultSessionUnlockedUntilMs = 0L
+        PrivateNoteVault.clearInMemoryCache()
         if (context != null) EncryptedFileVault.clearPreviewCache(context)
     }
 

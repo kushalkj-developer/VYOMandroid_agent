@@ -49,16 +49,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
@@ -95,9 +96,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +111,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.launcher.AppCategory
 import com.example.launcher.AppDrawerMode
+import com.example.launcher.DrawerSortOrder
 import com.example.launcher.LauncherAppEntry
 import com.example.launcher.LauncherBackupCodec
 import com.example.launcher.LauncherRepository
@@ -122,6 +126,7 @@ import com.example.ui.theme.TextBody
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -145,6 +150,10 @@ fun LauncherAppDrawerSheet(
     onOpenVoiceOrb: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenFileVault: () -> Unit = {},
+    onSelectDrawerMode: (AppDrawerMode) -> Unit = {},
+    onSelectSortOrder: (DrawerSortOrder) -> Unit = {},
+    onSendToPc: (String, Boolean) -> Unit = { _, _ -> },
+    onStatusMessage: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val palette = LocalOrbPalette.current
@@ -158,6 +167,7 @@ fun LauncherAppDrawerSheet(
     var selectedCategory by remember(visible) { mutableStateOf(AppCategory.ALL) }
     var activeScrubLetter by remember(visible) { mutableStateOf<String?>(null) }
     var contextApp by remember { mutableStateOf<LauncherAppEntry?>(null) }
+    var shareTargetApp by remember { mutableStateOf<LauncherAppEntry?>(null) }
     var renameApp by remember { mutableStateOf<LauncherAppEntry?>(null) }
     var folderDialogApp by remember { mutableStateOf<LauncherAppEntry?>(null) }
     var folderNameDraft by remember { mutableStateOf("") }
@@ -167,18 +177,36 @@ fun LauncherAppDrawerSheet(
         cfg.drawerMode == AppDrawerMode.ALPHA_CATEGORIES ||
         cfg.drawerMode == AppDrawerMode.RADIAL_THUMB
 
-    val showScrubRail = (cfg.drawerMode == AppDrawerMode.COMMAND_DECK ||
-        cfg.drawerMode == AppDrawerMode.ALPHA_CATEGORIES)
+    val showScrubRail = cfg.drawerSortOrder == DrawerSortOrder.ALPHABETICAL &&
+        (cfg.drawerMode == AppDrawerMode.COMMAND_DECK || cfg.drawerMode == AppDrawerMode.ALPHA_CATEGORIES)
 
     val isSecretVaultMatch = remember(searchQuery, cfg.vaultSecretPhrase) {
         val secret = cfg.vaultSecretPhrase.trim()
         secret.isNotEmpty() && searchQuery.trim().equals(secret, ignoreCase = true)
     }
 
-    val filteredApps = remember(state.visibleApps, searchQuery, selectedCategory, showCategoryTabs) {
-        state.visibleApps.filter { app ->
+    val filteredApps = remember(
+        state.visibleApps,
+        state.usageStats,
+        cfg.drawerSortOrder,
+        searchQuery,
+        selectedCategory,
+        showCategoryTabs,
+    ) {
+        val base = state.visibleApps.filter { app ->
             val catOk = !showCategoryTabs || selectedCategory == AppCategory.ALL || app.category == selectedCategory
             catOk && LauncherBackupCodec.fuzzyMatches(searchQuery, app.displayLabel)
+        }
+        when (cfg.drawerSortOrder) {
+            DrawerSortOrder.ALPHABETICAL -> base.sortedBy { it.displayLabel.lowercase(Locale.US) }
+            DrawerSortOrder.MOST_USED -> base.sortedWith(
+                compareByDescending<LauncherAppEntry> { state.usageStats[it.packageName]?.totalCount ?: 0 }
+                    .thenBy { it.displayLabel.lowercase(Locale.US) },
+            )
+            DrawerSortOrder.RECENT_INSTALL -> base.sortedWith(
+                compareByDescending<LauncherAppEntry> { it.installTimeMillis }
+                    .thenBy { it.displayLabel.lowercase(Locale.US) },
+            )
         }
     }
 
@@ -228,6 +256,8 @@ fun LauncherAppDrawerSheet(
                     Text(
                         text = when (cfg.drawerMode) {
                             AppDrawerMode.COMMAND_DECK -> "COMMAND DECK · ${selectedCategory.label.uppercase()}"
+                            AppDrawerMode.HOLO_SPHERE -> "3D HOLO SPHERE · ${filteredApps.size}"
+                            AppDrawerMode.DNA_HELIX -> "3D DNA HELIX · ${filteredApps.size}"
                             AppDrawerMode.RADIAL_THUMB -> "RADIAL WHEEL · ${filteredApps.size}"
                             AppDrawerMode.TYPOGRAPHIC_GLASS -> "GLASS LIST · ${filteredApps.size}"
                             AppDrawerMode.SWIPE_UP_GRID -> "ALL APPS"
@@ -236,18 +266,25 @@ fun LauncherAppDrawerSheet(
                         style = MaterialTheme.typography.titleSmall.copy(fontFamily = MonoFontFamily, letterSpacing = 1.6.sp),
                         color = palette.accent,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = onOpenFileVault,
-                            modifier = Modifier.testTag("drawer_open_file_vault_btn"),
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.primary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onOpenVault)
+                                .testTag("drawer_open_vault_btn"),
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Private File Vault", tint = TextMuted, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(
-                            onClick = onOpenVault,
-                            modifier = Modifier.testTag("drawer_open_vault_btn"),
-                        ) {
-                            Icon(Icons.Rounded.Lock, contentDescription = "Hidden Vault", tint = TextMuted, modifier = Modifier.size(18.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Shield, contentDescription = "Open Private Space", tint = palette.accent, modifier = Modifier.size(16.dp))
+                                Text("Private Space", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                            }
                         }
                         IconButton(
                             onClick = onDismiss,
@@ -257,6 +294,17 @@ fun LauncherAppDrawerSheet(
                         }
                     }
                 }
+
+                DrawerModeAndSortStrip(
+                    activeMode = cfg.drawerMode,
+                    sortOrder = cfg.drawerSortOrder,
+                    onSelectMode = onSelectDrawerMode,
+                    onCycleSortOrder = {
+                        val orders = DrawerSortOrder.entries
+                        val next = orders[(orders.indexOf(cfg.drawerSortOrder) + 1) % orders.size]
+                        onSelectSortOrder(next)
+                    },
+                )
 
                 val searchBarBlock: @Composable () -> Unit = {
                     DrawerSearchBar(
@@ -344,6 +392,36 @@ fun LauncherAppDrawerSheet(
                     }
                 }
 
+                if (searchQuery.isBlank() &&
+                    selectedCategory == AppCategory.ALL &&
+                    state.suggestedApps.isNotEmpty() &&
+                    cfg.drawerMode != AppDrawerMode.HOLO_SPHERE &&
+                    cfg.drawerMode != AppDrawerMode.DNA_HELIX
+                ) {
+                    DrawerAiSmartPicksStrip(
+                        suggestions = state.suggestedApps,
+                        config = cfg,
+                        badgeCounts = state.badgeCounts,
+                        focusGuardActive = state.focusGuardActive,
+                        onLaunchApp = {
+                            onDismiss()
+                            onLaunchApp(it)
+                        },
+                        onLongPressApp = { contextApp = it },
+                    )
+                }
+
+                if (searchQuery.isNotBlank() && !isSecretVaultMatch && filteredApps.isNotEmpty()) {
+                    DrawerAgentActionStrip(
+                        query = searchQuery,
+                        onAskAndroidAgent = { q ->
+                            onDismiss()
+                            onAskVyom(q)
+                        },
+                        onRunOnPc = { q -> onSendToPc(q, false) },
+                    )
+                }
+
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when {
                         isSecretVaultMatch -> {
@@ -352,17 +430,17 @@ fun LauncherAppDrawerSheet(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
                             ) {
-                                Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.accent, modifier = Modifier.size(40.dp))
-                                Text("Secret phrase matched", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                                Icon(Icons.Rounded.Shield, contentDescription = null, tint = palette.accent, modifier = Modifier.size(40.dp))
+                                Text("Private Space phrase matched", style = MaterialTheme.typography.titleMedium, color = Color.White)
                                 Button(
                                     onClick = {
                                         searchQuery = ""
                                         onOpenVault()
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
-                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("drawer_secret_vault_btn"),
                                 ) {
-                                    Text("Open Hidden Vault")
+                                    Text("Open Private Space")
                                 }
                             }
                         }
@@ -381,20 +459,56 @@ fun LauncherAppDrawerSheet(
                                     textAlign = TextAlign.Center,
                                 )
                                 if (searchQuery.isNotBlank()) {
-                                    OutlinedButton(
+                                    Button(
                                         onClick = {
                                             onDismiss()
                                             onAskVyom(searchQuery)
                                         },
+                                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Ask Android Agent")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onSendToPc(searchQuery, false) },
                                         border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.6f)),
                                         modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
-                                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.Computer, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Ask VYOM", color = palette.accent)
+                                        Text("Run on PC VYOM", color = palette.accent)
                                     }
                                 }
                             }
+                        }
+
+                        cfg.drawerMode == AppDrawerMode.HOLO_SPHERE -> {
+                            HoloSphereDrawerContent(
+                                apps = filteredApps,
+                                searchQuery = searchQuery,
+                                state = state,
+                                lockedPackages = lockedPackages,
+                                onLaunchApp = {
+                                    onDismiss()
+                                    onLaunchApp(it)
+                                },
+                                onLongPress = { contextApp = it },
+                            )
+                        }
+
+                        cfg.drawerMode == AppDrawerMode.DNA_HELIX -> {
+                            DnaHelixDrawerContent(
+                                apps = filteredApps,
+                                state = state,
+                                lockedPackages = lockedPackages,
+                                onLaunchApp = {
+                                    onDismiss()
+                                    onLaunchApp(it)
+                                },
+                                onLongPress = { contextApp = it },
+                            )
                         }
 
                         cfg.drawerMode == AppDrawerMode.RADIAL_THUMB -> {
@@ -557,13 +671,30 @@ fun LauncherAppDrawerSheet(
                     contextApp = null
                 }
                 DrawerActionRow(
+                    Icons.Rounded.Share,
+                    "Share App (APK / Link)",
+                    modifier = Modifier.testTag("drawer_share_app_btn"),
+                ) {
+                    shareTargetApp = activeContextApp
+                    contextApp = null
+                }
+                DrawerActionRow(
+                    Icons.Rounded.Computer,
+                    "Open on PC VYOM",
+                    modifier = Modifier.testTag("drawer_open_pc_btn"),
+                ) {
+                    val label = activeContextApp.displayLabel
+                    contextApp = null
+                    onSendToPc(label, true)
+                }
+                DrawerActionRow(
                     Icons.Rounded.Lock,
                     if (activeContextApp.packageName in lockedPackages) "Remove App Lock" else "Lock App (App Lock)",
                 ) {
                     onToggleAppLock(activeContextApp.packageName)
                     contextApp = null
                 }
-                DrawerActionRow(Icons.Rounded.Lock, "Hide in Vault") {
+                DrawerActionRow(Icons.Rounded.Shield, "Move to Private Space") {
                     onHideInVault(activeContextApp.packageName)
                     contextApp = null
                 }
@@ -587,6 +718,16 @@ fun LauncherAppDrawerSheet(
                 Spacer(Modifier.height(10.dp))
             }
         }
+    }
+
+    val appToShare = shareTargetApp
+    if (appToShare != null) {
+        ShareAppChoiceDialog(
+            app = appToShare,
+            onMessage = onStatusMessage,
+            onSendToPc = { target -> onSendToPc(target.displayLabel, true) },
+            onDismiss = { shareTargetApp = null },
+        )
     }
 
     val targetRename = renameApp
@@ -665,11 +806,12 @@ private fun RadialThumbWheelDrawerContent(
             .testTag("drawer_radial_wheel"),
     ) {
         val maxPullDp = (maxWidth * 0.24f).value.coerceIn(40f, 110f)
+        val density = LocalDensity.current.density
         val layoutInfo by remember { derivedStateOf { listState.layoutInfo } }
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 22.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
@@ -678,19 +820,36 @@ private fun RadialThumbWheelDrawerContent(
                 val unread = state.badgeCounts[app.packageName] ?: 0
                 val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
                 val vpHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+                val centerNorm = if (itemInfo != null) {
+                    ((itemInfo.offset + itemInfo.size * 0.5f) / vpHeight.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0.5f
+                }
+                val radialDist = kotlin.math.abs(centerNorm - 0.5f) * 2f
                 val arcPull = if (itemInfo != null) {
-                    val centerNorm = ((itemInfo.offset + itemInfo.size * 0.5f) / vpHeight.toFloat()).coerceIn(0f, 1f)
                     sin(centerNorm * PI.toFloat()) * maxPullDp
                 } else {
                     0f
                 }
+                val barrelScale = (1f - radialDist * 0.14f).coerceIn(0.82f, 1f)
+                val barrelRotX = ((centerNorm - 0.5f) * -28f).coerceIn(-22f, 22f)
+                val barrelRotY = (if (leftHanded) -radialDist else radialDist) * 11f
+                val barrelAlpha = (1f - radialDist * 0.30f).coerceIn(0.62f, 1f)
                 val startPad = if (leftHanded) 8.dp else arcPull.dp
                 val endPad = if (leftHanded) arcPull.dp else 8.dp
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = startPad, end = endPad),
+                        .padding(start = startPad, end = endPad)
+                        .graphicsLayer {
+                            cameraDistance = 14f * density
+                            rotationX = barrelRotX
+                            rotationY = barrelRotY
+                            scaleX = barrelScale
+                            scaleY = barrelScale
+                            alpha = barrelAlpha
+                        },
                 ) {
                     SpatialAppCapsule(
                         entry = app,
@@ -703,6 +862,7 @@ private fun RadialThumbWheelDrawerContent(
                         glassOpacity = cfg.glassOpacity,
                         showLabel = true,
                         compactPill = false,
+                        baseRotationY = if (leftHanded) -6f else 6f,
                         onLaunchWithBounds = { a, _, _ -> onLaunchApp(a) },
                         onGravitySnap = { a, _ -> onLongPress(a) },
                         modifier = Modifier.fillMaxWidth(),
@@ -720,7 +880,7 @@ private fun RadialThumbWheelDrawerContent(
                 .padding(18.dp),
         ) {
             Text(
-                text = "THUMB ARC",
+                text = "3D WHEEL",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, letterSpacing = 1.sp),
                 color = palette.accent,
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -741,18 +901,28 @@ private fun TypographicGlassDrawerContent(
 ) {
     val palette = LocalOrbPalette.current
     val cfg = state.config
+    val density = LocalDensity.current.density
+    val layoutInfo by remember { derivedStateOf { listState.layoutInfo } }
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxSize()
             .testTag("drawer_typographic_glass"),
     ) {
-        items(apps, key = { it.packageName }) { app ->
+        itemsIndexed(apps, key = { _, app -> app.packageName }) { index, app ->
             val shielded = state.focusGuardActive && cfg.focusShieldEnabled && app.isDistracting
             val unread = state.badgeCounts[app.packageName] ?: 0
             val locked = app.packageName in lockedPackages
+            val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+            val vpHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+            val centerNorm = if (itemInfo != null) {
+                ((itemInfo.offset + itemInfo.size * 0.5f) / vpHeight.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0.5f
+            }
+            val edgeDist = kotlin.math.abs(centerNorm - 0.5f) * 2f
 
             SpecularGlassSurface(
                 shape = RoundedCornerShape(18.dp),
@@ -761,6 +931,14 @@ private fun TypographicGlassDrawerContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
+                    .graphicsLayer {
+                        cameraDistance = 14f * density
+                        rotationX = ((centerNorm - 0.5f) * -18f).coerceIn(-14f, 14f)
+                        val s = (1f - edgeDist * 0.08f).coerceIn(0.88f, 1f)
+                        scaleX = s
+                        scaleY = s
+                        alpha = (1f - edgeDist * 0.22f).coerceIn(0.70f, 1f)
+                    }
                     .alpha(if (shielded) 0.45f else 1f)
                     .clip(RoundedCornerShape(18.dp))
                     .combinedClickable(
@@ -896,7 +1074,7 @@ private fun DrawerSearchBar(
         value = query,
         onValueChange = onQueryChange,
         singleLine = true,
-        placeholder = { Text("Search apps, commands, or vault phrase…", color = TextMuted) },
+        placeholder = { Text("Search apps, Android/PC Agent, or Private Space…", color = TextMuted) },
         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.accent) },
         trailingIcon = {
             Row(verticalAlignment = Alignment.CenterVertically) {

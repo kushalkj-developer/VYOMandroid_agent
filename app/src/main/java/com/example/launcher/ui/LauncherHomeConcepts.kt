@@ -30,6 +30,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -61,6 +63,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +78,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -123,6 +127,7 @@ data class LauncherHomeCallbacks(
     val onSelectConstellation: (LauncherConstellation) -> Unit = {},
     val onToggleAutoConstellation: () -> Unit = {},
     val onReplyNotification: (key: String, replyText: String) -> Unit = { _, _ -> },
+    val onCyclePhysicsMode: () -> Unit = {},
 )
 
 @Composable
@@ -166,6 +171,7 @@ fun OrbitalGravityDeckLayout(
                 batteryPct = batteryPct,
                 focusActive = state.focusGuardActive,
                 focusRemainingText = focusRemainingText,
+                tilt = tilt,
                 modifier = Modifier.padding(top = 4.dp),
             )
 
@@ -174,9 +180,10 @@ fun OrbitalGravityDeckLayout(
                 shape = CircleShape,
                 color = CardDark.copy(alpha = 0.78f),
                 border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
-                shadowElevation = 4.dp,
+                shadowElevation = 6.dp,
                 modifier = Modifier
                     .padding(top = 4.dp)
+                    .spatial3DDepth(tilt = tilt, depthLayer = 0.7f, maxTiltDeg = 6f, parallaxDp = 5f)
                     .clip(CircleShape)
                     .clickable { showConstellationDialog = true }
                     .testTag("launcher_constellation_pill"),
@@ -200,7 +207,7 @@ fun OrbitalGravityDeckLayout(
             }
         }
 
-        // Middle dynamic orbit loop around the center 3D VYOM Orb
+        // Middle dynamic 3D orbit loop around the center 3D VYOM Orb
         OrbitalAppLoopStage(
             apps = state.orbitApps,
             tilt = tilt,
@@ -210,6 +217,7 @@ fun OrbitalGravityDeckLayout(
             onOrbitFullNotice = callbacks.onOrbitFullNotice,
             onRemoveFromOrbit = callbacks.onRemoveFromOrbit,
             onReorderOrbit = callbacks.onReorderOrbit,
+            onCyclePhysicsMode = callbacks.onCyclePhysicsMode,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -289,11 +297,14 @@ fun OrbitalGravityDeckLayout(
             }
         }
 
-        // Frosted Horizon Dock (unchanged layout, includes VYOM app shortcut & All Apps drawer)
+        // Frosted Horizon Dock in 3D foreground layer
         SpecularGlassSurface(
             shape = RoundedCornerShape(26.dp),
             glassOpacity = cfg.glassOpacity,
-            modifier = Modifier.fillMaxWidth(),
+            tilt = tilt,
+            modifier = Modifier
+                .fillMaxWidth()
+                .spatial3DDepth(tilt = tilt, depthLayer = 0.75f, maxTiltDeg = 7f, parallaxDp = 7f),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -459,9 +470,17 @@ fun NeuralBladeHudLayout(
             SpecularGlassSurface(
                 shape = RoundedCornerShape(22.dp),
                 glassOpacity = cfg.glassOpacity,
+                tilt = tilt,
                 modifier = Modifier
                     .width(66.dp)
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .spatial3DDepth(
+                        tilt = tilt,
+                        depthLayer = 0.85f,
+                        maxTiltDeg = 10f,
+                        parallaxDp = 7f,
+                        baseRotationY = if (leftHanded) -12f else 12f,
+                    ),
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Millimeter precision ruler ticks
@@ -550,29 +569,48 @@ fun NeuralBladeHudLayout(
                     batteryPct = -1,
                     focusActive = state.focusGuardActive,
                     focusRemainingText = focusRemainingText,
+                    tilt = tilt,
                     modifier = Modifier.align(if (leftHanded) Alignment.Start else Alignment.End),
                 )
 
+                val bladeListState = rememberLazyListState()
+                val bladeLayoutInfo by remember { derivedStateOf { bladeListState.layoutInfo } }
+
                 LazyColumn(
+                    state = bladeListState,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(vertical = 8.dp),
                 ) {
-                    items(blades, key = { it.packageName }) { app ->
-                        val idx = blades.indexOf(app)
+                    itemsIndexed(blades, key = { _, app -> app.packageName }) { idx, app ->
                         val stagger = ((idx % 3) * 8).dp
+                        val itemInfo = bladeLayoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
+                        val vpH = (bladeLayoutInfo.viewportEndOffset - bladeLayoutInfo.viewportStartOffset).coerceAtLeast(1)
+                        val relY = if (itemInfo != null) {
+                            (((itemInfo.offset + itemInfo.size * 0.5f) / vpH.toFloat()) - 0.5f).coerceIn(-1f, 1f)
+                        } else {
+                            0f
+                        }
                         OrbitalCapsuleCell(
                             app = app,
                             state = state,
                             lockedPackages = lockedPackages,
                             compact = false,
-                            angledTiltDeg = if (leftHanded) 1.4f else -1.4f,
+                            angledTiltDeg = if (leftHanded) 1.5f else -1.5f,
+                            baseRotationY = (if (leftHanded) 10f else -10f) + relY * 4f,
+                            tilt = tilt,
                             callbacks = callbacks,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = if (leftHanded) 0.dp else stagger, end = if (leftHanded) stagger else 0.dp),
+                                .padding(start = if (leftHanded) 0.dp else stagger, end = if (leftHanded) stagger else 0.dp)
+                                .graphicsLayer {
+                                    rotationX = (-relY * 14f).coerceIn(-18f, 18f)
+                                    val s = (1f - abs(relY) * 0.08f).coerceIn(0.88f, 1f)
+                                    scaleX = s
+                                    scaleY = s
+                                },
                         )
                     }
                 }
@@ -719,10 +757,11 @@ fun ChronoHorizonStreamLayout(
                     batteryPct = batteryPct,
                     focusActive = state.focusGuardActive,
                     focusRemainingText = focusRemainingText,
+                    tilt = tilt,
                 )
             }
 
-            // Horizon Hero Orb + Context Cards
+            // Horizon Hero Orb + 3D Tilted Context Cards
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -740,9 +779,11 @@ fun ChronoHorizonStreamLayout(
                     SpecularGlassSurface(
                         shape = RoundedCornerShape(18.dp),
                         glassOpacity = cfg.glassOpacity,
+                        tilt = tilt,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
+                            .spatial3DDepth(tilt = tilt, depthLayer = 0.8f, maxTiltDeg = 9f, parallaxDp = 8f, baseRotationY = -6f)
                             .clip(RoundedCornerShape(18.dp))
                             .clickable(onClick = callbacks.onOpenStudyGuard),
                     ) {
@@ -770,9 +811,11 @@ fun ChronoHorizonStreamLayout(
                     SpecularGlassSurface(
                         shape = RoundedCornerShape(18.dp),
                         glassOpacity = cfg.glassOpacity,
+                        tilt = tilt,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
+                            .spatial3DDepth(tilt = tilt, depthLayer = 0.65f, maxTiltDeg = 9f, parallaxDp = 6f, baseRotationY = -4f)
                             .clip(RoundedCornerShape(18.dp))
                             .clickable(onClick = callbacks.onOpenWidgetsSheet),
                     ) {
@@ -792,21 +835,42 @@ fun ChronoHorizonStreamLayout(
                 }
             }
 
-            // Circadian Routine Stream
+            // 3D Perspective Circadian Routine Carousel Stream
+            val streamRowState = rememberLazyListState()
+            val streamLayoutInfo by remember { derivedStateOf { streamRowState.layoutInfo } }
+            val densityVal = LocalDensity.current.density
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "RIGHT NOW STREAM",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, letterSpacing = 1.4.sp),
                     color = palette.accent,
                 )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(streamApps, key = { it.packageName }) { app ->
+                LazyRow(
+                    state = streamRowState,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    itemsIndexed(streamApps, key = { _, app -> app.packageName }) { idx, app ->
+                        val itemInfo = streamLayoutInfo.visibleItemsInfo.firstOrNull { it.index == idx }
+                        val vpW = (streamLayoutInfo.viewportEndOffset - streamLayoutInfo.viewportStartOffset).coerceAtLeast(1)
+                        val relX = if (itemInfo != null) {
+                            (((itemInfo.offset + itemInfo.size * 0.5f) / vpW.toFloat()) - 0.5f) * 2f
+                        } else {
+                            0f
+                        }
                         OrbitalCapsuleCell(
                             app = app,
                             state = state,
                             lockedPackages = lockedPackages,
                             compact = false,
+                            tilt = tilt,
                             callbacks = callbacks,
+                            modifier = Modifier.graphicsLayer {
+                                cameraDistance = 14f * densityVal
+                                rotationY = (-relX * 20f).coerceIn(-26f, 26f)
+                                val s = (1f - abs(relX) * 0.12f).coerceIn(0.84f, 1.04f)
+                                scaleX = s
+                                scaleY = s
+                            },
                         )
                     }
                 }
@@ -843,7 +907,11 @@ fun ZenithMonolithLayout(
         SpecularGlassSurface(
             shape = RoundedCornerShape(30.dp),
             glassOpacity = (cfg.glassOpacity + 0.12f).coerceAtMost(0.94f),
-            modifier = Modifier.fillMaxWidth(),
+            highlighted = true,
+            tilt = tilt,
+            modifier = Modifier
+                .fillMaxWidth()
+                .spatial3DDepth(tilt = tilt, depthLayer = 1.0f, maxTiltDeg = 12f, parallaxDp = 11f),
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -857,6 +925,7 @@ fun ZenithMonolithLayout(
                     batteryPct = batteryPct,
                     focusActive = state.focusGuardActive,
                     focusRemainingText = focusRemainingText,
+                    tilt = tilt,
                 )
 
                 Surface(
@@ -882,16 +951,20 @@ fun ZenithMonolithLayout(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            focusedApps.chunked(2).forEach { pair ->
+            focusedApps.chunked(2).forEachIndexed { rowIdx, pair ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    pair.forEach { app ->
+                    pair.forEachIndexed { colIdx, app ->
                         OrbitalCapsuleCell(
                             app = app,
                             state = state,
                             lockedPackages = lockedPackages,
                             compact = false,
+                            baseRotationY = if (colIdx == 0) 5f else -5f,
+                            tilt = tilt,
                             callbacks = callbacks,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .spatial3DDepth(tilt = tilt, depthLayer = 0.55f + rowIdx * 0.1f, maxTiltDeg = 7f, parallaxDp = 6f),
                         )
                     }
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -976,13 +1049,18 @@ fun TesseractSpatialVaultLayout(
                 .fillMaxSize()
                 .graphicsLayer {
                     val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                    cameraDistance = 16f * density
-                    rotationY = (pageOffset * -22f).coerceIn(-30f, 30f)
-                    val s = (1f - abs(pageOffset) * 0.09f).coerceIn(0.84f, 1f)
+                    cameraDistance = 12f * density
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = if (pageOffset > 0f) 0f else 1f,
+                        pivotFractionY = 0.5f,
+                    )
+                    rotationY = (pageOffset * -64f).coerceIn(-85f, 85f)
+                    val s = (1f - abs(pageOffset) * 0.10f).coerceIn(0.84f, 1f)
                     scaleX = s
                     scaleY = s
                     alpha = (1f - abs(pageOffset) * 0.35f).coerceIn(0.45f, 1f)
                 }
+                .spatial3DDepth(tilt = tilt, depthLayer = 0.55f, maxTiltDeg = 7f, parallaxDp = 6f)
                 .padding(horizontal = 16.dp, vertical = 6.dp)
 
             when (page) {
@@ -1110,15 +1188,15 @@ fun TesseractSpatialVaultLayout(
                         )
                         SpatialSecurityTile(
                             icon = Icons.Rounded.Lock,
-                            title = "Hidden Apps Vault (${state.hiddenApps.size})",
-                            subtitle = "Protected by Hide Lock PIN / Biometric",
+                            title = "Private Space · Apps (${state.hiddenApps.size})",
+                            subtitle = "Hidden apps, APK sharing & biometric lock",
                             onClick = callbacks.onOpenVault,
                             glassOpacity = cfg.glassOpacity,
                         )
                         SpatialSecurityTile(
                             icon = Icons.Rounded.FolderOpen,
-                            title = "Encrypted Private File Vault",
-                            subtitle = "AES-256-GCM encrypted photos, videos & documents",
+                            title = "Private Space · Media, Files & Notes",
+                            subtitle = "AES-256-GCM encrypted vault with zero-permission share",
                             onClick = callbacks.onOpenFileVault,
                             glassOpacity = cfg.glassOpacity,
                         )
@@ -1197,9 +1275,11 @@ private fun SpatialSecurityTile(
 fun ClassicGridLayout(
     state: LauncherUiState,
     callbacks: LauncherHomeCallbacks,
+    tilt: Pair<Float, Float> = 0f to 0f,
 ) {
     val palette = LocalOrbPalette.current
     val cfg = state.config
+    val density = LocalDensity.current.density
     val perPage = (cfg.gridColumns * cfg.gridRows).coerceAtLeast(12)
     val itemsPool = remember(state.visibleApps, state.pinnedApps) {
         val pinned = state.pinnedApps
@@ -1230,7 +1310,18 @@ fun ClassicGridLayout(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(vertical = 8.dp),
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                        cameraDistance = 14f * density
+                        rotationY = (pageOffset * -28f).coerceIn(-45f, 45f)
+                        val s = (1f - abs(pageOffset) * 0.10f).coerceIn(0.84f, 1f)
+                        scaleX = s
+                        scaleY = s
+                        alpha = (1f - abs(pageOffset) * 0.35f).coerceIn(0.4f, 1f)
+                    }
+                    .spatial3DDepth(tilt = tilt, depthLayer = 0.45f, maxTiltDeg = 6f, parallaxDp = 5f),
             ) {
                 items(combinedFolders, key = { "folder_${it.id}" }) { folder ->
                     LauncherFolderTile(
@@ -1277,7 +1368,10 @@ fun ClassicGridLayout(
         SpecularGlassSurface(
             shape = RoundedCornerShape(24.dp),
             glassOpacity = cfg.glassOpacity,
-            modifier = Modifier.fillMaxWidth(),
+            tilt = tilt,
+            modifier = Modifier
+                .fillMaxWidth()
+                .spatial3DDepth(tilt = tilt, depthLayer = 0.7f, maxTiltDeg = 7f, parallaxDp = 6f),
         ) {
             Row(
                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1318,6 +1412,8 @@ private fun OrbitalCapsuleCell(
     lockedPackages: Set<String>,
     compact: Boolean,
     angledTiltDeg: Float = 0f,
+    baseRotationY: Float = 0f,
+    tilt: Pair<Float, Float> = 0f to 0f,
     callbacks: LauncherHomeCallbacks,
     modifier: Modifier = Modifier,
 ) {
@@ -1335,6 +1431,8 @@ private fun OrbitalCapsuleCell(
         showLabel = cfg.showLabels,
         compactPill = compact,
         angledTiltDeg = angledTiltDeg,
+        baseRotationY = baseRotationY,
+        tilt = tilt,
         onLaunchWithBounds = callbacks.onLaunchWithBounds,
         onGravitySnap = callbacks.onGravitySnap,
         modifier = modifier,

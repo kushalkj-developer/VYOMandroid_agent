@@ -16,9 +16,6 @@ import com.example.admin.JarvisDeviceAdminManager
 import com.example.admin.ProtectedCommandAction
 import com.example.accessibility.ZioGestureAccessibilityService
 import com.example.launcher.security.VyomSecurityVault
-import com.example.launcher.theme.PseudoOsConfig
-import com.example.launcher.theme.PseudoOsId
-import com.example.launcher.theme.PseudoOsVariant
 import com.example.system.CapturedNotification
 import com.example.system.FocusGuardEngine
 import com.example.system.NotificationFeedStore
@@ -762,7 +759,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         it
                     }
                 },
-                statusMessage = if (hidden) "Moved to Hidden Vault" else "Restored from Hidden Vault",
+                statusMessage = if (hidden) "Moved to Private Space" else "Restored to App Drawer",
             )
         }
         persistAsync { ctx ->
@@ -874,8 +871,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             context = context,
             action = ProtectedCommandAction.WIPE_MEMORY_VAULT,
             config = guardCfg,
-            reasonTitle = "Unlock Hidden Vault",
-            subtitle = "Verify identity to view hidden apps & files",
+            reasonTitle = "Unlock Private Space",
+            subtitle = "Verify identity to access apps, media, files & notes",
             onAuthorized = {
                 VyomSecurityVault.markVaultUnlocked()
                 _uiState.update { it.copy(vaultUnlocked = true) }
@@ -1014,6 +1011,51 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         updateConfig { it.copy(notificationSparksEnabled = enabled) }
     }
 
+    fun setBackdropAtmosphere(mode: BackdropAtmosphereMode) {
+        updateConfig { it.copy(backdropAtmosphere = mode) }
+        showStatus("Atmosphere: ${mode.displayName}")
+    }
+
+    fun setSpacetimeWarpEnabled(enabled: Boolean) {
+        updateConfig { it.copy(spacetimeWarpEnabled = enabled) }
+    }
+
+    fun setNotificationCometsEnabled(enabled: Boolean) {
+        updateConfig { it.copy(notificationCometsEnabled = enabled) }
+    }
+
+    fun setFocusDomeEnabled(enabled: Boolean) {
+        updateConfig { it.copy(focusDomeEnabled = enabled) }
+    }
+
+    fun setAiContextDockEnabled(enabled: Boolean) {
+        updateConfig { it.copy(aiContextDockEnabled = enabled) }
+    }
+
+    fun setDrawerSortOrder(order: DrawerSortOrder) {
+        updateConfig { it.copy(drawerSortOrder = order) }
+        showStatus("App Drawer sorted by ${order.displayName}")
+    }
+
+    fun sendToPcCommand(context: Context, rawQueryOrApp: String, asAppLaunch: Boolean = false) {
+        val clean = rawQueryOrApp.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            showStatus(if (asAppLaunch) "Sending \"$clean\" to PC VYOM…" else "Running on PC VYOM…")
+            val resp = if (asAppLaunch) {
+                VyomLauncherAgentBridge.openAppOnPc(context, clean)
+            } else {
+                VyomLauncherAgentBridge.runPcQueryOrAgent(context, clean)
+            }
+            showStatus(resp.summary.ifBlank { if (resp.ok) "Executed on PC." else "PC Hub request failed." })
+        }
+    }
+
+    fun dismissNotification(notificationKey: String) {
+        if (notificationKey.isBlank()) return
+        NotificationFeedStore.removeByKey(notificationKey)
+    }
+
     fun replyToNotification(context: Context, notificationKey: String, replyText: String): Boolean {
         val clean = replyText.trim()
         if (clean.isEmpty()) return false
@@ -1025,39 +1067,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             showStatus("Failed to send quick reply.")
         }
         return ok
-    }
-
-    fun updatePseudoOsConfig(transform: (PseudoOsConfig) -> PseudoOsConfig) {
-        updateConfig { cur ->
-            val nextOs = transform(cur.pseudoOsConfig)
-            val syncedPack = if (nextOs.iconPackPackage != cur.pseudoOsConfig.iconPackPackage) {
-                nextOs.iconPackPackage
-            } else {
-                cur.selectedIconPackPackage
-            }
-            cur.copy(
-                pseudoOsConfig = nextOs,
-                selectedIconPackPackage = syncedPack,
-            )
-        }
-    }
-
-    fun selectPseudoOs(osId: PseudoOsId) {
-        updatePseudoOsConfig { it.copy(activeOs = osId) }
-        showStatus("Theme switched to ${osId.displayName}")
-    }
-
-    fun selectPseudoOsVariant(variant: PseudoOsVariant) {
-        updatePseudoOsConfig { it.copy(variantId = variant.id) }
-    }
-
-    fun setPseudoOsIconPack(packageName: String) {
-        updateConfig { cur ->
-            cur.copy(
-                selectedIconPackPackage = packageName,
-                pseudoOsConfig = cur.pseudoOsConfig.copy(iconPackPackage = packageName),
-            )
-        }
     }
 
     fun buildOpenSelfSettingsIntent(context: Context): Intent =

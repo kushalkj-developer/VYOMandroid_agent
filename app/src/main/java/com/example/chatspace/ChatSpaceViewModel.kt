@@ -18,6 +18,8 @@ import com.example.chatspace.data.ChatSpaceStore
 import com.example.chatspace.extras.ChatExtrasStore
 import com.example.chatspace.extras.ChatTaskNotifier
 import com.example.chatspace.extras.SavedPromptItem
+import com.example.chatspace.editor.CodeEditorState
+import com.example.chatspace.editor.CodeWorkspaceManager
 import com.example.chatspace.media.ComposerMediaMode
 import com.example.chatspace.media.ImageGenerationClient
 import com.example.chatspace.media.MediaApiFormat
@@ -41,6 +43,7 @@ import com.example.chatspace.model.ChatKeystoreCrypto
 import com.example.chatspace.model.ChatMessage
 import com.example.chatspace.model.ChatMode
 import com.example.chatspace.model.ChatRole
+import com.example.chatspace.model.ChatSpaceSection
 import com.example.chatspace.model.ChatThread
 import com.example.chatspace.model.ChatWorkspace
 import com.example.chatspace.model.DiffResolution
@@ -135,6 +138,8 @@ data class ChatSpaceUiState(
     val videoAspectRatio: String = "16:9",
     val videoDurationSeconds: Int = 8,
     val videoJobProgress: VideoJobProgress = VideoJobProgress(),
+    val activeSection: ChatSpaceSection = ChatSpaceSection.CHATS,
+    val codeEditorState: CodeEditorState = CodeEditorState(),
 ) {
     val imageModelOptions: List<MediaModelOption>
         get() = MediaModelResolver.buildImageOptions(mediaProfiles, providers)
@@ -262,9 +267,265 @@ class ChatSpaceViewModel(
     }
 
     fun setShowTerminalTab(show: Boolean) {
-        _uiState.update { it.copy(showTerminalTab = show) }
+        _uiState.update {
+            it.copy(
+                showTerminalTab = show,
+                activeSection = if (show) ChatSpaceSection.CODE else ChatSpaceSection.CHATS,
+                codeEditorState = it.codeEditorState.copy(showBottomTerminal = show),
+            )
+        }
         if (show && _uiState.value.runtimeTools.isEmpty()) {
             refreshRuntimeProbe()
+        }
+    }
+
+    fun selectChatSpaceSection(section: ChatSpaceSection) {
+        _uiState.update { state ->
+            val mediaMode = when (section) {
+                ChatSpaceSection.IMAGE_STUDIO -> ComposerMediaMode.IMAGE
+                ChatSpaceSection.VIDEO_STUDIO -> ComposerMediaMode.VIDEO
+                else -> ComposerMediaMode.TEXT
+            }
+            state.copy(
+                activeSection = section,
+                showTerminalTab = section == ChatSpaceSection.CODE && state.codeEditorState.showBottomTerminal,
+                composerMediaMode = mediaMode,
+                errorBanner = null,
+            )
+        }
+        if (section == ChatSpaceSection.CODE) {
+            refreshCodeWorkspaceTree()
+            if (_uiState.value.runtimeTools.isEmpty()) {
+                refreshRuntimeProbe()
+            }
+        }
+    }
+
+    fun toggleCodeExplorer() {
+        _uiState.update {
+            it.copy(codeEditorState = it.codeEditorState.copy(showExplorer = !it.codeEditorState.showExplorer))
+        }
+    }
+
+    fun setCodeBottomTerminalVisible(visible: Boolean) {
+        _uiState.update {
+            it.copy(
+                codeEditorState = it.codeEditorState.copy(showBottomTerminal = visible),
+                showTerminalTab = visible && it.activeSection == ChatSpaceSection.CODE,
+            )
+        }
+        if (visible && _uiState.value.runtimeTools.isEmpty()) {
+            refreshRuntimeProbe()
+        }
+    }
+
+    fun setCodeCodingAgentSheetVisible(visible: Boolean) {
+        _uiState.update {
+            it.copy(codeEditorState = it.codeEditorState.copy(showCodingAgentSheet = visible))
+        }
+    }
+
+    fun refreshCodeWorkspaceTree() {
+        val wsRoot = resolveActiveWorkspaceDir()
+        viewModelScope.launch(Dispatchers.IO) {
+            val nodes = CodeWorkspaceManager.loadTree(wsRoot)
+            _uiState.update {
+                it.copy(codeEditorState = it.codeEditorState.copy(treeNodes = nodes))
+            }
+        }
+    }
+
+    fun openFileInEditor(relativePath: String) {
+        val clean = relativePath.trim().removePrefix("/")
+        val existing = _uiState.value.codeEditorState.openTabs.firstOrNull { it.relativePath == clean }
+        if (existing != null) {
+            _uiState.update {
+                it.copy(codeEditorState = it.codeEditorState.copy(activeTabPath = existing.relativePath))
+            }
+            return
+        }
+        val wsRoot = resolveActiveWorkspaceDir()
+        viewModelScope.launch(Dispatchers.IO) {
+            CodeWorkspaceManager.readFile(wsRoot, clean)
+                .onSuccess { tab ->
+                    _uiState.update { st ->
+                        val ed = st.codeEditorState
+                        val updatedTabs = ed.openTabs.filterNot { it.relativePath == tab.relativePath } + tab
+                        st.copy(
+                            codeEditorState = ed.copy(
+                                openTabs = updatedTabs,
+                                activeTabPath = tab.relativePath,
+                                statusMessage = null,
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorBanner = err.message ?: "Could not open $clean")
+                    }
+                }
+        }
+    }
+
+    fun selectEditorTab(relativePath: String) {
+        _uiState.update {
+            it.copy(codeEditorState = it.codeEditorState.copy(activeTabPath = relativePath))
+        }
+    }
+
+    fun closeEditorTab(relativePath: String) {
+        _uiState.update { st ->
+            val ed = st.codeEditorState
+            val remaining = ed.openTabs.filterNot { it.relativePath == relativePath }
+            val nextActive = if (ed.activeTabPath == relativePath) remaining.lastOrNull()?.relativePath else ed.activeTabPath
+            st.copy(codeEditorState = ed.copy(openTabs = remaining, activeTabPath = nextActive))
+        }
+    }
+
+    fun updateActiveEditorDraft(newContent: String) {
+        _uiState.update { st ->
+            val ed = st.codeEditorState
+            val activePath = ed.activeTab?.relativePath ?: return@update st
+            st.copy(
+                codeEditorState = ed.copy(
+                    openTabs = ed.openTabs.map { tab ->
+                        if (tab.relativePath == activePath) tab.copy(draftContent = newContent) else tab
+                    },
+                ),
+            )
+        }
+    }
+
+    fun saveActiveEditorFile() {
+        val activeTab = _uiState.value.codeEditorState.activeTab ?: return
+        val wsRoot = resolveActiveWorkspaceDir()
+        viewModelScope.launch(Dispatchers.IO) {
+            CodeWorkspaceManager.saveFile(wsRoot, activeTab.relativePath, activeTab.draftContent)
+                .onSuccess { savedTab ->
+                    val nodes = CodeWorkspaceManager.loadTree(wsRoot)
+                    _uiState.update { st ->
+                        val ed = st.codeEditorState
+                        st.copy(
+                            codeEditorState = ed.copy(
+                                treeNodes = nodes,
+                                openTabs = ed.openTabs.map { if (it.relativePath == savedTab.relativePath) savedTab else it },
+                                statusMessage = "Saved ${savedTab.displayName}",
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorBanner = err.message ?: "Save failed.") }
+                }
+        }
+    }
+
+    fun revertActiveEditorFile() {
+        _uiState.update { st ->
+            val ed = st.codeEditorState
+            val activePath = ed.activeTab?.relativePath ?: return@update st
+            st.copy(
+                codeEditorState = ed.copy(
+                    openTabs = ed.openTabs.map { tab ->
+                        if (tab.relativePath == activePath) tab.copy(draftContent = tab.savedContent) else tab
+                    },
+                    statusMessage = "Reverted unsaved changes",
+                ),
+            )
+        }
+    }
+
+    fun createWorkspaceFile(relativePath: String, initialContent: String = "") {
+        val clean = relativePath.trim().removePrefix("/")
+        if (clean.isEmpty()) return
+        val wsRoot = resolveActiveWorkspaceDir()
+        viewModelScope.launch(Dispatchers.IO) {
+            CodeWorkspaceManager.createFile(wsRoot, clean, initialContent)
+                .onSuccess { newTab ->
+                    val nodes = CodeWorkspaceManager.loadTree(wsRoot)
+                    _uiState.update { st ->
+                        val ed = st.codeEditorState
+                        val tabs = ed.openTabs.filterNot { it.relativePath == newTab.relativePath } + newTab
+                        st.copy(
+                            codeEditorState = ed.copy(
+                                treeNodes = nodes,
+                                openTabs = tabs,
+                                activeTabPath = newTab.relativePath,
+                                statusMessage = "Created ${newTab.displayName}",
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorBanner = err.message ?: "Could not create file.") }
+                }
+        }
+    }
+
+    fun deleteWorkspaceFile(relativePath: String) {
+        val wsRoot = resolveActiveWorkspaceDir()
+        viewModelScope.launch(Dispatchers.IO) {
+            CodeWorkspaceManager.deleteFile(wsRoot, relativePath)
+                .onSuccess {
+                    val nodes = CodeWorkspaceManager.loadTree(wsRoot)
+                    _uiState.update { st ->
+                        val ed = st.codeEditorState
+                        val remaining = ed.openTabs.filterNot { it.relativePath == relativePath }
+                        val nextActive = if (ed.activeTabPath == relativePath) remaining.lastOrNull()?.relativePath else ed.activeTabPath
+                        st.copy(
+                            codeEditorState = ed.copy(
+                                treeNodes = nodes,
+                                openTabs = remaining,
+                                activeTabPath = nextActive,
+                                statusMessage = "Deleted $relativePath",
+                            ),
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorBanner = err.message ?: "Delete failed.") }
+                }
+        }
+    }
+
+    fun sendCodeAgentPrompt(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        if (_uiState.value.activeMode == ChatMode.CHAT) {
+            _uiState.update { it.copy(activeMode = ChatMode.AGENT) }
+        }
+        val activeFile = _uiState.value.codeEditorState.activeTab
+        val fullPrompt = if (activeFile != null) {
+            "Active editor file: `${activeFile.relativePath}` (${activeFile.language.label})\n\n$clean"
+        } else {
+            clean
+        }
+        sendMessage(overridePrompt = fullPrompt)
+    }
+
+    private fun syncEditorAfterWorkspaceMutation(workspaceRoot: File, relPath: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val nodes = CodeWorkspaceManager.loadTree(workspaceRoot)
+            val reopened = relPath?.takeIf { it.isNotBlank() }?.let { path ->
+                CodeWorkspaceManager.readFile(workspaceRoot, path).getOrNull()
+            }
+            _uiState.update { st ->
+                val ed = st.codeEditorState
+                val nextTabs = if (reopened != null) {
+                    val filtered = ed.openTabs.filterNot { it.relativePath == reopened.relativePath }
+                    filtered + reopened
+                } else {
+                    ed.openTabs
+                }
+                st.copy(
+                    codeEditorState = ed.copy(
+                        treeNodes = nodes,
+                        openTabs = nextTabs,
+                        activeTabPath = reopened?.relativePath ?: ed.activeTabPath,
+                    ),
+                )
+            }
         }
     }
 
@@ -610,6 +871,12 @@ class ChatSpaceViewModel(
             val vidRatio = mediaProfilesStore.getVideoAspectRatio()
             val vidDuration = mediaProfilesStore.getVideoDurationSeconds()
 
+            val initialWsRoot = File(
+                workspaces.firstOrNull { it.id == selectedWorkspaceId }?.rootPath?.takeIf { it.isNotBlank() }
+                    ?: File(getApplication<Application>().filesDir, "vyom_workspaces/default").absolutePath,
+            ).apply { mkdirs() }
+            val initialTree = CodeWorkspaceManager.loadTree(initialWsRoot)
+
             _uiState.update {
                 it.copy(
                     workspaces = workspaces,
@@ -629,6 +896,7 @@ class ChatSpaceViewModel(
                     selectedVideoModelKey = selVidKey,
                     videoAspectRatio = vidRatio,
                     videoDurationSeconds = vidDuration,
+                    codeEditorState = it.codeEditorState.copy(treeNodes = initialTree),
                 )
             }
 
@@ -671,7 +939,14 @@ class ChatSpaceViewModel(
     fun selectWorkspace(workspaceId: String) {
         store.setSelectedWorkspaceId(workspaceId)
         val mem = extrasStore.loadWorkspaceMemory(workspaceId)
-        _uiState.update { it.copy(selectedWorkspaceId = workspaceId, workspaceMemory = mem) }
+        _uiState.update {
+            it.copy(
+                selectedWorkspaceId = workspaceId,
+                workspaceMemory = mem,
+                codeEditorState = it.codeEditorState.copy(openTabs = emptyList(), activeTabPath = null),
+            )
+        }
+        refreshCodeWorkspaceTree()
     }
 
     fun createWorkspace(name: String) {
@@ -686,7 +961,15 @@ class ChatSpaceViewModel(
             rootPath = dir.absolutePath,
         )
         val updated = _uiState.value.workspaces + ws
-        _uiState.update { it.copy(workspaces = updated, selectedWorkspaceId = ws.id) }
+        _uiState.update {
+            it.copy(
+                workspaces = updated,
+                selectedWorkspaceId = ws.id,
+                workspaceMemory = "",
+                codeEditorState = it.codeEditorState.copy(openTabs = emptyList(), activeTabPath = null),
+            )
+        }
+        refreshCodeWorkspaceTree()
         viewModelScope.launch(Dispatchers.IO) {
             store.saveWorkspaces(updated)
             store.setSelectedWorkspaceId(ws.id)
@@ -1223,7 +1506,8 @@ class ChatSpaceViewModel(
 
     fun acceptFileDiff(threadId: String, messageId: String, diff: PendingFileDiff) {
         val ws = _uiState.value.selectedWorkspace ?: return
-        val res = toolExecutor.applyAcceptedDiff(File(ws.rootPath), diff)
+        val wsRoot = File(ws.rootPath)
+        val res = toolExecutor.applyAcceptedDiff(wsRoot, diff)
         res.onSuccess {
             patchMessage(threadId, messageId) { msg ->
                 msg.copy(
@@ -1234,6 +1518,7 @@ class ChatSpaceViewModel(
             }
             appendActionLog("write_file", diff.relativePath, "Accepted and written")
             _uiState.update { it.copy(statusBanner = "Applied edit to ${diff.relativePath}") }
+            syncEditorAfterWorkspaceMutation(wsRoot, diff.relativePath)
         }.onFailure { err ->
             _uiState.update { it.copy(errorBanner = "Failed to write ${diff.relativePath}: ${err.message}") }
         }
@@ -1252,7 +1537,8 @@ class ChatSpaceViewModel(
 
     fun undoFileDiff(threadId: String, messageId: String, diff: PendingFileDiff) {
         val ws = _uiState.value.selectedWorkspace ?: return
-        val res = toolExecutor.undoAcceptedDiff(File(ws.rootPath), diff)
+        val wsRoot = File(ws.rootPath)
+        val res = toolExecutor.undoAcceptedDiff(wsRoot, diff)
         res.onSuccess {
             patchMessage(threadId, messageId) { msg ->
                 msg.copy(
@@ -1263,6 +1549,7 @@ class ChatSpaceViewModel(
             }
             appendActionLog("undo_write", diff.relativePath, "Reverted to previous content")
             _uiState.update { it.copy(statusBanner = "Undid edit to ${diff.relativePath}") }
+            syncEditorAfterWorkspaceMutation(wsRoot, diff.relativePath)
         }.onFailure { err ->
             _uiState.update { it.copy(errorBanner = "Undo failed: ${err.message}") }
         }
@@ -1348,6 +1635,9 @@ class ChatSpaceViewModel(
             _uiState.update { it.copy(isStreaming = true) }
             val result = toolExecutor.execute(ctx.workspaceRoot, ctx.toolName, ctx.args)
             appendActionLog(ctx.toolName, ctx.summary, if (result.isError) "Error" else "Allowed once")
+            if (!result.isError && ctx.toolName.equals("delete_file", ignoreCase = true)) {
+                syncEditorAfterWorkspaceMutation(ctx.workspaceRoot, null)
+            }
             patchMessage(ctx.threadId, ctx.assistantMessageId) { msg ->
                 msg.copy(
                     timelineSteps = msg.timelineSteps + AgentTimelineStep(
@@ -2199,6 +2489,12 @@ class ChatSpaceViewModel(
 
             val execResult = toolExecutor.execute(workspaceRoot, toolCall.toolName, toolCall.args)
             appendActionLog(toolCall.toolName, targetStr, if (execResult.isError) "Error" else "Executed")
+            if (!execResult.isError && (toolCall.toolName.equals("read_file", ignoreCase = true) || toolCall.toolName.equals("write_file", ignoreCase = true))) {
+                val relTarget = toolCall.args.optString("path", "").trim().removePrefix("/")
+                if (relTarget.isNotBlank()) {
+                    syncEditorAfterWorkspaceMutation(workspaceRoot, relTarget)
+                }
+            }
             patchMessage(threadId, assistantMessageId) { msg ->
                 msg.copy(
                     inputTokens = msg.inputTokens + inTokens,

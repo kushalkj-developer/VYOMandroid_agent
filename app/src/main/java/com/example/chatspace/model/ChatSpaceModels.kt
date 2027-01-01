@@ -248,3 +248,12 @@ data class ChatGenerationRequest(
     val temperature: Double? = null,
     val maxOutputTokens: Int = 4096,
 )
+
+enum class ChatSpaceSection(val label: String) {
+    CHATS("Chats"),
+    PROJECTS("Projects"),
+    CODE("Code"),
+    IMAGE_STUDIO("Image Studio"),
+    VIDEO_STUDIO("Video Studio"),
+}
+

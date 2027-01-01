@@ -36,22 +36,26 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryStd
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,6 +70,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -74,6 +79,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -94,10 +100,11 @@ import com.example.launcher.LauncherGestureSlot
 import com.example.launcher.LauncherRepository
 import com.example.launcher.LauncherUiState
 import com.example.launcher.LauncherViewModel
+import com.example.launcher.OrbitPhysicsMode
+import com.example.launcher.VyomLauncherAgentBridge
+import com.example.launcher.security.PrivateSpaceTab
 import com.example.launcher.security.VyomSecurityVault
-import com.example.launcher.theme.PseudoOsId
-import com.example.launcher.theme.PseudoOsPalettes
-import com.example.launcher.theme.PseudoOsPlatformBridge
+import com.example.system.CapturedNotification
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.LocalOrbPalette
@@ -133,23 +140,22 @@ fun LauncherHomeScreen(
 
     var drawerVisible by remember { mutableStateOf(false) }
     var drawerAutoFocusSearch by remember { mutableStateOf(false) }
-    var showVaultDialog by remember { mutableStateOf(false) }
-    var showFileVaultDialog by remember { mutableStateOf(false) }
+    var showPrivateSpaceDialog by remember { mutableStateOf(false) }
+    var privateSpaceInitialTab by remember { mutableStateOf(PrivateSpaceTab.ALL) }
     var showWidgetsSheet by remember { mutableStateOf(false) }
     var showWallpaperSheet by remember { mutableStateOf(false) }
+    var showSpatialStudioSheet by remember { mutableStateOf(false) }
     var showOrbitPicker by remember { mutableStateOf(false) }
-    var showThemePicker by remember { mutableStateOf(false) }
-    var showControlCentre by remember { mutableStateOf(false) }
-    var showNotificationShade by remember { mutableStateOf(false) }
-    var showLockAod by remember { mutableStateOf(false) }
-    var showPowerSheet by remember { mutableStateOf(false) }
-    var showBootSplash by remember { mutableStateOf(false) }
     var appLockError by remember { mutableStateOf<String?>(null) }
     var openFolder by remember { mutableStateOf<LauncherFolder?>(null) }
     var renameTarget by remember { mutableStateOf<LauncherAppEntry?>(null) }
+    var shareTargetApp by remember { mutableStateOf<LauncherAppEntry?>(null) }
+    var selectedCometNotif by remember { mutableStateOf<CapturedNotification?>(null) }
+    var cometReplyDraft by remember { mutableStateOf("") }
 
-    val pseudoConfig = cfg.pseudoOsConfig
-    val pseudoPalette = remember(pseudoConfig) { PseudoOsPalettes.resolve(pseudoConfig) }
+    var touchSingularity by remember { mutableStateOf<Offset?>(null) }
+    var touchStrength by remember { mutableFloatStateOf(0f) }
+    var touchHeld by remember { mutableStateOf(false) }
 
     val wallpaperPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -170,6 +176,10 @@ fun LauncherHomeScreen(
     val vaultConfig by VyomSecurityVault.config.collectAsStateWithLifecycle()
     val gyroTilt by rememberLauncherGyroTilt(
         enabled = cfg.gyroDepthMultiplier > 0.05f && !drawerVisible,
+        strength = cfg.gyroDepthMultiplier,
+    )
+    val spatialTilt by rememberSpatialMotionTilt(
+        gyroTilt = gyroTilt,
         strength = cfg.gyroDepthMultiplier,
     )
 
@@ -210,56 +220,63 @@ fun LauncherHomeScreen(
         }
     }
 
-    val batteryInfo = remember(clockTick) { PseudoOsPlatformBridge.readBattery(context) }
-    val batteryPct = batteryInfo.percent
-    val isCharging = batteryInfo.isCharging
+    val batteryPct = remember(clockTick) { readBatteryPercent(context) }
     val timeText = remember(clockTick) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(clockTick)) }
     val dateText = remember(clockTick) { SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(Date(clockTick)) }
     val focusRemainingText = remember(state.focusRemainingSeconds) { formatRemaining(state.focusRemainingSeconds) }
 
+    LaunchedEffect(isResumed, touchHeld, touchStrength) {
+        if (!isResumed || touchHeld || touchStrength <= 0f) return@LaunchedEffect
+        var lastNanos = 0L
+        while (touchStrength > 0.01f && !touchHeld) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.06f)
+                    touchStrength = (touchStrength - dt * 1.65f).coerceAtLeast(0f)
+                    if (touchStrength <= 0.01f) touchSingularity = null
+                }
+                lastNanos = now
+            }
+        }
+    }
+
     BackHandler(
         enabled = drawerVisible ||
-            showVaultDialog ||
-            showFileVaultDialog ||
+            showPrivateSpaceDialog ||
+            shareTargetApp != null ||
             showWidgetsSheet ||
             showWallpaperSheet ||
+            showSpatialStudioSheet ||
             showOrbitPicker ||
-            showThemePicker ||
-            showControlCentre ||
-            showNotificationShade ||
-            showLockAod ||
-            showPowerSheet ||
-            showBootSplash ||
+            selectedCometNotif != null ||
             auraTargetApp != null ||
             openFolder != null ||
             state.pendingAppUnlock != null,
     ) {
         when {
-            showBootSplash -> showBootSplash = false
-            showPowerSheet -> showPowerSheet = false
-            showLockAod -> showLockAod = false
-            showControlCentre -> showControlCentre = false
-            showNotificationShade -> showNotificationShade = false
-            showThemePicker -> showThemePicker = false
             state.pendingAppUnlock != null -> {
                 appLockError = null
                 viewModel.cancelPendingAppUnlock()
             }
+            shareTargetApp != null -> shareTargetApp = null
+            selectedCometNotif != null -> selectedCometNotif = null
             auraTargetApp != null -> auraTargetApp = null
             showOrbitPicker -> showOrbitPicker = false
+            showSpatialStudioSheet -> showSpatialStudioSheet = false
             showWallpaperSheet -> showWallpaperSheet = false
             showWidgetsSheet -> showWidgetsSheet = false
             openFolder != null -> openFolder = null
-            showFileVaultDialog -> {
-                showFileVaultDialog = false
-                viewModel.lockVault()
-            }
-            showVaultDialog -> {
-                showVaultDialog = false
+            showPrivateSpaceDialog -> {
+                showPrivateSpaceDialog = false
                 viewModel.lockVault()
             }
             drawerVisible -> drawerVisible = false
         }
+    }
+
+    val openPrivateSpace: (PrivateSpaceTab) -> Unit = { tab ->
+        privateSpaceInitialTab = tab
+        showPrivateSpaceDialog = true
     }
 
     val runGesture: (LauncherGestureSlot) -> Unit = { slot ->
@@ -275,7 +292,7 @@ fun LauncherHomeScreen(
                 drawerVisible = true
             },
             onOpenVoiceOrb = onOpenVoiceOrb,
-            onOpenVault = { showVaultDialog = true },
+            onOpenVault = { openPrivateSpace(PrivateSpaceTab.ALL) },
             onOpenSettings = onOpenLauncherSettings,
             onOpenStudyGuard = onOpenStudyGuard,
             onOpenChatSpace = onOpenChatSpace,
@@ -287,6 +304,7 @@ fun LauncherHomeScreen(
     val latestHostView = rememberUpdatedState(hostView)
     val latestOnOpenVoiceOrb = rememberUpdatedState(onOpenVoiceOrb)
     val latestOnOpenSettings = rememberUpdatedState(onOpenLauncherSettings)
+    val latestConfig = rememberUpdatedState(cfg)
     val latestOnOpenStudyGuard = rememberUpdatedState(onOpenStudyGuard)
 
     val launchWithPortal: (LauncherAppEntry, Rect, Offset) -> Unit = remember {
@@ -320,8 +338,8 @@ fun LauncherHomeScreen(
             },
             onOpenFolder = { openFolder = it },
             onOpenStudyGuard = { latestOnOpenStudyGuard.value() },
-            onOpenVault = { showVaultDialog = true },
-            onOpenFileVault = { showFileVaultDialog = true },
+            onOpenVault = { openPrivateSpace(PrivateSpaceTab.ALL) },
+            onOpenFileVault = { openPrivateSpace(PrivateSpaceTab.FILES) },
             onOpenLauncherSettings = { latestOnOpenSettings.value() },
             onOpenWidgetsSheet = { showWidgetsSheet = true },
             onOpenOrbitPicker = { showOrbitPicker = true },
@@ -329,7 +347,13 @@ fun LauncherHomeScreen(
             onRemoveFromOrbit = viewModel::removeAppFromOrbit,
             onReorderOrbit = viewModel::reorderOrbitApp,
             onSelectConstellation = { viewModel.setActiveConstellation(it) },
-            onToggleAutoConstellation = { viewModel.setAutoConstellationEnabled(!cfg.autoConstellationEnabled) },
+            onToggleAutoConstellation = { viewModel.setAutoConstellationEnabled(!latestConfig.value.autoConstellationEnabled) },
+            onCyclePhysicsMode = {
+                val entries = OrbitPhysicsMode.entries
+                val current = latestConfig.value.orbitPhysicsMode
+                val next = entries[(entries.indexOf(current) + 1) % entries.size]
+                viewModel.setOrbitPhysicsMode(next)
+            },
             onReplyNotification = { key, reply -> viewModel.replyToNotification(latestContext.value, key, reply) },
         )
     }
@@ -339,9 +363,25 @@ fun LauncherHomeScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .pointerInput(cfg.spacetimeWarpEnabled, drawerVisible) {
+                if (!cfg.spacetimeWarpEnabled || drawerVisible) return@pointerInput
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val active = event.changes.firstOrNull { it.pressed }
+                        if (active != null) {
+                            touchHeld = true
+                            touchSingularity = active.position
+                            touchStrength = 1f
+                        } else {
+                            touchHeld = false
+                        }
+                    }
+                }
+            }
             .testTag("vyom_launcher_home_root"),
     ) {
-        // Wallpaper layer: custom Gallery photo or Default passive VYOM 3D Orb Wallpaper
+        // Wallpaper layer: custom Gallery photo or Default passive VYOM 3D Orb Wallpaper + Atmosphere
         val customBmp = state.wallpaperBitmap
         if (customBmp != null) {
             Image(
@@ -354,10 +394,14 @@ fun LauncherHomeScreen(
             )
         } else {
             DefaultOrbWallpaperBackdrop(
-                tilt = gyroTilt,
+                tilt = spatialTilt,
                 dimPercent = cfg.wallpaperDimPercent,
                 focusGuardActive = state.focusGuardActive,
                 unreadCount = state.badgeCounts.values.sum(),
+                backdropAtmosphere = cfg.backdropAtmosphere,
+                spacetimeWarpEnabled = cfg.spacetimeWarpEnabled,
+                touchSingularity = touchSingularity,
+                touchStrength = touchStrength,
             )
         }
         val overlayDim = if (customBmp != null) dimAlpha else (dimAlpha * 0.25f)
@@ -398,7 +442,7 @@ fun LauncherHomeScreen(
                             pinchScaleAccum *= zoom
                             if (pinchScaleAccum < 0.78f) {
                                 pinchScaleAccum = 1f
-                                showVaultDialog = true
+                                openPrivateSpace(PrivateSpaceTab.ALL)
                             } else if (zoom == 1f) {
                                 pinchScaleAccum = 1f
                             }
@@ -490,15 +534,10 @@ fun LauncherHomeScreen(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                     ) {
                         IconButton(
-                            onClick = { showThemePicker = true },
-                            modifier = Modifier.testTag("launcher_top_themes_btn"),
+                            onClick = { showSpatialStudioSheet = true },
+                            modifier = Modifier.testTag("launcher_top_3d_studio_btn"),
                         ) {
-                            Icon(
-                                Icons.Rounded.Palette,
-                                contentDescription = "OS Themes",
-                                tint = if (pseudoConfig.isPseudoOsActive) pseudoPalette.accent else TextMuted,
-                                modifier = Modifier.size(19.dp),
-                            )
+                            Icon(Icons.Rounded.ViewInAr, contentDescription = "3D Spatial Studio", tint = palette.accent, modifier = Modifier.size(19.dp))
                         }
                         IconButton(
                             onClick = { showWallpaperSheet = true },
@@ -513,16 +552,10 @@ fun LauncherHomeScreen(
                             Icon(Icons.Rounded.Widgets, contentDescription = "Widget Horizon", tint = TextMuted, modifier = Modifier.size(18.dp))
                         }
                         IconButton(
-                            onClick = { showFileVaultDialog = true },
-                            modifier = Modifier.testTag("launcher_top_file_vault_btn"),
-                        ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = "Private File Vault", tint = TextMuted, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(
-                            onClick = { showVaultDialog = true },
+                            onClick = { openPrivateSpace(PrivateSpaceTab.ALL) },
                             modifier = Modifier.testTag("launcher_top_vault_btn"),
                         ) {
-                            Icon(Icons.Rounded.Lock, contentDescription = "Hidden Vault", tint = TextMuted, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Lock, contentDescription = "Private Space", tint = TextMuted, modifier = Modifier.size(18.dp))
                         }
                         IconButton(
                             onClick = {
@@ -547,47 +580,6 @@ fun LauncherHomeScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = palette.accent)
                 }
-            } else if (pseudoConfig.isPseudoOsActive) {
-                if (pseudoConfig.showDynamicIsland) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                    ) {
-                        PseudoOsDynamicIsland(
-                            palette = pseudoPalette,
-                            timeText = timeText,
-                            unreadCount = state.badgeCounts.values.sum(),
-                            onTapOrb = onOpenVoiceOrb,
-                            onTapShade = { showNotificationShade = true },
-                        )
-                    }
-                }
-                PseudoOsHomeScreenHost(
-                    palette = pseudoPalette,
-                    pseudoConfig = pseudoConfig,
-                    state = state,
-                    timeText = timeText,
-                    dateText = dateText,
-                    batteryPct = batteryPct,
-                    isCharging = isCharging,
-                    appWidgetHost = appWidgetHost,
-                    appWidgetManager = appWidgetManager,
-                    onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
-                    onLongPressApp = { app ->
-                        auraTargetApp = app
-                        auraAnchorCenter = Offset.Zero
-                    },
-                    onOpenDrawer = { autoSearch ->
-                        drawerAutoFocusSearch = autoSearch
-                        drawerVisible = true
-                    },
-                    onOpenVoiceOrb = onOpenVoiceOrb,
-                    onOpenThemePicker = { showThemePicker = true },
-                    onOpenControlCentre = { showControlCentre = true },
-                    onOpenNotificationShade = { showNotificationShade = true },
-                    onOpenWidgetsSheet = { showWidgetsSheet = true },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                )
             } else {
                 Crossfade(
                     targetState = cfg.layoutPreset,
@@ -601,7 +593,44 @@ fun LauncherHomeScreen(
                             dateText = dateText,
                             batteryPct = batteryPct,
                             focusRemainingText = focusRemainingText,
-                            tilt = gyroTilt,
+                            tilt = spatialTilt,
+                            state = state,
+                            lockedPackages = vaultConfig.lockedPackages,
+                            callbacks = callbacks,
+                        )
+
+                        HomeLayoutPreset.SPATIAL_GLOBE -> SpatialGlobeHomeLayout(
+                            timeText = timeText,
+                            dateText = dateText,
+                            batteryPct = batteryPct,
+                            focusRemainingText = focusRemainingText,
+                            tilt = spatialTilt,
+                            state = state,
+                            lockedPackages = vaultConfig.lockedPackages,
+                            touchSingularity = touchSingularity,
+                            touchStrength = touchStrength,
+                            callbacks = callbacks,
+                        )
+
+                        HomeLayoutPreset.ATOMIC_ORBITS -> AtomicMultiPlaneOrbitsLayout(
+                            timeText = timeText,
+                            dateText = dateText,
+                            batteryPct = batteryPct,
+                            focusRemainingText = focusRemainingText,
+                            tilt = spatialTilt,
+                            state = state,
+                            lockedPackages = vaultConfig.lockedPackages,
+                            touchSingularity = touchSingularity,
+                            touchStrength = touchStrength,
+                            callbacks = callbacks,
+                        )
+
+                        HomeLayoutPreset.STARK_HOLO_DECK -> StarkHoloDeckLayout(
+                            timeText = timeText,
+                            dateText = dateText,
+                            batteryPct = batteryPct,
+                            focusRemainingText = focusRemainingText,
+                            tilt = spatialTilt,
                             state = state,
                             lockedPackages = vaultConfig.lockedPackages,
                             callbacks = callbacks,
@@ -612,7 +641,7 @@ fun LauncherHomeScreen(
                             dateText = dateText,
                             batteryPct = batteryPct,
                             focusRemainingText = focusRemainingText,
-                            tilt = gyroTilt,
+                            tilt = spatialTilt,
                             state = state,
                             lockedPackages = vaultConfig.lockedPackages,
                             callbacks = callbacks,
@@ -623,7 +652,7 @@ fun LauncherHomeScreen(
                             dateText = dateText,
                             batteryPct = batteryPct,
                             focusRemainingText = focusRemainingText,
-                            tilt = gyroTilt,
+                            tilt = spatialTilt,
                             state = state,
                             lockedPackages = vaultConfig.lockedPackages,
                             callbacks = callbacks,
@@ -634,7 +663,7 @@ fun LauncherHomeScreen(
                             dateText = dateText,
                             batteryPct = batteryPct,
                             focusRemainingText = focusRemainingText,
-                            tilt = gyroTilt,
+                            tilt = spatialTilt,
                             state = state,
                             lockedPackages = vaultConfig.lockedPackages,
                             callbacks = callbacks,
@@ -645,7 +674,7 @@ fun LauncherHomeScreen(
                             dateText = dateText,
                             batteryPct = batteryPct,
                             focusRemainingText = focusRemainingText,
-                            tilt = gyroTilt,
+                            tilt = spatialTilt,
                             state = state,
                             lockedPackages = vaultConfig.lockedPackages,
                             appWidgetHost = appWidgetHost,
@@ -656,6 +685,7 @@ fun LauncherHomeScreen(
                         )
 
                         HomeLayoutPreset.CLASSIC_GRID -> ClassicGridLayout(
+                            tilt = spatialTilt,
                             state = state,
                             callbacks = callbacks,
                         )
@@ -663,7 +693,14 @@ fun LauncherHomeScreen(
                 }
             }
 
-            if (!pseudoConfig.isPseudoOsActive && cfg.layoutPreset != HomeLayoutPreset.CLASSIC_GRID && cfg.layoutPreset != HomeLayoutPreset.ORBITAL_GRAVITY) {
+            val hasBuiltInDock = cfg.layoutPreset == HomeLayoutPreset.CLASSIC_GRID ||
+                cfg.layoutPreset == HomeLayoutPreset.ORBITAL_GRAVITY ||
+                (cfg.aiContextDockEnabled && (
+                    cfg.layoutPreset == HomeLayoutPreset.SPATIAL_GLOBE ||
+                        cfg.layoutPreset == HomeLayoutPreset.ATOMIC_ORBITS ||
+                        cfg.layoutPreset == HomeLayoutPreset.STARK_HOLO_DECK
+                    ))
+            if (!hasBuiltInDock) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -690,10 +727,30 @@ fun LauncherHomeScreen(
             }
         }
 
+        // 3D Geodesic Focus Shield Dome Overlay when Study Guard is active
+        FocusShieldDomeOverlay(
+            active = state.focusGuardActive,
+            enabled = cfg.focusDomeEnabled && !drawerVisible,
+            tilt = spatialTilt,
+        )
+
+        // 3D Orbiting Notification Comets
+        NotificationCometsOverlay(
+            notifications = state.recentNotifications,
+            enabled = cfg.notificationCometsEnabled && !drawerVisible && auraTargetApp == null,
+            tilt = spatialTilt,
+            onTapNotification = { notif ->
+                cometReplyDraft = ""
+                selectedCometNotif = notif
+            },
+            onDismissNotification = { key -> viewModel.dismissNotification(key) },
+        )
+
         // Radial Quantum Portal launch overlay
         QuantumPortalLaunchOverlay(
             portalOrigin = portalOrigin,
             enabled = cfg.portalAnimationsEnabled,
+            warpEnabled = cfg.warpLaunchEnabled,
             onFinished = { portalOrigin = null },
         )
 
@@ -708,170 +765,52 @@ fun LauncherHomeScreen(
             unreadCount = if (activeAuraApp != null) (state.badgeCounts[activeAuraApp.packageName] ?: 0) else 0,
             isAppLocked = activeAuraApp != null && activeAuraApp.packageName in vaultConfig.lockedPackages,
             shieldedByFocus = activeAuraApp != null && state.focusGuardActive && cfg.focusShieldEnabled && activeAuraApp.isDistracting,
+            intentSatellitesEnabled = cfg.intentSatellitesEnabled,
             onOpen = { app -> launchWithPortal(app, Rect(), auraAnchorCenter) },
             onToggleAppLock = { pkg -> viewModel.toggleAppLock(pkg) },
             onTogglePin = viewModel::togglePinned,
             onToggleDock = viewModel::toggleDock,
             onHideInVault = { pkg -> viewModel.setHidden(pkg, true) },
+            onShareApp = { app -> shareTargetApp = app },
+            onOpenOnPc = { app -> viewModel.sendToPcCommand(context, app.displayLabel, asAppLaunch = true) },
             onCustomize = { renameTarget = it },
             onAppInfo = { app -> LauncherRepository.openAppInfo(context, app.packageName) },
             onUninstall = { app -> LauncherRepository.requestUninstall(context, app.packageName) },
             onDismiss = { auraTargetApp = null },
         )
 
-        // App Drawer Overlay (VYOM original or authentic OS drawer)
-        if (pseudoConfig.isPseudoOsActive) {
-            PseudoOsAppDrawerOverlay(
-                visible = drawerVisible,
-                autoFocusSearch = drawerAutoFocusSearch,
-                palette = pseudoPalette,
-                pseudoConfig = pseudoConfig,
-                state = state,
-                onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
-                onLongPressApp = { app ->
-                    auraTargetApp = app
-                    auraAnchorCenter = Offset.Zero
-                },
-                onOpenVoiceOrb = onOpenVoiceOrb,
-                onOpenVault = { showVaultDialog = true },
-                onDismiss = { drawerVisible = false },
-            )
-        } else {
-            LauncherAppDrawerSheet(
-                visible = drawerVisible,
-                autoFocusSearch = drawerAutoFocusSearch,
-                state = state,
-                onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
-                onTogglePin = viewModel::togglePinned,
-                onToggleOrbit = { pkg -> viewModel.toggleOrbitApp(pkg) },
-                orbitPackages = state.orbitPackages,
-                onToggleDock = viewModel::toggleDock,
-                onHideInVault = { viewModel.setHidden(it, true) },
-                onToggleAppLock = { pkg -> viewModel.toggleAppLock(pkg) },
-                lockedPackages = vaultConfig.lockedPackages,
-                onAddToFolder = viewModel::createOrAddToFolder,
-                onRenameCategory = { pkg, name, cat ->
-                    viewModel.renameApp(pkg, name)
-                    viewModel.setAppCategory(pkg, cat)
-                },
-                onAskVyom = onAskVyom,
-                onOpenVoiceOrb = onOpenVoiceOrb,
-                onOpenVault = { showVaultDialog = true },
-                onOpenFileVault = { showFileVaultDialog = true },
-                onDismiss = { drawerVisible = false },
-            )
-        }
-
-        // Optional Pseudo-OS Edge Panel
-        if (pseudoConfig.isPseudoOsActive && pseudoConfig.showEdgePanel) {
-            PseudoOsEdgePanelHost(
-                palette = pseudoPalette,
-                apps = state.pinnedApps.ifEmpty { state.visibleApps },
-                iconPackPackage = pseudoConfig.iconPackPackage.ifBlank { cfg.selectedIconPackPackage },
-                monochrome = pseudoConfig.monochromeIconsEnabled || pseudoPalette.defaultMonochromeIcons,
-                onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
-                onOpenVoiceOrb = onOpenVoiceOrb,
-            )
-        }
-
-        // Pseudo-OS Overlays (Control Centre, Notification Shade, Lock/AOD, Power Sheet, Theme Picker, Boot Splash)
-        PseudoOsControlCentreOverlay(
-            visible = showControlCentre,
-            palette = pseudoPalette,
-            pseudoConfig = pseudoConfig,
-            timeText = timeText,
-            dateText = dateText,
-            batteryPct = batteryPct,
+        // App Drawer Overlay
+        LauncherAppDrawerSheet(
+            visible = drawerVisible,
+            autoFocusSearch = drawerAutoFocusSearch,
+            state = state,
+            onLaunchApp = { launchWithPortal(it, Rect(), Offset.Zero) },
+            onTogglePin = viewModel::togglePinned,
+            onToggleOrbit = { pkg -> viewModel.toggleOrbitApp(pkg) },
+            orbitPackages = state.orbitPackages,
+            onToggleDock = viewModel::toggleDock,
+            onHideInVault = { viewModel.setHidden(it, true) },
+            onToggleAppLock = { pkg -> viewModel.toggleAppLock(pkg) },
+            lockedPackages = vaultConfig.lockedPackages,
+            onAddToFolder = viewModel::createOrAddToFolder,
+            onRenameCategory = { pkg, name, cat ->
+                viewModel.renameApp(pkg, name)
+                viewModel.setAppCategory(pkg, cat)
+            },
+            onAskVyom = onAskVyom,
+            onOpenVoiceOrb = onOpenVoiceOrb,
+            onOpenVault = { openPrivateSpace(PrivateSpaceTab.ALL) },
+            onOpenFileVault = { openPrivateSpace(PrivateSpaceTab.FILES) },
+            onSelectDrawerMode = { mode ->
+                viewModel.updateConfig { it.copy(drawerMode = mode) }
+                viewModel.showStatus("Drawer: ${mode.displayName}")
+            },
+            onSelectSortOrder = viewModel::setDrawerSortOrder,
+            onSendToPc = { queryOrApp, asApp ->
+                viewModel.sendToPcCommand(context, queryOrApp, asAppLaunch = asApp)
+            },
             onStatusMessage = viewModel::showStatus,
-            onOpenShade = {
-                showControlCentre = false
-                showNotificationShade = true
-            },
-            onOpenPowerSheet = {
-                showControlCentre = false
-                showPowerSheet = true
-            },
-            onDismiss = { showControlCentre = false },
-        )
-
-        PseudoOsNotificationShadeOverlay(
-            visible = showNotificationShade,
-            palette = pseudoPalette,
-            pseudoConfig = pseudoConfig,
-            notifications = state.recentNotifications,
-            notificationAccessEnabled = state.notificationAccessEnabled,
-            timeText = timeText,
-            dateText = dateText,
-            onReply = { key, text -> viewModel.replyToNotification(context, key, text) },
-            onOpenControlCentre = {
-                showNotificationShade = false
-                showControlCentre = true
-            },
-            onDismiss = { showNotificationShade = false },
-        )
-
-        PseudoOsLockAndAodOverlay(
-            visible = showLockAod,
-            palette = pseudoPalette,
-            pseudoConfig = pseudoConfig,
-            timeText = timeText,
-            dateText = dateText,
-            batteryPct = batteryPct,
-            isCharging = isCharging,
-            unreadCount = state.badgeCounts.values.sum(),
-            onUnlock = { showLockAod = false },
-        )
-
-        PseudoOsPowerSheetOverlay(
-            visible = showPowerSheet,
-            palette = pseudoPalette,
-            pseudoConfig = pseudoConfig,
-            onStatusMessage = viewModel::showStatus,
-            onDismiss = { showPowerSheet = false },
-        )
-
-        PseudoOsThemePickerOverlay(
-            visible = showThemePicker,
-            config = pseudoConfig,
-            iconPacks = state.iconPacks,
-            onSelectOs = { osId ->
-                viewModel.selectPseudoOs(osId)
-                if (pseudoConfig.enableBootSplash && osId != PseudoOsId.VYOM_DEFAULT) {
-                    showThemePicker = false
-                    showBootSplash = true
-                }
-            },
-            onSelectVariant = viewModel::selectPseudoOsVariant,
-            onUpdateConfig = viewModel::updatePseudoOsConfig,
-            onSelectIconPack = viewModel::setPseudoOsIconPack,
-            onScanIconPacks = { viewModel.refreshApps() },
-            onPreviewControlCentre = {
-                showThemePicker = false
-                showControlCentre = true
-            },
-            onPreviewShade = {
-                showThemePicker = false
-                showNotificationShade = true
-            },
-            onPreviewLockAod = {
-                showThemePicker = false
-                showLockAod = true
-            },
-            onPreviewPowerSheet = {
-                showThemePicker = false
-                showPowerSheet = true
-            },
-            onPreviewBootSplash = {
-                showThemePicker = false
-                showBootSplash = true
-            },
-            onDismiss = { showThemePicker = false },
-        )
-
-        PseudoOsBootSplashOverlay(
-            visible = showBootSplash,
-            palette = pseudoPalette,
-            onFinished = { showBootSplash = false },
+            onDismiss = { drawerVisible = false },
         )
 
         // Status Toast / Snackbar
@@ -926,6 +865,91 @@ fun LauncherHomeScreen(
         onDismiss = { showWallpaperSheet = false },
     )
 
+    Spatial3DStudioSheet(
+        visible = showSpatialStudioSheet,
+        config = cfg,
+        onSelectLayout = { preset ->
+            viewModel.updateConfig { it.copy(layoutPreset = preset) }
+            viewModel.showStatus("3D Layout: ${preset.displayName}")
+        },
+        onSelectPhysicsMode = { mode -> viewModel.setOrbitPhysicsMode(mode) },
+        onSelectAtmosphere = { atmo -> viewModel.setBackdropAtmosphere(atmo) },
+        onSelectOrbitShape = { shape ->
+            viewModel.updateConfig { it.copy(orbitLoopShape = shape) }
+            viewModel.showStatus("Orbit Ring: ${shape.displayName}")
+        },
+        onSelectDrawerMode = { mode ->
+            viewModel.updateConfig { it.copy(drawerMode = mode) }
+            viewModel.showStatus("Drawer Mode: ${mode.displayName}")
+        },
+        onGyroDepthChange = { depth -> viewModel.updateConfig { it.copy(gyroDepthMultiplier = depth) } },
+        onToggleWarpLaunch = { enabled -> viewModel.setWarpLaunchEnabled(enabled) },
+        onToggleTouchShockwaves = { enabled -> viewModel.setTouchShockwavesEnabled(enabled) },
+        onToggleNotificationSparks = { enabled -> viewModel.setNotificationSparksEnabled(enabled) },
+        onToggleIntentSatellites = { enabled -> viewModel.setIntentSatellitesEnabled(enabled) },
+        onToggleSpacetimeWarp = { enabled -> viewModel.setSpacetimeWarpEnabled(enabled) },
+        onToggleNotificationComets = { enabled -> viewModel.setNotificationCometsEnabled(enabled) },
+        onToggleFocusDome = { enabled -> viewModel.setFocusDomeEnabled(enabled) },
+        onToggleAiContextDock = { enabled -> viewModel.setAiContextDockEnabled(enabled) },
+        onToggleOrbitPaused = { paused -> viewModel.updateConfig { it.copy(orbitRotationPaused = paused) } },
+        onOpenFullSettings = onOpenLauncherSettings,
+        onDismiss = { showSpatialStudioSheet = false },
+    )
+
+    val activeComet = selectedCometNotif
+    if (activeComet != null) {
+        AlertDialog(
+            onDismissRequest = { selectedCometNotif = null },
+            containerColor = CardDark,
+            title = {
+                Text(
+                    text = "${activeComet.appLabel}: ${activeComet.title}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (activeComet.body.isNotBlank()) {
+                        Text(activeComet.body, color = TextBody, style = MaterialTheme.typography.bodySmall)
+                    }
+                    OutlinedTextField(
+                        value = cometReplyDraft,
+                        onValueChange = { cometReplyDraft = it },
+                        singleLine = true,
+                        label = { Text("Quick reply…") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.dismissNotification(activeComet.key)
+                        selectedCometNotif = null
+                    },
+                ) {
+                    Text("Dismiss", color = TextMuted)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (cometReplyDraft.isNotBlank()) {
+                            viewModel.replyToNotification(context, activeComet.key, cometReplyDraft)
+                        } else {
+                            viewModel.dismissNotification(activeComet.key)
+                        }
+                        selectedCometNotif = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                ) {
+                    Text(if (cometReplyDraft.isNotBlank()) "Send Reply" else "OK")
+                }
+            },
+        )
+    }
+
     val activeFolder = openFolder
     if (activeFolder != null) {
         FolderExpansionDialog(
@@ -964,35 +988,36 @@ fun LauncherHomeScreen(
         )
     }
 
+    val appToShare = shareTargetApp
+    if (appToShare != null) {
+        ShareAppChoiceDialog(
+            app = appToShare,
+            onMessage = viewModel::showStatus,
+            onSendToPc = { target -> viewModel.sendToPcCommand(context, target.displayLabel, asAppLaunch = true) },
+            onDismiss = { shareTargetApp = null },
+        )
+    }
+
     val isVaultOpen = state.vaultUnlocked || !vaultConfig.hideLockEnabled
 
-    if (showVaultDialog) {
-        HiddenVaultDialog(
+    if (showPrivateSpaceDialog) {
+        PrivateSpaceDialog(
+            initialTab = privateSpaceInitialTab,
             hiddenApps = state.hiddenApps,
+            visibleApps = state.visibleApps,
+            lockedPackages = vaultConfig.lockedPackages,
             vaultUnlocked = isVaultOpen,
             iconPackPackage = cfg.selectedIconPackPackage,
             hasCustomPin = vaultConfig.hasCustomPin,
             allowBiometric = vaultConfig.biometricAllowed,
             onUnlockWithPin = { pin -> viewModel.unlockVaultWithPin(pin) },
-            onUnlock = { viewModel.unlockVault(context) },
-            onLaunch = { viewModel.launchApp(it, context) },
-            onUnhide = { viewModel.setHidden(it, false) },
-            onDismiss = {
-                showVaultDialog = false
-                viewModel.lockVault()
-            },
-        )
-    }
-
-    if (showFileVaultDialog) {
-        PrivateFileVaultDialog(
-            vaultUnlocked = isVaultOpen,
-            hasCustomPin = vaultConfig.hasCustomPin,
-            allowBiometric = vaultConfig.biometricAllowed,
-            onUnlockWithPin = { pin -> viewModel.unlockVaultWithPin(pin) },
             onUnlockWithBiometric = { viewModel.unlockVault(context) },
+            onLaunchApp = { viewModel.launchApp(it, context) },
+            onHideApp = { pkg -> viewModel.setHidden(pkg, true) },
+            onUnhideApp = { pkg -> viewModel.setHidden(pkg, false) },
+            onToggleAppLock = { pkg -> viewModel.toggleAppLock(pkg) },
             onDismiss = {
-                showFileVaultDialog = false
+                showPrivateSpaceDialog = false
                 viewModel.lockVault()
             },
         )

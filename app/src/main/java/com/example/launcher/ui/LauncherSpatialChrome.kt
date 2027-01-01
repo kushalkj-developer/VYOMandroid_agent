@@ -55,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -99,6 +101,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.composed
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -114,9 +117,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.launcher.AppIntentSatelliteEngine
 import com.example.launcher.LauncherAppEntry
 import com.example.launcher.LauncherClockStyle
 import com.example.launcher.LauncherRepository
+import com.example.launcher.UsageBucket
 import com.example.system.CapturedNotification
 import com.example.system.HudVisualPulse
 import com.example.ui.components.VoiceOrb
@@ -250,7 +255,83 @@ fun rememberLauncherGyroTilt(
 }
 
 /**
- * Layered specular glass surface with diagonal highlight rim border tuned to LocalOrbPalette.
+ * Blends hardware gyroscope tilt with a gentle continuous 3D figure-8 spatial sway
+ * so 3D parallax remains visibly alive even when the phone rests flat on a desk.
+ */
+@Composable
+fun rememberSpatialMotionTilt(
+    gyroTilt: Pair<Float, Float>,
+    strength: Float = 1.0f,
+): State<Pair<Float, Float>> {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val combinedState = remember { mutableStateOf(gyroTilt) }
+    val latestGyro = androidx.compose.runtime.rememberUpdatedState(gyroTilt)
+    val latestStrength = androidx.compose.runtime.rememberUpdatedState(strength)
+
+    LaunchedEffect(isResumed) {
+        if (!isResumed) return@LaunchedEffect
+        var phase = 0f
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.06f)
+                    phase = (phase + dt * 0.85f) % (2f * PI.toFloat())
+                }
+                lastNanos = now
+                val s = latestStrength.value.coerceIn(0f, 1.8f)
+                val ambientPitch = sin(phase) * 0.16f * s
+                val ambientRoll = cos(phase * 0.7f) * 0.18f * s
+                val g = latestGyro.value
+                combinedState.value =
+                    (g.first + ambientPitch).coerceIn(-1.2f, 1.2f) to
+                        (g.second + ambientRoll).coerceIn(-1.2f, 1.2f)
+            }
+        }
+    }
+    return combinedState
+}
+
+/**
+ * Applies true 3D perspective rotation & depth-layer parallax translation to any Composable.
+ * Positive [depthLayer] floats closer to the viewer; negative [depthLayer] recedes deeper.
+ */
+fun Modifier.spatial3DDepth(
+    tilt: Pair<Float, Float>,
+    depthLayer: Float = 1f,
+    maxTiltDeg: Float = 9f,
+    parallaxDp: Float = 10f,
+    baseRotationX: Float = 0f,
+    baseRotationY: Float = 0f,
+): Modifier = composed {
+    val density = LocalDensity.current.density
+    val pxPerDp = density
+    this.graphicsLayer {
+        cameraDistance = 15f * density
+        rotationX = (baseRotationX - tilt.first * maxTiltDeg * depthLayer).coerceIn(-28f, 28f)
+        rotationY = (baseRotationY + tilt.second * maxTiltDeg * depthLayer).coerceIn(-28f, 28f)
+        translationX = tilt.second * parallaxDp * pxPerDp * depthLayer
+        translationY = tilt.first * parallaxDp * 0.75f * pxPerDp * depthLayer
+    }
+}
+
+/**
+ * Layered specular glass surface with dynamic tilt-reactive highlight rim tuned to LocalOrbPalette.
  */
 @Composable
 fun SpecularGlassSurface(
@@ -258,33 +339,38 @@ fun SpecularGlassSurface(
     shape: Shape = RoundedCornerShape(22.dp),
     glassOpacity: Float = 0.68f,
     highlighted: Boolean = false,
+    tilt: Pair<Float, Float> = 0f to 0f,
     content: @Composable () -> Unit,
 ) {
     val palette = LocalOrbPalette.current
     val alpha = glassOpacity.coerceIn(0.28f, 0.94f)
-    val rimBrush = remember(palette, highlighted) {
+    val rimBrush = remember(palette, highlighted, tilt.first, tilt.second) {
+        val sx = 0.5f + tilt.second * 0.4f
+        val sy = 0.5f + tilt.first * 0.4f
         Brush.linearGradient(
             colors = listOf(
-                palette.accent.copy(alpha = if (highlighted) 0.72f else 0.34f),
+                palette.accent.copy(alpha = if (highlighted) 0.80f else 0.42f),
                 BorderSubtle,
-                palette.primary.copy(alpha = if (highlighted) 0.45f else 0.18f),
+                palette.primary.copy(alpha = if (highlighted) 0.52f else 0.24f),
             ),
+            start = Offset(0f, 0f),
+            end = Offset(320f * sx.coerceIn(0.2f, 1.8f), 220f * sy.coerceIn(0.2f, 1.8f)),
         )
     }
     Surface(
         shape = shape,
         color = CardDark.copy(alpha = alpha),
-        border = BorderStroke(if (highlighted) 1.3.dp else 1.dp, rimBrush),
-        shadowElevation = if (highlighted) 12.dp else 2.dp,
+        border = BorderStroke(if (highlighted) 1.4.dp else 1.dp, rimBrush),
+        shadowElevation = if (highlighted) 14.dp else 4.dp,
         modifier = modifier,
     ) {
         Box(
             modifier = Modifier.background(
                 Brush.verticalGradient(
                     listOf(
-                        palette.primary.copy(alpha = if (highlighted) 0.12f else 0.05f),
+                        palette.primary.copy(alpha = if (highlighted) 0.15f else 0.07f),
                         Color.Transparent,
-                        VoidBlack.copy(alpha = 0.22f),
+                        VoidBlack.copy(alpha = 0.24f),
                     ),
                 ),
             ),
@@ -451,13 +537,21 @@ fun HolographicClockDisplay(
     batteryPct: Int,
     focusActive: Boolean,
     focusRemainingText: String,
+    tilt: Pair<Float, Float> = 0f to 0f,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalOrbPalette.current
+    val density = LocalDensity.current.density
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = modifier,
+        modifier = modifier.graphicsLayer {
+            cameraDistance = 16f * density
+            rotationX = (-tilt.first * 7f).coerceIn(-10f, 10f)
+            rotationY = (tilt.second * 8f).coerceIn(-10f, 10f)
+            translationX = tilt.second * 10f
+            translationY = tilt.first * 6f
+        },
     ) {
         when (clockStyle) {
             LauncherClockStyle.HOLOGRAPHIC_CURVE -> {
@@ -471,10 +565,10 @@ fun HolographicClockDisplay(
                             fontWeight = FontWeight.Bold,
                             letterSpacing = (-1.2).sp,
                         ),
-                        color = palette.primary.copy(alpha = 0.25f),
+                        color = palette.primary.copy(alpha = 0.34f),
                         modifier = Modifier.graphicsLayer {
-                            translationX = 2.5f
-                            translationY = 2.5f
+                            translationX = 4.5f - tilt.second * 12f
+                            translationY = 4.5f - tilt.first * 9f
                         },
                     )
                     Text(
@@ -593,18 +687,26 @@ fun SpatialAppCapsule(
     showLabel: Boolean = true,
     compactPill: Boolean = false,
     angledTiltDeg: Float = 0f,
+    baseRotationY: Float = 0f,
+    tilt: Pair<Float, Float> = 0f to 0f,
     onLaunchWithBounds: (LauncherAppEntry, Rect, Offset) -> Unit,
     onGravitySnap: (LauncherAppEntry, Offset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val palette = LocalOrbPalette.current
+    val density = LocalDensity.current.density
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.93f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
         label = "capsule_press",
+    )
+    val pressTiltX by animateFloatAsState(
+        targetValue = if (pressed) -9f else 0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        label = "capsule_press_tilt",
     )
 
     var bitmap by remember(entry.packageName, entry.activityClassName, iconPackPackage) {
@@ -625,6 +727,7 @@ fun SpatialAppCapsule(
         shape = capsuleShape,
         glassOpacity = glassOpacity,
         highlighted = unreadCount > 0 && showNotificationDot && !shieldedByFocus,
+        tilt = tilt,
         modifier = modifier
             .heightIn(min = 48.dp)
             .onGloballyPositioned { coords ->
@@ -638,9 +741,12 @@ fun SpatialAppCapsule(
                 latestCenter = b.center
             }
             .graphicsLayer {
+                cameraDistance = 14f * density
                 scaleX = scale
                 scaleY = scale
                 rotationZ = angledTiltDeg
+                rotationX = (pressTiltX - tilt.first * 5f).coerceIn(-20f, 20f)
+                rotationY = (baseRotationY + tilt.second * 6f).coerceIn(-24f, 24f)
             }
             .alpha(if (shieldedByFocus) 0.44f else 1f)
             .clip(capsuleShape)
@@ -767,11 +873,14 @@ fun GravityIntentAuraOverlay(
     unreadCount: Int,
     isAppLocked: Boolean,
     shieldedByFocus: Boolean,
+    intentSatellitesEnabled: Boolean = true,
     onOpen: (LauncherAppEntry) -> Unit,
     onToggleAppLock: (String) -> Unit,
     onTogglePin: (String) -> Unit,
     onToggleDock: (String) -> Unit,
     onHideInVault: (String) -> Unit,
+    onShareApp: (LauncherAppEntry) -> Unit = {},
+    onOpenOnPc: (LauncherAppEntry) -> Unit = {},
     onCustomize: (LauncherAppEntry) -> Unit,
     onAppInfo: (LauncherAppEntry) -> Unit = {},
     onUninstall: (LauncherAppEntry) -> Unit = {},
@@ -987,6 +1096,49 @@ fun GravityIntentAuraOverlay(
                         }
                     }
 
+                    // 2nd-Ring App Intent Satellites
+                    val satellites = remember(app.packageName, intentSatellitesEnabled) {
+                        if (intentSatellitesEnabled) AppIntentSatelliteEngine.resolveSatellites(app) else emptyList()
+                    }
+                    if (satellites.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "INTENT SATELLITES",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, letterSpacing = 1.1.sp),
+                                color = palette.accent,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                satellites.forEach { sat ->
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = palette.primary.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                onDismiss()
+                                                UsageBucket.current().launchSatellite(context, app, sat)
+                                            }
+                                            .testTag("aura_satellite_${sat.id}"),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        ) {
+                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                                            Text(sat.label, style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Instant Orbit Action Pills (all >= 48dp touch target)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1043,6 +1195,34 @@ fun GravityIntentAuraOverlay(
                         OutlinedButton(
                             onClick = {
                                 onDismiss()
+                                onShareApp(app)
+                            },
+                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("aura_share_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share", color = palette.accent, letterSpacing = 0.2.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenOnPc(app)
+                            },
+                            border = BorderStroke(1.dp, BorderSubtle),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("aura_pc_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Computer, contentDescription = null, tint = TextBody, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("On PC", color = TextBody, letterSpacing = 0.2.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
                                 onHideInVault(app.packageName)
                             },
                             border = BorderStroke(1.dp, BorderSubtle),
@@ -1050,7 +1230,7 @@ fun GravityIntentAuraOverlay(
                         ) {
                             Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = TextBody, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Hide Vault", color = TextBody, letterSpacing = 0.2.sp)
+                            Text("Private Space", color = TextBody, letterSpacing = 0.2.sp)
                         }
                         OutlinedButton(
                             onClick = {
@@ -1102,12 +1282,13 @@ fun GravityIntentAuraOverlay(
 }
 
 /**
- * Radial Quantum Portal expansion flash triggered when launching an app from any spatial capsule.
+ * Radial Quantum Portal & 3D Hyper-Drive Warp flash triggered when launching an app.
  */
 @Composable
 fun QuantumPortalLaunchOverlay(
     portalOrigin: Offset?,
     enabled: Boolean,
+    warpEnabled: Boolean = true,
     onFinished: () -> Unit,
 ) {
     if (!enabled || portalOrigin == null) return
@@ -1116,20 +1297,20 @@ fun QuantumPortalLaunchOverlay(
 
     LaunchedEffect(portalOrigin) {
         progress.snapTo(0f)
-        progress.animateTo(1f, animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
+        progress.animateTo(1f, animationSpec = tween(durationMillis = if (warpEnabled) 260 else 210, easing = FastOutSlowInEasing))
         onFinished()
     }
 
     val p = progress.value
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val maxR = size.maxDimension * 0.72f
+        val maxR = size.maxDimension * 0.80f
         val curR = 24f + maxR * p
         val alpha = (1f - p).coerceIn(0f, 1f)
         drawCircle(
             brush = Brush.radialGradient(
                 listOf(
-                    palette.coreHot.copy(alpha = alpha * 0.42f),
-                    palette.primary.copy(alpha = alpha * 0.22f),
+                    palette.coreHot.copy(alpha = alpha * 0.48f),
+                    palette.primary.copy(alpha = alpha * 0.26f),
                     Color.Transparent,
                 ),
                 center = portalOrigin,
@@ -1139,10 +1320,31 @@ fun QuantumPortalLaunchOverlay(
             center = portalOrigin,
         )
         drawCircle(
-            color = palette.accent.copy(alpha = alpha * 0.78f),
+            color = palette.accent.copy(alpha = alpha * 0.85f),
             radius = curR * 0.65f,
             center = portalOrigin,
-            style = Stroke(width = (3f * (1f - p * 0.5f)).dp.toPx()),
+            style = Stroke(width = (3.2f * (1f - p * 0.5f)).dp.toPx()),
         )
+        if (warpEnabled) {
+            drawCircle(
+                color = palette.primary.copy(alpha = alpha * 0.62f),
+                radius = curR * 0.38f,
+                center = portalOrigin,
+                style = Stroke(width = 2.dp.toPx()),
+            )
+            val streakCount = 18
+            for (i in 0 until streakCount) {
+                val angle = (i.toFloat() / streakCount) * 2f * PI.toFloat() + p * 0.35f
+                val rInner = curR * (0.24f + 0.12f * (i % 3))
+                val rOuter = curR * (0.72f + 0.26f * ((i + 1) % 2))
+                drawLine(
+                    color = (if (i % 2 == 0) palette.accent else palette.coreHot).copy(alpha = alpha * 0.72f),
+                    start = Offset(portalOrigin.x + cos(angle) * rInner, portalOrigin.y + sin(angle) * rInner),
+                    end = Offset(portalOrigin.x + cos(angle) * rOuter, portalOrigin.y + sin(angle) * rOuter),
+                    strokeWidth = (1.8f + (i % 2) * 0.8f).dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
     }
 }
