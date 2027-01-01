@@ -71,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -156,6 +157,25 @@ fun LauncherHomeScreen(
     var touchSingularity by remember { mutableStateOf<Offset?>(null) }
     var touchStrength by remember { mutableFloatStateOf(0f) }
     var touchHeld by remember { mutableStateOf(false) }
+
+    val privacyCfg by com.example.launcher.security.VyomPrivacyEngine.config.collectAsStateWithLifecycle()
+    val panicCount by com.example.launcher.security.VyomPrivacyEngine.panicEventCount.collectAsStateWithLifecycle()
+    var lastHandledPanic by remember { mutableStateOf(panicCount) }
+    var appLockFailures by remember { mutableStateOf(0) }
+    val privacyScope = androidx.compose.runtime.rememberCoroutineScope()
+
+    androidx.compose.runtime.LaunchedEffect(panicCount) {
+        if (panicCount != lastHandledPanic) {
+            lastHandledPanic = panicCount
+            showPrivateSpaceDialog = false
+            drawerVisible = false
+            openFolder = null
+            selectedCometNotif = null
+            appLockError = null
+            viewModel.cancelPendingAppUnlock()
+            viewModel.lockVault()
+        }
+    }
 
     val wallpaperPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -734,9 +754,20 @@ fun LauncherHomeScreen(
             tilt = spatialTilt,
         )
 
-        // 3D Orbiting Notification Comets
+        // 3D Orbiting Notification Comets (respects Decoy Mode & Notification Peek Shield)
+        val displayComets = if (state.privacyMode == com.example.launcher.security.PrivacyMode.DECOY) {
+            emptyList()
+        } else {
+            state.recentNotifications.map { n ->
+                if (com.example.launcher.security.VyomPrivacyEngine.shouldRedactNotification(n.packageName, privacyCfg)) {
+                    n.copy(title = "Protected notification", body = "Preview hidden by Peek Shield")
+                } else {
+                    n
+                }
+            }
+        }
         NotificationCometsOverlay(
-            notifications = state.recentNotifications,
+            notifications = displayComets,
             enabled = cfg.notificationCometsEnabled && !drawerVisible && auraTargetApp == null,
             tilt = spatialTilt,
             onTapNotification = { notif ->
@@ -752,6 +783,25 @@ fun LauncherHomeScreen(
             enabled = cfg.portalAnimationsEnabled,
             warpEnabled = cfg.warpLaunchEnabled,
             onFinished = { portalOrigin = null },
+        )
+
+        // Side-edge Thumb Command Halo
+        SideEdgeCommandHalo(
+            enabled = cfg.commandHaloEnabled && !drawerVisible && auraTargetApp == null,
+            leftHanded = cfg.leftHandedMode,
+            onTriggerAction = { action ->
+                when (action) {
+                    HaloAction.VOICE_ORB -> onOpenVoiceOrb()
+                    HaloAction.DRAWER -> {
+                        drawerAutoFocusSearch = false
+                        drawerVisible = true
+                    }
+                    HaloAction.PRIVATE_SPACE -> openPrivateSpace(PrivateSpaceTab.ALL)
+                    HaloAction.STUDY_GUARD -> onOpenStudyGuard()
+                    HaloAction.SETTINGS -> onOpenLauncherSettings()
+                }
+            },
+            modifier = Modifier.align(if (cfg.leftHandedMode) Alignment.CenterStart else Alignment.CenterEnd),
         )
 
         // Signature Gravity Intent Snap & App Aura Overlay
@@ -952,7 +1002,7 @@ fun LauncherHomeScreen(
 
     val activeFolder = openFolder
     if (activeFolder != null) {
-        FolderExpansionDialog(
+        SpatialFolderDialog(
             folder = activeFolder,
             allApps = state.allApps,
             iconPackPackage = cfg.selectedIconPackPackage,
@@ -1034,15 +1084,38 @@ fun LauncherHomeScreen(
             SecurityLockGateContent(
                 title = "Unlock ${pendingLocked.displayLabel}",
                 subtitle = "Protected by VYOM App Lock",
-                hasCustomPin = vaultConfig.hasCustomPin,
+                hasCustomPin = vaultConfig.hasCustomPin || privacyCfg.hasDecoyPin,
                 allowBiometric = vaultConfig.biometricAllowed,
                 errorMessage = appLockError,
                 onPinSubmit = { pin ->
-                    if (VyomSecurityVault.verifyPin(pin, vaultConfig)) {
-                        appLockError = null
-                        viewModel.completePendingAppUnlock(context)
-                    } else {
-                        appLockError = "Incorrect PIN. Try again."
+                    when {
+                        VyomSecurityVault.verifyPin(pin, vaultConfig) -> {
+                            appLockError = null
+                            appLockFailures = 0
+                            com.example.launcher.security.VyomPrivacyEngine.exitDecoyMode()
+                            viewModel.completePendingAppUnlock(context)
+                        }
+                        com.example.launcher.security.VyomPrivacyEngine.verifyDecoyPin(pin, privacyCfg) -> {
+                            appLockError = null
+                            appLockFailures = 0
+                            viewModel.cancelPendingAppUnlock()
+                            com.example.launcher.security.VyomPrivacyEngine.activateDecoyMode()
+                        }
+                        else -> {
+                            appLockFailures += 1
+                            appLockError = "Incorrect PIN. Try again."
+                            val attemptNum = appLockFailures
+                            val takeSelfie = attemptNum >= privacyCfg.intruderAttemptThreshold
+                            privacyScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                com.example.launcher.security.IntruderAuditVault.recordFailedUnlock(
+                                    context = context,
+                                    targetPackage = pendingLocked.packageName,
+                                    surfaceLabel = pendingLocked.displayLabel,
+                                    failedAttempts = attemptNum,
+                                    attemptSelfie = takeSelfie,
+                                )
+                            }
+                        }
                     }
                 },
                 onBiometricClick = {
@@ -1055,6 +1128,8 @@ fun LauncherHomeScreen(
                         subtitle = "Verify identity to launch app",
                         onAuthorized = {
                             appLockError = null
+                            appLockFailures = 0
+                            com.example.launcher.security.VyomPrivacyEngine.exitDecoyMode()
                             viewModel.completePendingAppUnlock(context)
                         },
                         onDenied = { reason -> appLockError = reason },

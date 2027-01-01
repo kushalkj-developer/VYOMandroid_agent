@@ -167,4 +167,30 @@ class VyomCoreFullPipelineSpecTest {
         assertTrue(routeUsed.startsWith("API-2:"))
         assertEquals("hello from api 2", text)
     }
+
+    @Test
+    fun compoundYouTubeAndTask_rescuesMisroutedChatOrResearch_andExtractsNativeYouTubeApp() = runBlocking {
+        val client = VyomApiClient(slotKeyProvider = ::fiveProjectKeys) { _, _, _ ->
+            HttpPostResult(200, fakeGeminiJson("unused"))
+        }
+        val router = VyomRouter { _, _ ->
+            """{"route":"research","task":"open www.youtube.com and check trending videos","needs_confirmation":false}"""
+        }
+        val orchestrator = VyomCoreOrchestrator(
+            router = router,
+            apiClient = client,
+            enableAndroidActionHandoff = true,
+        )
+
+        val outcome = orchestrator.handleTurn("open www.youtube.com and check trending videos")
+        assertTrue("Compound YouTube task must rescue to AndroidActionRequired", outcome is VyomTurnOutcome.AndroidActionRequired)
+        assertTrue((outcome as VyomTurnOutcome.AndroidActionRequired).rescuedFromNonDeviceRoute)
+
+        val fallback = com.example.agent.VyomApiIntentRouter.fallbackClassify("open YouTube and check latest tech videos")
+        assertEquals(1, fallback.decisions.size)
+        val decision = fallback.decisions.first()
+        assertEquals(com.example.agent.ApiRouteDecisionType.ANDROID_CONTROL, decision.route)
+        assertEquals("UI_AUTOMATION", decision.actionType)
+        assertEquals("YouTube", decision.appName)
+    }
 }

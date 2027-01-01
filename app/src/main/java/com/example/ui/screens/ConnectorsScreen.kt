@@ -1309,9 +1309,10 @@ private fun AppConnectorSetupDialog(
                     }
                 }
 
-                if (!errMsg.isNullOrBlank()) {
+                val dialogErrMsg = errMsg
+                if (!dialogErrMsg.isNullOrBlank()) {
                     Text(
-                        text = errMsg!!,
+                        text = dialogErrMsg,
                         style = MaterialTheme.typography.bodySmall,
                         color = DestructiveRed,
                         modifier = Modifier.testTag("app_connector_dialog_error"),

@@ -4,7 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -67,7 +69,12 @@ import com.example.chatspace.ChatSpaceViewModel
 import com.example.chatspace.model.ModelCapabilities
 import com.example.chatspace.model.ModelProviderConfig
 import com.example.chatspace.model.ProviderApiType
+import com.example.chatspace.router.KeyUsageMetrics
+import com.example.chatspace.router.PoolKeyConfig
+import com.example.chatspace.router.ProviderPreset
+import com.example.chatspace.router.RoutingMode
 import com.example.chatspace.search.SearchProviderType
+import androidx.compose.material.icons.rounded.Refresh
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.LocalOrbPalette
@@ -208,6 +215,12 @@ fun ChatModelsSettingsSubBranch(
                 onDismiss = { chatViewModel.dismissBanners() },
             )
         }
+
+        // ─── 3-Tier FreeLLM Smart Router & Paste-Only Key Pool ───
+        FreeLlmCatalogCard(
+            state = state,
+            chatViewModel = chatViewModel,
+        )
 
         // Add / Edit Provider Form (starts completely empty)
         Surface(

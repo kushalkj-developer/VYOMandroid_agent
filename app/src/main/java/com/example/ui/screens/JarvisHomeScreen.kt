@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -59,17 +60,22 @@ import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.ScreenshotMonitor
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -80,6 +86,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -115,11 +122,16 @@ import com.example.hub.VyomHubUiState
 import com.example.ui.a2ui.ZioDynamicHudCard
 import com.example.ui.components.ActivityManagerBar
 import com.example.ui.components.AiErrorRecoveryCard
+import com.example.ui.components.CockpitDockAction
+import com.example.ui.components.CockpitFloatingDock
+import com.example.ui.components.CockpitSmartDrawer
+import com.example.ui.components.CockpitSurface
 import com.example.ui.components.FormattedReplyContent
 import com.example.ui.components.GroundingSourcesRow
 import com.example.ui.components.HudAtmosphere
 import com.example.ui.components.HudTelemetry
 import com.example.ui.components.NotificationDigestHudCard
+import com.example.ui.components.OrbitalHeroHalo
 import com.example.ui.components.ProModeChip
 import com.example.ui.components.StatusBadge
 import com.example.ui.components.TranscriptPanel
@@ -146,6 +158,7 @@ import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VoiceStyleDeliveryEngine
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun JarvisHomeScreen(
     viewModel: VoiceEngineViewModel,
@@ -172,6 +185,11 @@ fun JarvisHomeScreen(
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var editingCommandText by remember { mutableStateOf<String?>(null) }
     var showStylePickerDialog by remember { mutableStateOf(false) }
+    var showToolsSheet by remember { mutableStateOf(false) }
+    var liveDrawerExpanded by remember { mutableStateOf(false) }
+    var statusDrawerExpanded by remember { mutableStateOf(false) }
+    var transcriptDrawerExpanded by remember { mutableStateOf(false) }
+    var showTraceDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.micNoticeEventId) {
         if (state.micNoticeEventId > 0) snackbarHostState.showSnackbar(micNoticeText)
@@ -294,6 +312,93 @@ fun JarvisHomeScreen(
         state.status == VoiceEngineStatus.THINKING
     val waveformActive = state.isListening || state.status == VoiceEngineStatus.SPEAKING
 
+    val isDeepThinkingState = state.status == VoiceEngineStatus.THINKING &&
+        state.activeQueryRoute == QueryRoute.COMPLEX &&
+        state.assistantReply.isBlank()
+    val liveCaptionText = when {
+        isDeepThinkingState -> stringResource(R.string.status_deep_reasoning)
+        state.assistantReply.isNotBlank() &&
+            (state.status == VoiceEngineStatus.SPEAKING ||
+                state.status == VoiceEngineStatus.THINKING ||
+                state.isSessionActive) -> state.assistantReply
+        state.status == VoiceEngineStatus.THINKING -> stringResource(R.string.status_thinking)
+        else -> null
+    }
+    val hasLiveFeedContent = state.aiError != null ||
+        !liveCaptionText.isNullOrBlank() ||
+        state.lastGroundingSources.isNotEmpty() ||
+        (settings.generativeHudCardsEnabled && state.latestA2uiCard != null)
+
+    LaunchedEffect(state.aiError, state.assistantReply, state.latestA2uiCard, state.status) {
+        if (state.aiError != null ||
+            state.assistantReply.isNotBlank() ||
+            state.latestA2uiCard != null ||
+            state.status == VoiceEngineStatus.THINKING
+        ) {
+            liveDrawerExpanded = true
+        }
+    }
+    LaunchedEffect(settings.showTelemetryOnHome) {
+        if (settings.showTelemetryOnHome) statusDrawerExpanded = true
+    }
+    LaunchedEffect(settings.showTranscriptOnHome) {
+        if (settings.showTranscriptOnHome) transcriptDrawerExpanded = true
+    }
+
+    val openCameraScan = {
+        val uri = viewModel.createCameraCaptureUri()
+        if (uri != null) {
+            pendingCameraUri = uri
+            homeCameraLauncher.launch(uri)
+        }
+    }
+
+    val dockActions = listOf(
+        CockpitDockAction(
+            id = "console",
+            label = "Console",
+            icon = Icons.Rounded.Terminal,
+            onClick = onOpenConsole,
+            testTag = "home_console_chip",
+        ),
+        CockpitDockAction(
+            id = "vision",
+            label = if (settings.visionEnabled) "Vision" else "Screen",
+            icon = if (settings.visionEnabled) Icons.Rounded.CameraAlt else Icons.Rounded.ScreenshotMonitor,
+            onClick = {
+                if (settings.visionEnabled) {
+                    openCameraScan()
+                } else {
+                    viewModel.requestScreenAwarenessAnalysis()
+                }
+            },
+            testTag = "home_dock_vision",
+        ),
+        CockpitDockAction(
+            id = "dock",
+            label = "Dock",
+            icon = Icons.Rounded.NightsStay,
+            onClick = onOpenDeskDock,
+            testTag = "desk_dock_button",
+        ),
+        CockpitDockAction(
+            id = "links",
+            label = "Links",
+            icon = Icons.Rounded.Extension,
+            onClick = onOpenConnectors,
+            testTag = "home_connectors_icon_button",
+            active = state.connectorsSnapshot.activeCount > 0,
+        ),
+        CockpitDockAction(
+            id = "more",
+            label = "Tools",
+            icon = Icons.Rounded.GridView,
+            onClick = { showToolsSheet = true },
+            testTag = "home_dock_more",
+            active = settings.proModeEnabled || settings.agentCursorManualEnabled,
+        ),
+    )
+
     Box(modifier = modifier.fillMaxSize().background(VoidBlack)) {
         HudAtmosphere()
 
@@ -311,136 +416,577 @@ fun JarvisHomeScreen(
                     )
                 }
             },
+            bottomBar = {
+                CockpitFloatingDock(
+                    actions = dockActions,
+                    modifier = Modifier.widthIn(max = 560.dp),
+                )
+            },
         ) { innerPadding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
                     .imePadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                // Minimal top bar: Brand + Status pill + optional Weather chip + Settings
-                Row(
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 720.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                // Compact Top Cockpit Strip: Wordmark + Status + Telemetry + Accessibility + Settings
+                CockpitSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 720.dp),
+                    cornerRadius = 18.dp,
+                    accentGlow = orbActive || state.isLockdownAlertActive,
+                    contentPadding = 6.dp,
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column {
-                            Text(
-                                text = buildAnnotatedString {
-                                    withStyle(SpanStyle(color = Color.White)) { append("VYOM") }
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            Text(
-                                text = stringResource(R.string.hud_brand_subtitle),
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 9.sp,
-                                    letterSpacing = 0.8.sp,
-                                ),
-                                color = TextMuted,
-                                maxLines = 1,
-                            )
-                        }
-                        StatusBadge(
-                            status = state.status,
-                            isDeepReasoning = state.activeQueryRoute == QueryRoute.COMPLEX,
-                        )
-                        if (state.isLockdownAlertActive) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(palette.container)
-                                    .border(1.dp, palette.primary, RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .testTag("home_alert_badge"),
-                            ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column {
                                 Text(
-                                    text = stringResource(R.string.alert_mode_badge),
+                                    text = buildAnnotatedString {
+                                        withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold)) {
+                                            append("VYOM")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.titleMedium.copy(letterSpacing = 1.6.sp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.hud_brand_subtitle),
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        letterSpacing = 1.2.sp,
+                                        fontSize = 8.sp,
+                                        letterSpacing = 0.8.sp,
                                     ),
-                                    color = palette.primary,
+                                    color = TextMuted,
+                                    maxLines = 1,
                                 )
                             }
+                            StatusBadge(
+                                status = state.status,
+                                isDeepReasoning = state.activeQueryRoute == QueryRoute.COMPLEX,
+                            )
+                            if (state.isLockdownAlertActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(palette.container)
+                                        .border(1.dp, palette.primary, RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                        .testTag("home_alert_badge"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.alert_mode_badge),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            letterSpacing = 1.1.sp,
+                                        ),
+                                        color = palette.primary,
+                                    )
+                                }
+                            }
                         }
-                    }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        val weather = state.weatherSnapshot
-                        if (settings.weatherEnabled && weather != null) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(end = 4.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MutedDark)
-                                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .testTag("home_weather_badge"),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
+                            val weather = state.weatherSnapshot
+                            if (settings.weatherEnabled && weather != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 2.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.primary.copy(alpha = 0.12f))
+                                        .border(1.dp, palette.borderSoft, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                        .testTag("home_weather_badge"),
+                                ) {
+                                    Text(
+                                        text = "${weather.temperatureC}°C",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = palette.accent,
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = onOpenAccessibility,
+                                modifier = Modifier.testTag("accessibility_hub_button"),
                             ) {
-                                Text(
-                                    text = "${weather.temperatureC}°C",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.accent,
+                                Icon(
+                                    imageVector = Icons.Rounded.AccessibilityNew,
+                                    contentDescription = stringResource(R.string.cd_accessibility_open),
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
-                        }
 
-                        IconButton(
-                            onClick = onOpenDeskDock,
-                            modifier = Modifier.testTag("desk_dock_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NightsStay,
-                                contentDescription = stringResource(R.string.cd_desk_dock_open),
-                                tint = palette.accent,
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onOpenConnectors,
-                            modifier = Modifier.testTag("home_connectors_icon_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Extension,
-                                contentDescription = stringResource(R.string.cd_connectors_open),
-                                tint = palette.accent,
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onOpenAccessibility,
-                            modifier = Modifier.testTag("accessibility_hub_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AccessibilityNew,
-                                contentDescription = stringResource(R.string.cd_accessibility_open),
-                                tint = palette.accent,
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.testTag("settings_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Settings,
-                                contentDescription = stringResource(R.string.cd_settings_open),
-                                tint = palette.accent,
-                            )
+                            IconButton(
+                                onClick = onOpenSettings,
+                                modifier = Modifier.testTag("settings_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Settings,
+                                    contentDescription = stringResource(R.string.cd_settings_open),
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Main Scrollable Cockpit Body (Orb Hero elevated at top + Smart Drawers below)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .widthIn(max = 640.dp)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // Elevated Hero Orb Stage
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        OrbitalHeroHalo(
+                            isActive = orbActive,
+                            modifier = Modifier
+                                .size(292.dp)
+                                .clickable(
+                                    enabled = state.status == VoiceEngineStatus.SPEAKING ||
+                                        state.status == VoiceEngineStatus.THINKING,
+                                    onClick = { viewModel.interruptToListen() },
+                                ),
+                        ) {
+                            VoiceOrb(
+                                isListening = orbActive,
+                                audioLevelProvider = { viewModel.liveAudioLevel.value },
+                                targetFps = settings.targetFps,
+                                highDetail = settings.highDetailOrb,
+                                visualPulse = state.activeVisualPulse,
+                                stealthWhisperMode = state.isWhisperModeActive,
+                                modifier = Modifier.size(246.dp),
+                            )
+                        }
+
+                        if (settings.showWaveformOnHome) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            WaveformBars(
+                                isListening = waveformActive,
+                                audioLevelProvider = { viewModel.liveAudioLevel.value },
+                                targetFps = settings.targetFps,
+                                modifier = Modifier.widthIn(max = 380.dp),
+                            )
+                        }
+
+                        if (state.interim.isNotBlank() || state.lastUserCommand.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val isLiveInterim = state.interim.isNotBlank()
+                            VoiceCommandBanner(
+                                label = stringResource(
+                                    when {
+                                        isLiveInterim -> R.string.cmd_listening_label
+                                        state.lastCommandWasVoice -> R.string.cmd_heard_label
+                                        else -> R.string.cmd_typed_label
+                                    },
+                                ),
+                                text = if (isLiveInterim) state.interim else state.lastUserCommand,
+                                isVoice = isLiveInterim || state.lastCommandWasVoice,
+                                wasAutoCorrected = !isLiveInterim && state.lastCommandWasCorrected,
+                                rawHeard = if (!isLiveInterim) state.lastRawVoiceCommand else "",
+                                canEdit = !isLiveInterim && state.lastUserCommand.isNotBlank(),
+                                onEditClick = { editingCommandText = state.lastUserCommand },
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Primary Voice Control Cluster (directly under the Orb hero)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            PrimaryVoiceButton(
+                                status = state.status,
+                                isListening = state.isListening,
+                                isSimulating = state.isSimulating,
+                                onClick = onToggleListen,
+                            )
+
+                            IconButton(
+                                onClick = { showCommandInput = !showCommandInput },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(if (showCommandInput) CardDark else SecondaryDark)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (showCommandInput) palette.accentBorderSoft else BorderSubtle,
+                                        shape = CircleShape,
+                                    )
+                                    .testTag("toggle_command_input_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Keyboard,
+                                    contentDescription = stringResource(R.string.cd_ask_keyboard),
+                                    tint = if (showCommandInput) palette.accent else TextBody,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+
+                            Button(
+                                onClick = onOpenLiveMode,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.container,
+                                    contentColor = palette.accent,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .border(1.dp, palette.accentBorderSoft, CircleShape)
+                                    .testTag("open_live_mode_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.btn_live_mode).uppercase(Locale.US),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.4.sp),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        // Inline Quick Command Input (opens right below primary controls)
+                        AnimatedVisibility(visible = showCommandInput) {
+                            val sendQuery = {
+                                val q = commandDraft.trim()
+                                if (q.isNotEmpty()) {
+                                    commandDraft = ""
+                                    showCommandInput = false
+                                    viewModel.submitTextQuery(q)
+                                }
+                            }
+                            val mentionChips = remember(state.connectorsSnapshot) {
+                                buildList {
+                                    val snap = state.connectorsSnapshot
+                                    snap.appConnectors.forEach { item ->
+                                        val key = item.definition.id.wireKey.lowercase(Locale.US)
+                                        add(Triple(key, "@$key", item.isActiveForAi))
+                                    }
+                                    snap.connectors.forEach { item ->
+                                        val key = item.definition.id.wireKey.lowercase(Locale.US)
+                                        add(Triple(key, "@$key", item.isActiveForAi))
+                                    }
+                                    add(Triple("mcp", "@mcp", snap.mcpServers.any { it.isActiveForAi }))
+                                }.sortedByDescending { it.third }
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(top = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .testTag("home_connector_mentions_strip"),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    mentionChips.forEach { (key, tagLabel, isActive) ->
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    val stripped = commandDraft
+                                                        .replaceFirst(Regex("""^@\S+\s*"""), "")
+                                                        .trimStart()
+                                                    commandDraft = if (stripped.isEmpty()) "$tagLabel " else "$tagLabel $stripped"
+                                                }
+                                                .testTag("home_mention_chip_$key"),
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (isActive) palette.primary.copy(alpha = 0.2f) else CardDark.copy(alpha = 0.78f),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (isActive) palette.primary.copy(alpha = 0.7f) else BorderSubtle,
+                                                ),
+                                            ) {
+                                                Text(
+                                                    text = tagLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                                    ),
+                                                    color = if (isActive) palette.accent else TextMuted,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = commandDraft,
+                                        onValueChange = { commandDraft = it },
+                                        placeholder = {
+                                            Text(
+                                                text = stringResource(R.string.ask_jarvis_hint),
+                                                color = TextMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                        keyboardActions = KeyboardActions(onSend = { sendQuery() }),
+                                        shape = RoundedCornerShape(24.dp),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = palette.accent,
+                                            unfocusedBorderColor = palette.borderSoft,
+                                            focusedContainerColor = CardDark.copy(alpha = 0.9f),
+                                            unfocusedContainerColor = CardDark.copy(alpha = 0.8f),
+                                            focusedTextColor = TextBody,
+                                            unfocusedTextColor = TextBody,
+                                            cursorColor = palette.accent,
+                                        ),
+                                        modifier = Modifier.weight(1f).testTag("quick_command_input"),
+                                    )
+
+                                    if (settings.visionEnabled) {
+                                        IconButton(
+                                            onClick = openCameraScan,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .background(SecondaryDark)
+                                                .border(1.dp, BorderSubtle, CircleShape)
+                                                .testTag("home_vision_camera_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CameraAlt,
+                                                contentDescription = stringResource(R.string.cd_camera_scan),
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                homePhotoPickerLauncher.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .background(SecondaryDark)
+                                                .border(1.dp, BorderSubtle, CircleShape)
+                                                .testTag("home_vision_photo_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PhotoLibrary,
+                                                contentDescription = stringResource(R.string.cd_pick_vision_photo),
+                                                tint = palette.accent,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = sendQuery,
+                                        enabled = commandDraft.isNotBlank(),
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(if (commandDraft.isNotBlank()) palette.primary else SecondaryDark)
+                                            .testTag("send_command_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                                            contentDescription = stringResource(R.string.cd_send_query),
+                                            tint = if (commandDraft.isNotBlank()) VoidBlack else TextDim,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Smart Drawer 1: Live Feed, Replies & Dynamic Cards
+                    CockpitSmartDrawer(
+                        title = "Live Feed & Cards",
+                        subtitle = when {
+                            state.aiError != null -> "Recovery action available"
+                            !liveCaptionText.isNullOrBlank() -> liveCaptionText.take(42)
+                            state.latestA2uiCard != null -> state.latestA2uiCard?.title.orEmpty()
+                            else -> "Replies, grounding sources & smart cards"
+                        },
+                        icon = Icons.Rounded.AutoAwesome,
+                        expanded = liveDrawerExpanded,
+                        onToggle = { liveDrawerExpanded = !liveDrawerExpanded },
+                        badgeText = when {
+                            state.aiError != null -> "ERR"
+                            hasLiveFeedContent -> "LIVE"
+                            else -> null
+                        },
+                        highlight = state.aiError != null || hasLiveFeedContent,
+                        testTag = "home_drawer_live_feed",
+                    ) {
+                        val errMsg = state.aiError
+                        if (errMsg != null) {
+                            AiErrorRecoveryCard(
+                                message = errMsg,
+                                canRetry = !state.lastFailedPrompt.isNullOrBlank(),
+                                onRetry = viewModel::retryLastAiQuery,
+                                onOpenGemini = { viewModel.openInGeminiApp(context) },
+                                onDismiss = viewModel::dismissAiError,
+                            )
+                        } else if (!liveCaptionText.isNullOrBlank()) {
+                            if (!isDeepThinkingState && state.assistantReply.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 240.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .testTag("live_caption_text"),
+                                ) {
+                                    FormattedReplyContent(
+                                        text = liveCaptionText,
+                                        textColor = palette.accent.copy(alpha = 0.94f),
+                                        textStyle = MaterialTheme.typography.bodyMedium,
+                                        textAlign = TextAlign.Start,
+                                        testTagPrefix = "home_reply",
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = liveCaptionText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.accent.copy(alpha = if (isDeepThinkingState) 0.96f else 0.88f),
+                                    textAlign = TextAlign.Start,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("live_caption_text"),
+                                )
+                            }
+                            if (!isDeepThinkingState && state.lastRouteBadge.isNotBlank()) {
+                                val isUpgraded = state.lastRouteBadge.contains("upgraded", ignoreCase = true)
+                                val modelSuffix = state.lastModelUsed.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                val latencySuffix = state.lastTurnLatencyMs.takeIf { it > 0L }?.let { " · ${it}ms" }.orEmpty()
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isUpgraded) palette.primary.copy(alpha = 0.16f) else CardDark.copy(alpha = 0.78f),
+                                    border = BorderStroke(
+                                        width = 0.8.dp,
+                                        color = if (isUpgraded) palette.primary.copy(alpha = 0.55f) else BorderSubtle,
+                                    ),
+                                    modifier = Modifier.testTag("home_route_badge"),
+                                ) {
+                                    Text(
+                                        text = "${state.lastRouteBadge}$modelSuffix$latencySuffix",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            letterSpacing = 0.5.sp,
+                                        ),
+                                        color = if (isUpgraded) palette.primary else TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Tap Listen or type a command to see live answers, citations, and interactive HUD cards here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                            )
+                        }
+
+                        if (state.lastGroundingSources.isNotEmpty()) {
+                            GroundingSourcesRow(sources = state.lastGroundingSources)
+                        }
+
+                        val a2uiCard = state.latestA2uiCard
+                        val latestLiveHud = (state.liveMessages.lastOrNull {
+                            it.sender == com.example.live.LiveMessageSender.JARVIS
+                        }?.card as? com.example.live.LiveVisualCard.DynamicHudCard)?.document
+                        val isDuplicateLiveCard = a2uiCard != null &&
+                            latestLiveHud != null &&
+                            latestLiveHud.title == a2uiCard.title &&
+                            latestLiveHud.blocks.size == a2uiCard.blocks.size
+                        if (settings.generativeHudCardsEnabled && a2uiCard != null && !isDuplicateLiveCard) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                ZioDynamicHudCard(
+                                    document = a2uiCard,
+                                    onExecuteCommand = { cmd -> viewModel.submitTextQuery(cmd) },
+                                )
+                                IconButton(
+                                    onClick = viewModel::dismissLatestA2uiCard,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .testTag("dismiss_a2ui_card_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.error_dismiss_cd),
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Smart Drawer 2: Status, Mode Pills, Telemetry & Digest
+                    val statusBadgeCount = buildList {
+                        add("style")
+                        if (state.connectorsSnapshot.activeCount > 0) add("conn")
+                        if (state.isEffectivelyOffline) add("off")
+                        if (settings.busyModeEnabled) add("busy")
+                        if (state.unreadDigestCount > 0) add("digest")
+                        if (state.backgroundTasks.isNotEmpty()) add("bg")
+                    }.size
+                    CockpitSmartDrawer(
+                        title = "Status & Telemetry",
+                        subtitle = "Voice style, links, PC Hub, telemetry & briefings",
+                        icon = Icons.Rounded.Sensors,
+                        expanded = statusDrawerExpanded,
+                        onToggle = { statusDrawerExpanded = !statusDrawerExpanded },
+                        badgeText = if (state.unreadDigestCount > 0) "${state.unreadDigestCount} NEW" else "$statusBadgeCount ACTIVE",
+                        highlight = state.unreadDigestCount > 0 || state.backgroundTasks.isNotEmpty(),
+                        testTag = "home_drawer_status",
+                    ) {
 
                 val activePreset = VoiceStyleDeliveryEngine.findPreset(settings.activePresetId)
                     ?: VoiceStyleDeliveryEngine.defaultPreset()
@@ -705,7 +1251,6 @@ fun JarvisHomeScreen(
                         )
                     }
                     val activeTrace = state.lastPipelineTrace
-                    var showTraceDialog by remember { mutableStateOf(false) }
                     if (settings.showPipelineTrace && activeTrace != null) {
                         Box(
                             contentAlignment = Alignment.Center,
@@ -721,13 +1266,80 @@ fun JarvisHomeScreen(
                             )
                         }
                     }
-                    if (showTraceDialog && activeTrace != null) {
-                        PipelineTraceDialog(
-                            trace = activeTrace,
-                            onDismiss = { showTraceDialog = false },
-                        )
-                    }
                 }
+
+                if (settings.showTelemetryOnHome) {
+                    HudTelemetry(
+                        status = state.status,
+                        liveAudioLevel = viewModel.liveAudioLevel,
+                        isListening = orbActive,
+                        isDeepReasoning = state.activeQueryRoute == QueryRoute.COMPLEX,
+                        lastTurnLatencyMs = state.lastTurnLatencyMs,
+                        sessionEstimatedTokens = state.sessionEstimatedTokens,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                ActivityManagerBar(
+                    tasks = state.backgroundTasks,
+                    onPause = { BackgroundTaskOrchestrator.pauseTask(it) },
+                    onResume = { BackgroundTaskOrchestrator.resumeTask(it) },
+                    onCancel = { BackgroundTaskOrchestrator.cancelTask(it) },
+                    onDismiss = { BackgroundTaskOrchestrator.dismissTask(it) },
+                    onClearCompleted = { BackgroundTaskOrchestrator.clearCompleted() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                com.example.ui.components.MultitaskQueueStrip(
+                    queue = state.multitaskQueue,
+                    onCancelTask = { viewModel.cancelMultitaskItem(it) },
+                    onPromoteTask = { viewModel.promoteMultitaskItem(it) },
+                    onStopAll = { viewModel.cancelAllMultitasks(speakNotice = true) },
+                    onClearCompleted = { viewModel.clearCompletedMultitasks() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (state.notificationDigestReport != null || state.unreadDigestCount > 0) {
+                    NotificationDigestHudCard(
+                        report = state.notificationDigestReport,
+                        unreadCount = state.unreadDigestCount,
+                        onSummarizeNow = { viewModel.runNotificationDigest(speakAloud = true) },
+                        onMarkDigested = { viewModel.markNotificationsDigested() },
+                        onQuickReplyPrompt = { prompt -> viewModel.submitTextQuery(prompt) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } // End Status & Telemetry Drawer
+
+            // Smart Drawer 3: Transcript Feed
+            if (settings.showTranscriptOnHome || state.transcript.isNotBlank()) {
+                val transcriptLineCount = state.transcript.lineSequence().count { it.isNotBlank() }
+                CockpitSmartDrawer(
+                    title = "Transcript",
+                    subtitle = if (transcriptLineCount == 0) "No transcript entries yet" else "$transcriptLineCount lines captured",
+                    icon = Icons.Rounded.Forum,
+                    expanded = transcriptDrawerExpanded,
+                    onToggle = { transcriptDrawerExpanded = !transcriptDrawerExpanded },
+                    badgeText = if (transcriptLineCount > 0) "$transcriptLineCount" else null,
+                    testTag = "home_drawer_transcript",
+                ) {
+                    TranscriptPanel(
+                        transcript = state.transcript,
+                        interim = state.interim,
+                        speechSupported = state.speechSupported,
+                        onClear = viewModel::clearTranscript,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            val traceSnapshot = state.lastPipelineTrace
+            if (showTraceDialog && traceSnapshot != null) {
+                PipelineTraceDialog(
+                    trace = traceSnapshot,
+                    onDismiss = { showTraceDialog = false },
+                )
+            }
 
                 AnimatedVisibility(visible = state.pcControlNoticeMessage.isNotBlank() && state.pcControlNoticeMessage.contains("offline", ignoreCase = true)) {
                     Row(
@@ -809,245 +1421,7 @@ fun JarvisHomeScreen(
                     }
                 }
 
-                ActivityManagerBar(
-                    tasks = state.backgroundTasks,
-                    onPause = { BackgroundTaskOrchestrator.pauseTask(it) },
-                    onResume = { BackgroundTaskOrchestrator.resumeTask(it) },
-                    onCancel = { BackgroundTaskOrchestrator.cancelTask(it) },
-                    onDismiss = { BackgroundTaskOrchestrator.dismissTask(it) },
-                    onClearCompleted = { BackgroundTaskOrchestrator.clearCompleted() },
-                    modifier = Modifier.widthIn(max = 600.dp).padding(top = 6.dp),
-                )
-
-                if (showStylePickerDialog) {
-                    AlertDialog(
-                        onDismissRequest = { showStylePickerDialog = false },
-                        containerColor = CardDark,
-                        titleContentColor = palette.accent,
-                        title = { Text("Voice Delivery Style") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                VoiceStyleDeliveryEngine.BUILTIN_PRESETS.forEach { preset ->
-                                    val isSelected = settings.activePresetId == preset.id
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isSelected) palette.container else MutedDark)
-                                            .border(
-                                                1.dp,
-                                                if (isSelected) palette.accent else BorderSubtle,
-                                                RoundedCornerShape(10.dp),
-                                            )
-                                            .clickable {
-                                                viewModel.setActiveStylePreset(preset.id)
-                                                showStylePickerDialog = false
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                                            .testTag("hud_quick_style_${preset.id}"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Column {
-                                            Text(
-                                                text = preset.name,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = if (isSelected) palette.accent else TextBody,
-                                            )
-                                            Text(
-                                                text = "${preset.category.label} · ${preset.recommendedGeminiVoice}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = TextMuted,
-                                            )
-                                        }
-                                        if (isSelected) {
-                                            Text(
-                                                text = "ACTIVE",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.accent,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { showStylePickerDialog = false }) {
-                                Text("Close", color = palette.accent)
-                            }
-                        },
-                    )
-                }
-
-                if (settings.showTelemetryOnHome) {
-                    HudTelemetry(
-                        status = state.status,
-                        liveAudioLevel = viewModel.liveAudioLevel,
-                        isListening = orbActive,
-                        isDeepReasoning = state.activeQueryRoute == QueryRoute.COMPLEX,
-                        lastTurnLatencyMs = state.lastTurnLatencyMs,
-                        sessionEstimatedTokens = state.sessionEstimatedTokens,
-                        modifier = Modifier.widthIn(max = 600.dp).padding(top = 8.dp),
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().widthIn(max = 520.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clickable(
-                                enabled = state.status == VoiceEngineStatus.SPEAKING ||
-                                    state.status == VoiceEngineStatus.THINKING,
-                                onClick = { viewModel.interruptToListen() },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        VoiceOrb(
-                            isListening = orbActive,
-                            audioLevelProvider = { viewModel.liveAudioLevel.value },
-                            targetFps = settings.targetFps,
-                            highDetail = settings.highDetailOrb,
-                            visualPulse = state.activeVisualPulse,
-                            stealthWhisperMode = state.isWhisperModeActive,
-                            modifier = Modifier.widthIn(max = 360.dp),
-                        )
-                    }
-
-                    if (settings.showWaveformOnHome) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        WaveformBars(
-                            isListening = waveformActive,
-                            audioLevelProvider = { viewModel.liveAudioLevel.value },
-                            targetFps = settings.targetFps,
-                            modifier = Modifier.widthIn(max = 420.dp),
-                        )
-                    }
-
-                    if (state.interim.isNotBlank() || state.lastUserCommand.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        val isLiveInterim = state.interim.isNotBlank()
-                        VoiceCommandBanner(
-                            label = stringResource(
-                                when {
-                                    isLiveInterim -> R.string.cmd_listening_label
-                                    state.lastCommandWasVoice -> R.string.cmd_heard_label
-                                    else -> R.string.cmd_typed_label
-                                },
-                            ),
-                            text = if (isLiveInterim) state.interim else state.lastUserCommand,
-                            isVoice = isLiveInterim || state.lastCommandWasVoice,
-                            wasAutoCorrected = !isLiveInterim && state.lastCommandWasCorrected,
-                            rawHeard = if (!isLiveInterim) state.lastRawVoiceCommand else "",
-                            canEdit = !isLiveInterim && state.lastUserCommand.isNotBlank(),
-                            onEditClick = { editingCommandText = state.lastUserCommand },
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-
-                    val errMsg = state.aiError
-                    if (errMsg != null) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        AiErrorRecoveryCard(
-                            message = errMsg,
-                            canRetry = !state.lastFailedPrompt.isNullOrBlank(),
-                            onRetry = viewModel::retryLastAiQuery,
-                            onOpenGemini = { viewModel.openInGeminiApp(context) },
-                            onDismiss = viewModel::dismissAiError,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    } else {
-                        val isDeepThinking = state.status == VoiceEngineStatus.THINKING &&
-                            state.activeQueryRoute == QueryRoute.COMPLEX &&
-                            state.assistantReply.isBlank()
-                        val captionText = when {
-                            isDeepThinking -> stringResource(R.string.status_deep_reasoning)
-                            state.assistantReply.isNotBlank() &&
-                                (state.status == VoiceEngineStatus.SPEAKING ||
-                                    state.status == VoiceEngineStatus.THINKING ||
-                                    state.isSessionActive) -> state.assistantReply
-                            state.status == VoiceEngineStatus.THINKING -> stringResource(R.string.status_thinking)
-                            else -> null
-                        }
-                        if (!captionText.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            if (!isDeepThinking && state.assistantReply.isNotBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 220.dp)
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 12.dp)
-                                        .testTag("live_caption_text"),
-                                ) {
-                                    FormattedReplyContent(
-                                        text = captionText,
-                                        textColor = palette.accent.copy(alpha = 0.92f),
-                                        textStyle = MaterialTheme.typography.bodyMedium,
-                                        textAlign = TextAlign.Start,
-                                        testTagPrefix = "home_reply",
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    text = captionText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.accent.copy(alpha = if (isDeepThinking) 0.96f else 0.88f),
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp)
-                                        .testTag("live_caption_text"),
-                                )
-                            }
-                            if (!isDeepThinking && state.lastRouteBadge.isNotBlank()) {
-                                val isUpgraded = state.lastRouteBadge.contains("upgraded", ignoreCase = true)
-                                val modelSuffix = state.lastModelUsed.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-                                val latencySuffix = state.lastTurnLatencyMs.takeIf { it > 0L }?.let { " · ${it}ms" }.orEmpty()
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isUpgraded) palette.primary.copy(alpha = 0.16f) else CardDark.copy(alpha = 0.78f),
-                                    border = BorderStroke(
-                                        width = 0.8.dp,
-                                        color = if (isUpgraded) palette.primary.copy(alpha = 0.55f) else BorderSubtle,
-                                    ),
-                                    modifier = Modifier.testTag("home_route_badge"),
-                                ) {
-                                    Text(
-                                        text = "${state.lastRouteBadge}$modelSuffix$latencySuffix",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.sp,
-                                            letterSpacing = 0.5.sp,
-                                        ),
-                                        color = if (isUpgraded) palette.primary else TextMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                    )
-                                }
-                            }
-                        }
-                        if (state.lastGroundingSources.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            GroundingSourcesRow(sources = state.lastGroundingSources)
-                        }
-                    }
-
-                    com.example.ui.components.MultitaskQueueStrip(
-                        queue = state.multitaskQueue,
-                        onCancelTask = { viewModel.cancelMultitaskItem(it) },
-                        onPromoteTask = { viewModel.promoteMultitaskItem(it) },
-                        onStopAll = { viewModel.cancelAllMultitasks(speakNotice = true) },
-                        onClearCompleted = { viewModel.clearCompletedMultitasks() },
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
+                // Priority Live Banners & Action Cards (always visible when urgent/active)
 
                     val agentMission = state.agentMissionState
                     if (agentMission.status != com.example.agent.AgentMissionStatus.IDLE) {
@@ -1533,48 +1907,7 @@ fun JarvisHomeScreen(
                         )
                     }
 
-                    val a2uiCard = state.latestA2uiCard
-                    val latestLiveHud = (state.liveMessages.lastOrNull {
-                        it.sender == com.example.live.LiveMessageSender.JARVIS
-                    }?.card as? com.example.live.LiveVisualCard.DynamicHudCard)?.document
-                    val isDuplicateLiveCard = a2uiCard != null &&
-                        latestLiveHud != null &&
-                        latestLiveHud.title == a2uiCard.title &&
-                        latestLiveHud.blocks.size == a2uiCard.blocks.size
-                    if (settings.generativeHudCardsEnabled && a2uiCard != null && !isDuplicateLiveCard) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                            ZioDynamicHudCard(
-                                document = a2uiCard,
-                                onExecuteCommand = { cmd -> viewModel.submitTextQuery(cmd) },
-                            )
-                            IconButton(
-                                onClick = viewModel::dismissLatestA2uiCard,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .testTag("dismiss_a2ui_card_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = stringResource(R.string.error_dismiss_cd),
-                                    tint = TextMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    if (state.notificationDigestReport != null || state.unreadDigestCount > 0) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        NotificationDigestHudCard(
-                            report = state.notificationDigestReport,
-                            unreadCount = state.unreadDigestCount,
-                            onSummarizeNow = { viewModel.runNotificationDigest(speakAloud = true) },
-                            onMarkDigested = { viewModel.markNotificationsDigested() },
-                            onQuickReplyPrompt = { prompt -> viewModel.submitTextQuery(prompt) },
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
+                    // (A2UI card and Notification Digest moved cleanly into Smart Drawers above)
 
                     val ramble = state.rambleDictationState
                     if (ramble.active) {
@@ -1653,466 +1986,265 @@ fun JarvisHomeScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        ProModeChip(
-                            proModeEnabled = settings.proModeEnabled,
-                            onToggle = viewModel::toggleProMode,
-                            tag = "home_pro_mode_chip",
-                        )
-                        Surface(
-                            onClick = { viewModel.requestScreenAwarenessAnalysis() },
-                            shape = CircleShape,
-                            color = MutedDark.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, palette.borderSoft),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("home_ask_screen_chip"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ScreenshotMonitor,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.home_ask_screen_chip),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 11.sp,
-                                        letterSpacing = 1.0.sp,
-                                    ),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = onOpenConsole,
-                            shape = CircleShape,
-                            color = MutedDark.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, palette.borderSoft),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("home_console_chip"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Terminal,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.console_chip_label),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 11.sp,
-                                        letterSpacing = 1.1.sp,
-                                    ),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = { viewModel.openFocusGuardScreen() },
-                            shape = CircleShape,
-                            color = MutedDark.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, palette.borderSoft),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("home_study_guard_chip"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Shield,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.home_study_guard_chip),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = { viewModel.openInterpreterScreen() },
-                            shape = CircleShape,
-                            color = MutedDark.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, palette.borderSoft),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("home_interpreter_chip"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Translate,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.home_interpreter_chip),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = { viewModel.openDocumentStudyBuddyScreen() },
-                            shape = CircleShape,
-                            color = MutedDark.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, palette.borderSoft),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("home_doc_buddy_chip"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.home_doc_buddy_chip),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = { viewModel.dockAsFloatingBubble() },
-                            shape = CircleShape,
-                            color = MutedDark.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, palette.borderSoft),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("home_bubble_chip"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.BubbleChart,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.home_bubble_chip),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        val cursorActive = settings.agentCursorManualEnabled
-                        Surface(
-                            onClick = {
-                                if (!viewModel.toggleAgentCursorManual()) {
-                                    context.startActivity(viewModel.buildAccessibilitySettingsIntent())
-                                }
-                            },
-                            shape = CircleShape,
-                            color = if (cursorActive) palette.primary.copy(alpha = 0.24f) else MutedDark.copy(alpha = 0.72f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (cursorActive) palette.accent else palette.borderSoft,
-                            ),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("home_cursor_chip"),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.GpsFixed,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.home_cursor_chip),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
-                                    color = palette.accent,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                }
+                    Spacer(modifier = Modifier.height(14.dp))
+                } // End scrollable cockpit body
+            }
+        }
+    }
 
-                if (settings.showTranscriptOnHome) {
-                    TranscriptPanel(
-                        transcript = state.transcript,
-                        interim = state.interim,
-                        speechSupported = state.speechSupported,
-                        onClear = viewModel::clearTranscript,
-                        modifier = Modifier.widthIn(max = 600.dp).padding(bottom = 10.dp),
-                    )
-                }
-
-                AnimatedVisibility(visible = showCommandInput) {
-                    val sendQuery = {
-                        val q = commandDraft.trim()
-                        if (q.isNotEmpty()) {
-                            commandDraft = ""
-                            showCommandInput = false
-                            viewModel.submitTextQuery(q)
-                        }
-                    }
-                    val mentionChips = remember(state.connectorsSnapshot) {
-                        buildList {
-                            val snap = state.connectorsSnapshot
-                            snap.appConnectors.forEach { item ->
-                                val key = item.definition.id.wireKey.lowercase(Locale.US)
-                                add(Triple(key, "@$key", item.isActiveForAi))
-                            }
-                            snap.connectors.forEach { item ->
-                                val key = item.definition.id.wireKey.lowercase(Locale.US)
-                                add(Triple(key, "@$key", item.isActiveForAi))
-                            }
-                            add(Triple("mcp", "@mcp", snap.mcpServers.any { it.isActiveForAi }))
-                        }.sortedByDescending { it.third }
-                    }
-                    Column(
-                        modifier = Modifier.fillMaxWidth().widthIn(max = 560.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
+    if (showStylePickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showStylePickerDialog = false },
+            containerColor = CardDark,
+            titleContentColor = palette.accent,
+            title = { Text("Voice Delivery Style") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VoiceStyleDeliveryEngine.BUILTIN_PRESETS.forEach { preset ->
+                        val isSelected = settings.activePresetId == preset.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .testTag("home_connector_mentions_strip"),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            mentionChips.forEach { (key, tagLabel, isActive) ->
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            val stripped = commandDraft
-                                                .replaceFirst(Regex("""^@\S+\s*"""), "")
-                                                .trimStart()
-                                            commandDraft = if (stripped.isEmpty()) "$tagLabel " else "$tagLabel $stripped"
-                                        }
-                                        .testTag("home_mention_chip_$key"),
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (isActive) palette.primary.copy(alpha = 0.2f) else CardDark.copy(alpha = 0.78f),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isActive) palette.primary.copy(alpha = 0.7f) else BorderSubtle,
-                                        ),
-                                    ) {
-                                        Text(
-                                            text = tagLabel,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 11.sp,
-                                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                            ),
-                                            color = if (isActive) palette.accent else TextMuted,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        )
-                                    }
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSelected) palette.container else MutedDark)
+                                .border(
+                                    1.dp,
+                                    if (isSelected) palette.accent else BorderSubtle,
+                                    RoundedCornerShape(10.dp),
+                                )
+                                .clickable {
+                                    viewModel.setActiveStylePreset(preset.id)
+                                    showStylePickerDialog = false
                                 }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("hud_quick_style_${preset.id}"),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            OutlinedTextField(
-                                value = commandDraft,
-                                onValueChange = { commandDraft = it },
-                                placeholder = {
-                                    Text(
-                                        text = stringResource(R.string.ask_jarvis_hint),
-                                        color = TextMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(onSend = { sendQuery() }),
-                                shape = RoundedCornerShape(24.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = palette.accent,
-                                    unfocusedBorderColor = palette.borderSoft,
-                                    focusedContainerColor = CardDark.copy(alpha = 0.9f),
-                                    unfocusedContainerColor = CardDark.copy(alpha = 0.8f),
-                                    focusedTextColor = TextBody,
-                                    unfocusedTextColor = TextBody,
-                                    cursorColor = palette.accent,
-                                ),
-                                modifier = Modifier.weight(1f).testTag("quick_command_input"),
-                            )
-
-                        if (settings.visionEnabled) {
-                            IconButton(
-                                onClick = {
-                                    val uri = viewModel.createCameraCaptureUri()
-                                    if (uri != null) {
-                                        pendingCameraUri = uri
-                                        homeCameraLauncher.launch(uri)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(SecondaryDark)
-                                    .border(1.dp, BorderSubtle, CircleShape)
-                                    .testTag("home_vision_camera_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CameraAlt,
-                                    contentDescription = stringResource(R.string.cd_camera_scan),
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(20.dp),
+                            Column {
+                                Text(
+                                    text = preset.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isSelected) palette.accent else TextBody,
+                                )
+                                Text(
+                                    text = "${preset.category.label} · ${preset.recommendedGeminiVoice}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
                                 )
                             }
-
-                            IconButton(
-                                onClick = {
-                                    homePhotoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                    )
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(SecondaryDark)
-                                    .border(1.dp, BorderSubtle, CircleShape)
-                                    .testTag("home_vision_photo_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PhotoLibrary,
-                                    contentDescription = stringResource(R.string.cd_pick_vision_photo),
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(20.dp),
+                            if (isSelected) {
+                                Text(
+                                    text = "ACTIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
                                 )
                             }
                         }
-
-                        IconButton(
-                            onClick = sendQuery,
-                            enabled = commandDraft.isNotBlank(),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(if (commandDraft.isNotBlank()) palette.primary else SecondaryDark)
-                                .testTag("send_command_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = stringResource(R.string.cd_send_query),
-                                tint = if (commandDraft.isNotBlank()) VoidBlack else TextDim,
-                            )
-                        }
-                    }
                     }
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStylePickerDialog = false }) {
+                    Text("Close", color = palette.accent)
+                }
+            },
+        )
+    }
 
-                Row(
-                    modifier = Modifier.padding(bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    if (showToolsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showToolsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = CardDark,
+            contentColor = TextBody,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = "COCKPIT TOOLS",
+                    style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 1.6.sp),
+                    color = palette.accent,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    PrimaryVoiceButton(
-                        status = state.status,
-                        isListening = state.isListening,
-                        isSimulating = state.isSimulating,
-                        onClick = onToggleListen,
+                    ProModeChip(
+                        proModeEnabled = settings.proModeEnabled,
+                        onToggle = {
+                            viewModel.toggleProMode()
+                        },
+                        tag = "home_pro_mode_chip",
                     )
-
-                    IconButton(
-                        onClick = { showCommandInput = !showCommandInput },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(if (showCommandInput) CardDark else SecondaryDark)
-                            .border(
-                                width = 1.dp,
-                                color = if (showCommandInput) palette.accentBorderSoft else BorderSubtle,
-                                shape = CircleShape,
-                            )
-                            .testTag("toggle_command_input_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Keyboard,
-                            contentDescription = stringResource(R.string.cd_ask_keyboard),
-                            tint = if (showCommandInput) palette.accent else TextBody,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-
-                    Button(
-                        onClick = onOpenLiveMode,
+                    Surface(
+                        onClick = {
+                            showToolsSheet = false
+                            viewModel.requestScreenAwarenessAnalysis()
+                        },
                         shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.container,
-                            contentColor = palette.accent,
-                        ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        color = MutedDark.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, palette.borderSoft),
                         modifier = Modifier
-                            .height(48.dp)
-                            .border(1.dp, palette.accentBorderSoft, CircleShape)
-                            .testTag("open_live_mode_button"),
+                            .heightIn(min = 48.dp)
+                            .testTag("home_ask_screen_chip"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.btn_live_mode).uppercase(Locale.US),
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.4.sp),
-                            maxLines = 1,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.ScreenshotMonitor, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = stringResource(R.string.home_ask_screen_chip),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            showToolsSheet = false
+                            viewModel.openFocusGuardScreen()
+                        },
+                        shape = CircleShape,
+                        color = MutedDark.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, palette.borderSoft),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_study_guard_chip"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.Shield, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = stringResource(R.string.home_study_guard_chip),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            showToolsSheet = false
+                            viewModel.openInterpreterScreen()
+                        },
+                        shape = CircleShape,
+                        color = MutedDark.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, palette.borderSoft),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_interpreter_chip"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.Translate, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = stringResource(R.string.home_interpreter_chip),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            showToolsSheet = false
+                            viewModel.openDocumentStudyBuddyScreen()
+                        },
+                        shape = CircleShape,
+                        color = MutedDark.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, palette.borderSoft),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_doc_buddy_chip"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.MenuBook, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = stringResource(R.string.home_doc_buddy_chip),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            showToolsSheet = false
+                            viewModel.dockAsFloatingBubble()
+                        },
+                        shape = CircleShape,
+                        color = MutedDark.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, palette.borderSoft),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_bubble_chip"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.BubbleChart, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = stringResource(R.string.home_bubble_chip),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    val cursorActive = settings.agentCursorManualEnabled
+                    Surface(
+                        onClick = {
+                            showToolsSheet = false
+                            if (!viewModel.toggleAgentCursorManual()) {
+                                context.startActivity(viewModel.buildAccessibilitySettingsIntent())
+                            }
+                        },
+                        shape = CircleShape,
+                        color = if (cursorActive) palette.primary.copy(alpha = 0.24f) else MutedDark.copy(alpha = 0.85f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (cursorActive) palette.accent else palette.borderSoft,
+                        ),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_cursor_chip"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Rounded.GpsFixed, null, tint = palette.accent, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = stringResource(R.string.home_cursor_chip),
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp, letterSpacing = 1.0.sp),
+                                color = palette.accent,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }

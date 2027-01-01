@@ -4,8 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.abs
-import kotlin.math.min
 
 enum class IdleAutoOffOption(val seconds: Int, val label: String) {
     SEC_15(15, "15 sec"),
@@ -45,12 +43,15 @@ object SwitchOffWordContract {
 }
 
 /**
- * Case-insensitive and fuzzy matcher for Switch-Off Words so minor ASR slips
- * (e.g. "sleep viom", "power of", "go to slep") still cleanly power down the mic.
+ * Strict full-phrase matcher for Auto-Off / Switch-Off Words.
+ * Prevents accidental shutdown during normal conversation or when only half a phrase is spoken:
+ * - Never matches partial/half phrases (e.g. "band ho ja" never matches "Vyom band ho ja").
+ * - Never triggers inside long normal sentences (e.g. "I will go to sleep at 11" does not trigger "Go to sleep").
  */
 object SwitchOffWordMatcher {
     private val NON_ALNUM_SPACE = Regex("[^a-z0-9\\s]")
     private val MULTI_SPACE = Regex("\\s+")
+    private val EDGE_FILLERS = setOf("ok", "okay", "hey", "please", "now", "vyom", "jarvis")
 
     fun sanitizePhrase(raw: String): String {
         return raw.trim().replace(MULTI_SPACE, " ")
@@ -71,39 +72,30 @@ object SwitchOffWordMatcher {
         val normalized = normalize(transcript)
         if (normalized.isEmpty()) return false
 
-        // Exact match
+        // 1. Exact full utterance match
         if (normalized == target) return true
 
-        // Whole-phrase boundary match (e.g. "okay power off now")
-        if (" $normalized ".contains(" $target ")) return true
+        val targetWords = target.split(' ').filter { it.isNotEmpty() }
+        val inputWords = normalized.split(' ').filter { it.isNotEmpty() }
 
-        // Compact match (e.g. "switch off" vs "switchoff")
-        val compactTarget = target.replace(" ", "")
-        val compactText = normalized.replace(" ", "")
-        if (compactTarget.length >= 5 && compactText == compactTarget) return true
+        // Require all words of the target phrase — never a subset / half phrase
+        if (inputWords.size < targetWords.size) return false
 
-        // Common phonetic alias: ASR often transcribes "VYOM" as "viom", "vyoom", or "biyom"
-        val phoneticNormalized = normalized.replace(Regex("\\b(?:viom|vyoom|biyom|vyome)\\b"), "vyom")
-        if (phoneticNormalized == target || " $phoneticNormalized ".contains(" $target ")) return true
-
-        // Fuzzy edit-distance match against full utterance when lengths are comparable
-        if (target.length >= 5 && abs(phoneticNormalized.length - target.length) <= 2) {
-            val dist = levenshtein(phoneticNormalized, target)
-            val maxAllowed = if (target.length >= 10) 2 else 1
-            if (dist <= maxAllowed) return true
+        // Single-word target (e.g., "Standby"): must be the exact standalone word (never embedded in a sentence)
+        if (targetWords.size == 1) {
+            return normalized == target
         }
 
-        // Check sliding word window for short fuzzy embeds
-        val targetWords = target.split(' ')
-        val inputWords = phoneticNormalized.split(' ')
-        if (targetWords.size <= inputWords.size && target.length >= 6) {
-            val maxAllowed = if (target.length >= 10) 2 else 1
-            for (i in 0..(inputWords.size - targetWords.size)) {
-                val window = inputWords.subList(i, i + targetWords.size).joinToString(" ")
-                if (abs(window.length - target.length) <= maxAllowed && levenshtein(window, target) <= maxAllowed) {
-                    return true
-                }
-            }
+        // Multi-word target: allow exact ordered sequence, with at most 1 politeness/filler word at start OR end
+        if (inputWords.size == targetWords.size) {
+            return inputWords == targetWords
+        }
+        if (inputWords.size == targetWords.size + 1) {
+            val startsWithTarget = inputWords.subList(0, targetWords.size) == targetWords &&
+                inputWords.last() in EDGE_FILLERS
+            val endsWithTarget = inputWords.subList(1, inputWords.size) == targetWords &&
+                inputWords.first() in EDGE_FILLERS
+            return startsWithTarget || endsWithTarget
         }
 
         return false
@@ -113,17 +105,24 @@ object SwitchOffWordMatcher {
         transcript: String,
         disabledDefaults: Set<String> = emptySet(),
         customWords: List<CustomSwitchOffWord> = emptyList(),
+        primaryAutoOffPhrase: String = "",
     ): String? {
         if (transcript.isBlank()) return null
+
+        val cleanPrimary = sanitizePhrase(primaryAutoOffPhrase)
+        if (cleanPrimary.isNotEmpty() && matches(transcript, cleanPrimary)) {
+            return cleanPrimary
+        }
+
+        for (custom in customWords) {
+            if (!custom.enabled) continue
+            if (matches(transcript, custom.phrase)) return custom.phrase
+        }
 
         val disabledNormalized = disabledDefaults.map { normalize(it) }.toSet()
         for (phrase in SwitchOffWordContract.DEFAULT_PHRASES) {
             if (normalize(phrase) in disabledNormalized) continue
             if (matches(transcript, phrase)) return phrase
-        }
-        for (custom in customWords) {
-            if (!custom.enabled) continue
-            if (matches(transcript, custom.phrase)) return custom.phrase
         }
         return null
     }
@@ -162,25 +161,5 @@ object SwitchOffWordMatcher {
         } catch (_: Exception) {
             emptyList()
         }
-    }
-
-    internal fun levenshtein(a: String, b: String): Int {
-        if (a == b) return 0
-        if (a.isEmpty()) return b.length
-        if (b.isEmpty()) return a.length
-        val prev = IntArray(b.length + 1) { it }
-        val curr = IntArray(b.length + 1)
-        for (i in 1..a.length) {
-            curr[0] = i
-            for (j in 1..b.length) {
-                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-                curr[j] = min(
-                    min(curr[j - 1] + 1, prev[j] + 1),
-                    prev[j - 1] + cost,
-                )
-            }
-            curr.copyInto(prev)
-        }
-        return prev[b.length]
     }
 }

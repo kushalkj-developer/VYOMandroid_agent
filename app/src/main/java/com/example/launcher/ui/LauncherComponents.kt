@@ -115,6 +115,8 @@ fun LauncherAppTile(
     showUnreadCount: Boolean,
     unreadCount: Int,
     shieldedByFocus: Boolean,
+    iconShape: com.example.launcher.LauncherIconShape = com.example.launcher.LauncherIconShape.SQUIRCLE,
+    neonFramesEnabled: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -144,6 +146,15 @@ fun LauncherAppTile(
         }
     }
 
+    val tileShape = when (iconShape) {
+        com.example.launcher.LauncherIconShape.CIRCLE -> CircleShape
+        com.example.launcher.LauncherIconShape.SQUIRCLE -> RoundedCornerShape(16.dp)
+        com.example.launcher.LauncherIconShape.ROUNDED_SQUARE -> RoundedCornerShape(8.dp)
+        com.example.launcher.LauncherIconShape.PILL -> CircleShape
+        com.example.launcher.LauncherIconShape.HEXAGON -> RoundedCornerShape(12.dp)
+    }
+    val neonBorder = if (neonFramesEnabled) BorderStroke(1.2.dp, palette.accent.copy(alpha = 0.65f)) else null
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -167,20 +178,45 @@ fun LauncherAppTile(
             .testTag("launcher_app_${entry.packageName}"),
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
+            val privacyCfg = com.example.launcher.security.VyomPrivacyEngine.config.value
+            val disguise = com.example.launcher.security.VyomPrivacyEngine.resolveDisguise(entry.packageName, privacyCfg)
             val bmp = bitmap
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = entry.displayLabel,
-                    modifier = Modifier
-                        .size(iconSize)
-                        .clip(RoundedCornerShape(14.dp)),
-                )
+            if (disguise != null) {
+                Surface(
+                    shape = tileShape,
+                    color = palette.container.copy(alpha = 0.92f),
+                    border = neonBorder ?: BorderStroke(1.dp, palette.borderSoft),
+                    modifier = Modifier.size(iconSize),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = disguise.preset.icon,
+                            contentDescription = disguise.customLabel,
+                            tint = palette.accent,
+                            modifier = Modifier.size(iconSize * 0.54f),
+                        )
+                    }
+                }
+            } else if (bmp != null) {
+                Surface(
+                    shape = tileShape,
+                    color = Color.Transparent,
+                    border = neonBorder,
+                    modifier = Modifier.size(iconSize),
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = entry.displayLabel,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(tileShape),
+                    )
+                }
             } else {
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = tileShape,
                     color = MutedDark.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, BorderSubtle),
+                    border = neonBorder ?: BorderStroke(1.dp, BorderSubtle),
                     modifier = Modifier.size(iconSize),
                 ) {
                     Box(contentAlignment = Alignment.Center) {

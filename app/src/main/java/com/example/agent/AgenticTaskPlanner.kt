@@ -116,7 +116,7 @@ object AgenticTaskPlanner {
 
         // Pattern 1: Single app + action ("open YouTube and search lo-fi beats", "open Gemini and ask code to develop calculator")
         if (APP_AND_SEARCH_REGEX.matches(clean) && splitCompoundClauses(clean).size == 2) {
-            val m = APP_AND_SEARCH_REGEX.find(clean)!!
+            val m = APP_AND_SEARCH_REGEX.find(clean) ?: return null
             val rawApp = VyomCommandRegistry.cleanAppQuery(m.groupValues[1]).ifBlank { m.groupValues[1].trim() }
             val actionVerb = m.groupValues[2].trim().lowercase(Locale.US)
             val query = m.groupValues[3].trim()

@@ -196,14 +196,34 @@ class StandingRuleStore(
 object ZioRequestPipeline {
 
     private val RULE_SAVE_PATTERNS = listOf(
-        Regex("""^(?:remember\s+(?:that\s+)?)?whenever\s+i\s+say\s+["']?(.+?)["']?\s*(?:,|then|->|:)\s*(?:do|reply(?:\s+with)?|say|respond(?:\s+with)?|answer(?:\s+with)?)?\s*["']?(.+?)["']?[.!?]*$""", RegexOption.IGNORE_CASE),
-        Regex("""^(?:remember\s+(?:that\s+)?)?when\s+i\s+say\s+["']?(.+?)["']?\s*(?:,|then|->|:)\s*(?:do|reply(?:\s+with)?|say|respond(?:\s+with)?|answer(?:\s+with)?)?\s*["']?(.+?)["']?[.!?]*$""", RegexOption.IGNORE_CASE),
+        // Multiline or single-line: "If input command: \"X\" Do: open \"Y\"" / "If input: X Do: Y" / "If I say X then Y"
+        Regex(
+            """(?is)^(?:remember\s+(?:this|that)?\s*[:\-–—]?\s*)?(?:if|when)\s+(?:the\s+)?(?:user\s+)?(?:input(?:\s+command)?|command|i\s+say|input\s+is)\s*(?:is|equals|=|:|\-|–|—)?\s*["“']?(.+?)["”']?\s*(?:\r?\n+|,|;|->|=>|\bthen\b)\s*(?:do|then\s+do|reply(?:\s+with)?|say|respond(?:\s+with)?|answer(?:\s+with)?|action|run|execute)?\s*[:\-–—]?\s*(.+?)[.!?]*$""",
+        ),
+        // Inline without comma/newline before "do:": "If input command \"X\" do: open \"Y\""
+        Regex(
+            """(?is)^(?:remember\s+(?:this|that)?\s*[:\-–—]?\s*)?(?:if|when)\s+(?:the\s+)?(?:user\s+)?(?:input(?:\s+command)?|command|i\s+say)\s*(?:is|equals|=|:|\-|–|—)?\s*["“']?(.+?)["”']?\s+(?:do|action|then\s+do|execute)\s*[:\-–—]\s*(.+?)[.!?]*$""",
+        ),
+        // "Whenever I say X, do/reply Y" or "When I say X -> Y"
+        Regex(
+            """(?is)^(?:remember\s+(?:that\s+)?)?(?:whenever|when)\s+i\s+say\s+["“']?(.+?)["”']?\s*(?:,|then|->|=>|:)\s*(?:do\s*:?|reply(?:\s+with)?|say|respond(?:\s+with)?|answer(?:\s+with)?)?\s*(.+?)[.!?]*$""",
+        ),
     )
 
     private val EXPLICIT_MEMORY_PATTERNS = listOf(
         Regex("""^remember\s+this\s*[:\-–—]?\s+(.+?)[.!?]*$""", RegexOption.IGNORE_CASE),
         Regex("""^remember\s+that\s+(.+?)[.!?]*$""", RegexOption.IGNORE_CASE),
         Regex("""^save\s+(?:this\s+)?to\s+memory\s*[:\-–—]?\s+(.+?)[.!?]*$""", RegexOption.IGNORE_CASE),
+    )
+
+    private val ACTION_LEAD_PREFIX_REGEX = Regex(
+        """^(?:do\s*[:\-–—]\s*|action\s*:\s*|execute\s*:\s*|run\s*:\s*|then\s+|do\s+(?=(?:open|launch|start|close|turn|toggle|set|play|search|call|dial|send|message|whatsapp|lock|mute|unmute|volume|scroll|tap|click|check|take|enable|disable|navigate|open\s+)\b))""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val ACTIONABLE_COMMAND_VERB_REGEX = Regex(
+        """^(?:open|launch|start|close|turn\s+(?:on|off)|toggle|set|play|search|find|call|dial|send|message|whatsapp|lock|mute|unmute|volume|scroll|tap|click|check|take|enable|disable|navigate|ask|write|type|watch|like|subscribe)\b""",
+        RegexOption.IGNORE_CASE,
     )
 
     fun normalizeTrigger(raw: String): String =
@@ -214,25 +234,115 @@ object ZioRequestPipeline {
             .replace(Regex("""\s+"""), " ")
             .trim()
 
+    fun sanitizeRuleActionText(rawAction: String): String {
+        var clean = rawAction.trim().trimEnd('.')
+        // Only strip an outer wrapping quote pair (e.g., "\"open YouTube\"" -> "open YouTube"),
+        // without corrupting embedded quotes such as `open "Google Keep"`.
+        val quotePairs = listOf('"' to '"', '“' to '”', '\'' to '\'')
+        for ((openQ, closeQ) in quotePairs) {
+            if (clean.length >= 2 && clean.first() == openQ && clean.last() == closeQ &&
+                clean.count { it == openQ || it == closeQ } == 2
+            ) {
+                clean = clean.substring(1, clean.length - 1).trim()
+            }
+        }
+        repeat(2) {
+            clean = clean.replace(ACTION_LEAD_PREFIX_REGEX, "").trim()
+        }
+        // Unquote embedded app/target quotes: open "YouTube" -> open YouTube
+        clean = clean.replace(Regex("""["“']([^"”']+)["”']""")) { m -> m.groupValues[1].trim() }
+        if (clean.count { it == '"' || it == '“' || it == '”' } % 2 == 1) {
+            clean = clean.replace("\"", "").replace("“", "").replace("”", "")
+        }
+        return clean.replace(Regex("""\s+"""), " ").trim()
+    }
+
+    /**
+     * Extracts a (trigger, actionOrReply) pair from any explicit or memory-stored conditional rule,
+     * including multiline "If input command: \"X\"\nDo: open \"Y\"" notes.
+     */
+    fun extractRulePair(rawText: String): Pair<String, String>? {
+        val rawPreservingLines = rawText.trim()
+        if (rawPreservingLines.length < 6) return null
+        val normalizedSpace = rawPreservingLines.replace(Regex("""[ \t]+"""), " ")
+        val candidates = listOf(normalizedSpace, rawPreservingLines.replace(Regex("""\s+"""), " ")).distinct()
+        for (candidate in candidates) {
+            for (pattern in RULE_SAVE_PATTERNS) {
+                val match = pattern.find(candidate) ?: continue
+                val trigger = match.groupValues[1].trim().trim('"', '“', '”', '\'').trimEnd('.', ',', ';', ':')
+                val action = sanitizeRuleActionText(match.groupValues[2])
+                if (trigger.length >= 2 && action.length >= 2) {
+                    return trigger to action
+                }
+            }
+        }
+        return null
+    }
+
+    fun isActionableRuleAction(
+        actionOrReply: String,
+        whatsappMacroEnabled: Boolean = true,
+        youtubeMacroEnabled: Boolean = true,
+        genericSearchMacroEnabled: Boolean = true,
+    ): Boolean {
+        val clean = sanitizeRuleActionText(actionOrReply)
+        if (clean.isEmpty()) return false
+        if (VoiceDeviceCommandHandler.parse(
+                rawUtterance = clean,
+                whatsappMacroEnabled = whatsappMacroEnabled,
+                youtubeMacroEnabled = youtubeMacroEnabled,
+                genericSearchMacroEnabled = genericSearchMacroEnabled,
+            ) != null
+        ) {
+            return true
+        }
+        if (com.example.vyomcore.VyomActionRescueClassifier.isAndroidAppOrDeviceAction(clean)) return true
+        if (com.example.agent.AgentSafetyGuard.extractFastLaunchAppFromGoal(clean) != null) return true
+        if (com.example.agent.AgenticTaskPlanner.shouldRouteToMultitaskPlanner(clean)) return true
+        return ACTIONABLE_COMMAND_VERB_REGEX.containsMatchIn(clean)
+    }
+
     fun buildStandingRule(trigger: String, actionOrReply: String): StandingRule {
-        val cleanTrigger = trigger.trim().trim('"', '\'').trimEnd('.', ',', ';', ':')
-        val cleanAction = actionOrReply.trim().trim('"', '\'').trimEnd('.')
-        val parsedCmd = VoiceDeviceCommandHandler.parse(cleanAction)
+        val cleanTrigger = trigger.trim().trim('"', '“', '”', '\'').trimEnd('.', ',', ';', ':')
+        val cleanAction = sanitizeRuleActionText(actionOrReply)
         return StandingRule(
             trigger = cleanTrigger,
             actionOrReply = cleanAction,
-            isDeviceAction = parsedCmd != null,
+            isDeviceAction = isActionableRuleAction(cleanAction),
             enabled = true,
             createdAtMillis = System.currentTimeMillis(),
         )
     }
 
     /**
+     * Merges explicit [standingRules] with conditional rules written inside [savedNotes] and [episodicFacts].
+     * Explicit standingRules keep precedence (including enabled/disabled state and webhooks).
+     */
+    fun mergeEffectiveRules(
+        standingRules: List<StandingRule>,
+        savedNotes: List<String> = emptyList(),
+        episodicFacts: List<String> = emptyList(),
+    ): List<StandingRule> {
+        val seenTriggers = standingRules.map { normalizeTrigger(it.trigger) }.toMutableSet()
+        val derived = mutableListOf<StandingRule>()
+        (savedNotes + episodicFacts).forEachIndexed { idx, entry ->
+            val (trig, act) = extractRulePair(entry) ?: return@forEachIndexed
+            val normTrig = normalizeTrigger(trig)
+            if (normTrig.isNotEmpty() && seenTriggers.add(normTrig)) {
+                derived += buildStandingRule(trig, act).copy(
+                    id = "mem_rule_${idx}_${normTrig.hashCode()}",
+                )
+            }
+        }
+        return if (derived.isEmpty()) standingRules else standingRules + derived
+    }
+
+    /**
      * Stage 1 — Input parsing & intent classification.
      * Order:
-     *   1. Explicit conditional rule saving ("Whenever I say X, Y")
+     *   1. Explicit conditional rule saving ("Whenever I say X, Y" / "If input command: X Do: Y")
      *   2. Explicit memory saving ("Remember this: X", "Remember that X", "Save to memory X")
-     *   3. Exact/fuzzy match against enabled standing rules
+     *   3. Exact/fuzzy match against enabled standing rules (plus rule-shaped notes/memories)
      *   4. StandardQuery
      */
     fun parseInputIntent(
@@ -241,17 +351,16 @@ object ZioRequestPipeline {
         whatsappMacroEnabled: Boolean = true,
         youtubeMacroEnabled: Boolean = true,
         genericSearchMacroEnabled: Boolean = true,
+        savedNotes: List<String> = emptyList(),
+        episodicFacts: List<String> = emptyList(),
     ): PipelineIntent {
-        val clean = rawText.trim().replace(Regex("""\s+"""), " ")
+        val rawPreservingLines = rawText.trim()
+        val clean = rawPreservingLines.replace(Regex("""\s+"""), " ")
         if (clean.isEmpty()) return PipelineIntent.StandardQuery
 
-        for (pattern in RULE_SAVE_PATTERNS) {
-            val match = pattern.find(clean) ?: continue
-            val trigger = match.groupValues[1].trim().trim('"', '\'')
-            val action = match.groupValues[2].trim().trim('"', '\'')
-            if (trigger.length >= 2 && action.length >= 2) {
-                return PipelineIntent.ExplicitRuleSave(trigger = trigger, actionOrReply = action)
-            }
+        // Do not treat an active standalone user phrase as a rule save unless it explicitly declares a conditional rule.
+        extractRulePair(rawPreservingLines)?.let { (trigger, action) ->
+            return PipelineIntent.ExplicitRuleSave(trigger = trigger, actionOrReply = action)
         }
 
         for (pattern in EXPLICIT_MEMORY_PATTERNS) {
@@ -262,15 +371,26 @@ object ZioRequestPipeline {
             }
         }
 
-        val matchedRule = matchStandingRule(clean, activeRules)
+        val effectiveRules = if (savedNotes.isEmpty() && episodicFacts.isEmpty()) {
+            activeRules
+        } else {
+            mergeEffectiveRules(activeRules, savedNotes, episodicFacts)
+        }
+        val matchedRule = matchStandingRule(clean, effectiveRules)
         if (matchedRule != null) {
+            val sanitizedAction = sanitizeRuleActionText(matchedRule.actionOrReply)
+            val effectiveRule = if (sanitizedAction != matchedRule.actionOrReply) {
+                matchedRule.copy(actionOrReply = sanitizedAction)
+            } else {
+                matchedRule
+            }
             val cmd = VoiceDeviceCommandHandler.parse(
-                rawUtterance = matchedRule.actionOrReply,
+                rawUtterance = effectiveRule.actionOrReply,
                 whatsappMacroEnabled = whatsappMacroEnabled,
                 youtubeMacroEnabled = youtubeMacroEnabled,
                 genericSearchMacroEnabled = genericSearchMacroEnabled,
             )
-            return PipelineIntent.MatchedStandingRule(rule = matchedRule, deviceCommand = cmd)
+            return PipelineIntent.MatchedStandingRule(rule = effectiveRule, deviceCommand = cmd)
         }
 
         // Never hijack PC-targeted commands (e.g. "Open YouTube on PC") as mobile local actions.
@@ -292,6 +412,8 @@ object ZioRequestPipeline {
         return PipelineIntent.StandardQuery
     }
 
+    private val WILDCARD_PLACEHOLDER_REGEX = Regex("""\(\s*\.{2,}\s*\)|<\s*[^>]+\s*>|\[\s*[^\]]+\s*\]|\*+""")
+
     fun matchStandingRule(
         rawInput: String,
         rules: List<StandingRule>,
@@ -303,6 +425,30 @@ object ZioRequestPipeline {
 
         // Exact normalized trigger match first.
         enabledRules.firstOrNull { normalizeTrigger(it.trigger) == normInput }?.let { return it }
+
+        // Wildcard trigger match (e.g., "set my (...)" or "set my *" matching "set my alarm" / "set my study app").
+        enabledRules.firstOrNull { rule ->
+            if (!WILDCARD_PLACEHOLDER_REGEX.containsMatchIn(rule.trigger)) return@firstOrNull false
+            val rawParts = WILDCARD_PLACEHOLDER_REGEX.split(rule.trigger)
+                .map { normalizeTrigger(it) }
+                .filter { it.isNotEmpty() }
+            if (rawParts.isEmpty()) return@firstOrNull false
+            val regexPattern = buildString {
+                append("^")
+                rawParts.forEachIndexed { idx, part ->
+                    if (idx > 0) append("""\s+.+?\s*""")
+                    append(Regex.escape(part))
+                }
+                if (WILDCARD_PLACEHOLDER_REGEX.findAll(rule.trigger).lastOrNull()?.range?.last == rule.trigger.length - 1 ||
+                    rule.trigger.trimEnd().endsWith(")") ||
+                    rule.trigger.trimEnd().endsWith("*")
+                ) {
+                    append("""(?:\s+.+)?""")
+                }
+                append("$")
+            }
+            Regex(regexPattern).matches(normInput)
+        }?.let { return it }
 
         // Fuzzy token containment / high Jaccard similarity fallback.
         val inputTokens = normInput.split(' ').filter { it.length >= 2 }.toSet()

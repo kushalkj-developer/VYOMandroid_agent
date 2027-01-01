@@ -231,12 +231,13 @@ fun LauncherAppDrawerSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(VoidBlack)
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            VoidBlack.copy(alpha = 0.94f),
-                            palette.container.copy(alpha = 0.45f),
-                            VoidBlack.copy(alpha = 0.96f),
+                            VoidBlack.copy(alpha = 0.98f),
+                            palette.container.copy(alpha = 0.85f),
+                            VoidBlack.copy(alpha = 0.99f),
                         ),
                     ),
                 )

@@ -31,6 +31,9 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,12 +43,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +65,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.live.VoiceStylePreset
 import com.example.ui.theme.BorderSubtle
@@ -68,9 +75,12 @@ import com.example.ui.theme.MutedDark
 import com.example.ui.theme.TextBody
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
+import com.example.voice.AfterAutoOffAction
 import com.example.voice.AssistSettingsHelper
 import com.example.voice.GeminiApiKeyHelper
 import com.example.voice.IdleAutoOffOption
+import com.example.voice.SherpaWakeState
+import com.example.voice.SherpaWakeWordController
 import com.example.voice.SpeechRatePreset
 import com.example.voice.SwitchOffWordContract
 import com.example.voice.SwitchOffWordMatcher
@@ -78,6 +88,8 @@ import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VoiceUiState
 import com.example.voice.WakeWordContract
 import com.example.voice.WakeWordMatcher
+import com.example.voice.WakeWordSensitivity
+import com.example.voice.WakeWordStandbyPolicy
 import java.util.Locale
 import kotlin.math.abs
 
@@ -465,15 +477,412 @@ fun WakeWordSubBranch(
     val context = LocalContext.current
     val settings = state.settings
     val palette = LocalOrbPalette.current
+    val sherpaSnap by SherpaWakeWordController.snapshot.collectAsStateWithLifecycle()
     val isDefaultAssistant = remember(context, state.status) {
         AssistSettingsHelper.isDefaultAssistant(context)
     }
+    var autoOffDraft by remember { mutableStateOf(settings.primaryAutoOffPhrase) }
+    var autoOffError by remember { mutableStateOf(false) }
+    var autoOffSavedNotice by remember { mutableStateOf(false) }
+    var wakeSavedNotice by remember { mutableStateOf(false) }
     var customWordDraft by remember { mutableStateOf("") }
     var customWordError by remember { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(settings.primaryAutoOffPhrase) {
+        if (SwitchOffWordMatcher.sanitizePhrase(autoOffDraft) != settings.primaryAutoOffPhrase) {
+            autoOffDraft = settings.primaryAutoOffPhrase
+        }
+    }
+
+    val liveBpePreview = remember(phraseDraft, settings.wakeSensitivity) {
+        val clean = WakeWordMatcher.sanitizePhraseInput(phraseDraft)
+        if (clean.isEmpty()) null else SherpaWakeWordController.previewTokenization(context, clean, settings.wakeSensitivity)
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        // 1. Default Digital Assistant (Power Button) status card
-        HudSectionLabel("DEFAULT DIGITAL ASSISTANT (POWER BUTTON)")
+        // 1. Sherpa-ONNX On-Device Wake Word (Stage 1)
+        HudSectionLabel(stringResource(R.string.wake_sherpa_section))
+        HudGlassCard(modifier = Modifier.testTag("sherpa_wake_word_card")) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                val isListeningNow = sherpaSnap.state == SherpaWakeState.LISTENING
+                val isErrorState = sherpaSnap.state == SherpaWakeState.ERROR
+                val statusColor = when {
+                    isErrorState -> DestructiveRed
+                    isListeningNow -> palette.accent
+                    settings.wakeWordEnabled -> palette.primary
+                    else -> TextMuted
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MutedDark)
+                        .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = if (sherpaSnap.isMicHardwareOpen) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                            contentDescription = null,
+                            tint = statusColor,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column {
+                            Text(
+                                text = sherpaSnap.state.label,
+                                style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 0.9.sp, fontWeight = FontWeight.SemiBold),
+                                color = statusColor,
+                                modifier = Modifier.testTag("sherpa_wake_status_label"),
+                            )
+                            Text(
+                                text = if (sherpaSnap.isMicHardwareOpen) {
+                                    "16kHz PCM on-device KWS · 0 cloud · 0 saved audio"
+                                } else {
+                                    "Stage-1 mic released"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted,
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = statusColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f)),
+                    ) {
+                        Text(
+                            text = if (sherpaSnap.isMicHardwareOpen) "MIC ON" else "MIC OFF",
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.0.sp),
+                            color = statusColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                if (sherpaSnap.errorMessage.isNotBlank()) {
+                    Text(
+                        text = sherpaSnap.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DestructiveRed,
+                        modifier = Modifier.testTag("sherpa_wake_error_text"),
+                    )
+                }
+
+                HudSettingToggleRow(
+                    title = stringResource(R.string.wake_sherpa_toggle_title),
+                    subtitle = stringResource(R.string.wake_sherpa_toggle_desc),
+                    checked = settings.wakeWordEnabled,
+                    onCheckedChange = onToggleWakeWord,
+                    tag = "wake_word_master_toggle",
+                )
+
+                HorizontalDivider(color = BorderSubtle)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    OutlinedTextField(
+                        value = phraseDraft,
+                        onValueChange = {
+                            onPhraseDraftChange(it)
+                            onPhraseErrorChange(false)
+                            wakeSavedNotice = false
+                        },
+                        label = { Text(stringResource(R.string.wake_phrase_label)) },
+                        placeholder = { Text(stringResource(R.string.wake_phrase_hint)) },
+                        singleLine = true,
+                        isError = phraseError,
+                        supportingText = if (phraseError) {
+                            { Text("Enter a valid wake phrase first.", color = DestructiveRed) }
+                        } else null,
+                        colors = hudTextFieldColors(),
+                        modifier = Modifier.weight(1f).testTag("wake_phrase_input"),
+                    )
+                    Button(
+                        onClick = {
+                            val ok = viewModel.setWakePhrase(phraseDraft)
+                            onPhraseErrorChange(!ok)
+                            wakeSavedNotice = ok
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .heightIn(min = 48.dp)
+                            .testTag("save_wake_phrase_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.wake_phrase_apply_btn),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WakeWordContract.PRESETS.forEachIndexed { idx, preset ->
+                        val selected = WakeWordMatcher.normalizeForMatch(settings.wakePhrase) ==
+                            WakeWordMatcher.normalizeForMatch(preset)
+                        HudSelectChip(
+                            label = preset,
+                            selected = selected,
+                            onClick = {
+                                onPhraseDraftChange(preset)
+                                onPhraseErrorChange(false)
+                                viewModel.setWakePhrase(preset)
+                                wakeSavedNotice = true
+                            },
+                            tag = "wake_preset_$idx",
+                        )
+                    }
+                }
+
+                val bpePreviewText = liveBpePreview?.tokensLine ?: sherpaSnap.bpeTokensPreview
+                if (bpePreviewText.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.primary.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.wake_phrase_bpe_label),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = palette.accent,
+                                )
+                                if (wakeSavedNotice) {
+                                    Text(
+                                        text = "ACTIVE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = bpePreviewText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextBody,
+                                modifier = Modifier.testTag("wake_phrase_bpe_preview"),
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.wake_sensitivity_label),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextBody,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WakeWordSensitivity.entries.forEach { level ->
+                            HudSelectChip(
+                                label = level.label,
+                                selected = settings.wakeSensitivity == level,
+                                onClick = { viewModel.setWakeSensitivity(level) },
+                                tag = "wake_sensitivity_${level.name.lowercase(Locale.US)}",
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.wake_standby_policy_label),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextBody,
+                    )
+                    Text(
+                        text = stringResource(R.string.wake_standby_policy_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WakeWordStandbyPolicy.entries.forEach { policy ->
+                            HudSelectChip(
+                                label = policy.label,
+                                selected = settings.wakeStandbyPolicy == policy,
+                                onClick = { viewModel.setWakeStandbyPolicy(policy) },
+                                tag = "wake_standby_${policy.name.lowercase(Locale.US)}",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Strict Auto-Off Word & Post-Shutdown Mode
+        HudSectionLabel(stringResource(R.string.auto_off_section))
+        HudGlassCard(modifier = Modifier.testTag("auto_off_primary_card")) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text(
+                    text = stringResource(R.string.auto_off_primary_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    OutlinedTextField(
+                        value = autoOffDraft,
+                        onValueChange = {
+                            autoOffDraft = it
+                            autoOffError = false
+                            autoOffSavedNotice = false
+                        },
+                        label = { Text(stringResource(R.string.auto_off_primary_label)) },
+                        placeholder = { Text(stringResource(R.string.auto_off_primary_hint)) },
+                        singleLine = true,
+                        isError = autoOffError,
+                        supportingText = if (autoOffError) {
+                            { Text("Enter a valid Auto-Off phrase first.", color = DestructiveRed) }
+                        } else if (autoOffSavedNotice) {
+                            { Text("Auto-Off phrase updated.", color = palette.accent) }
+                        } else null,
+                        colors = hudTextFieldColors(),
+                        modifier = Modifier.weight(1f).testTag("auto_off_primary_input"),
+                    )
+                    Button(
+                        onClick = {
+                            val ok = viewModel.setPrimaryAutoOffPhrase(autoOffDraft)
+                            autoOffError = !ok
+                            autoOffSavedNotice = ok
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.primary, contentColor = VoidBlack),
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .heightIn(min = 48.dp)
+                            .testTag("save_auto_off_primary_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.wake_phrase_apply_btn),
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("Vyom band ho ja", "Go to sleep").forEachIndexed { idx, preset ->
+                        val selected = SwitchOffWordMatcher.normalize(settings.primaryAutoOffPhrase) ==
+                            SwitchOffWordMatcher.normalize(preset)
+                        HudSelectChip(
+                            label = preset,
+                            selected = selected,
+                            onClick = {
+                                autoOffDraft = preset
+                                autoOffError = false
+                                viewModel.setPrimaryAutoOffPhrase(preset)
+                                autoOffSavedNotice = true
+                            },
+                            tag = "auto_off_preset_$idx",
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = BorderSubtle)
+
+                Text(
+                    text = stringResource(R.string.auto_off_after_action_label),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextBody,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AfterAutoOffAction.entries.forEach { action ->
+                        val selected = settings.afterAutoOffAction == action
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) palette.container else MutedDark,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) palette.accent else BorderSubtle,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { viewModel.setAfterAutoOffAction(action) }
+                                .testTag("after_auto_off_${action.name.lowercase(Locale.US)}"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                RadioButton(
+                                    selected = selected,
+                                    onClick = null,
+                                    colors = RadioButtonDefaults.colors(
+                                        selectedColor = palette.accent,
+                                        unselectedColor = TextMuted,
+                                    ),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = action.label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) palette.accent else TextBody,
+                                    )
+                                    Text(
+                                        text = action.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMuted,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (action == AfterAutoOffAction.RESUME_WAKE_WORD) {
+                                        Icons.Rounded.Hearing
+                                    } else {
+                                        Icons.Rounded.PowerSettingsNew
+                                    },
+                                    contentDescription = null,
+                                    tint = if (selected) palette.accent else TextMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Default Digital Assistant (Power Button) & Overlay permission
+        HudSectionLabel("POWER-BUTTON ASSISTANT & FLOATING ORB OVERLAY")
         HudGlassCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(
@@ -532,20 +941,6 @@ fun WakeWordSubBranch(
                     color = TextMuted,
                 )
 
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = palette.primary.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.30f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = "ZERO STANDBY MIC · The microphone never stays open in the background. It starts only when you press the Power button, swipe from a corner, or trigger a Motion Gesture.",
-                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 16.sp, letterSpacing = 0.3.sp),
-                        color = palette.primary.copy(alpha = 0.92f),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                }
-
                 Button(
                     onClick = {
                         context.startActivity(AssistSettingsHelper.buildDefaultAssistantSettingsIntent())
@@ -603,7 +998,7 @@ fun WakeWordSubBranch(
                             color = TextBody,
                         )
                         Text(
-                            text = "Allows VoiceOrb HUD to appear cleanly over active apps",
+                            text = "Allows Floating Live Orb to appear cleanly over any app when woken",
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                             color = TextMuted,
                         )

@@ -70,6 +70,7 @@ interface VyomTurnHost {
     fun addManualEpisodicMemory(fact: String, category: EpisodicCategory): Boolean
     fun isSkillEnabledForCommand(cmd: LocalDeviceCommand): Boolean
     fun executeLocalDeviceCommand(command: LocalDeviceCommand)
+    fun executeMatchedRuleAction(rule: StandingRule, cleanedInput: String)
     fun executeRoutine(routine: JarvisRoutine)
     fun executeAppMacro(macro: AppMacroRequest.CustomMacro)
     fun recentConversationStrings(limit: Int): List<String>

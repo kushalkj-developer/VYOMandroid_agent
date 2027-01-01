@@ -135,6 +135,9 @@ class AgentMissionCoordinator(
         orchestrator.clearCompleted()
     }
 
+    fun preLaunchTargetApp(appName: String): Result<String> =
+        host.launchFallbackApp(appName)
+
     fun startMission(
         goal: String,
         maxStepsOverride: Int? = null,

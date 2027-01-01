@@ -24,6 +24,7 @@ data class CapturedNotification(
     val timestampMillis: Long,
     val category: String = "",
     val isHighPriority: Boolean = false,
+    val packageName: String = "",
 )
 
 data class NotificationDigestSummary(
@@ -256,6 +257,7 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             timestampMillis = item.postTime,
             category = notif.category.orEmpty(),
             isHighPriority = isHigh,
+            packageName = item.packageName.orEmpty(),
         )
         NotificationFeedStore.addOrUpdate(captured, packageName = item.packageName)
         NotificationDigestEngine.record(captured)

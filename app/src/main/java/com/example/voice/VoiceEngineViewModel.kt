@@ -290,7 +290,18 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     private val chatHistoryStore = PersistentChatHistoryStore(application, accountScope)
     private var activeChatSession = ActiveChatSession()
     private val standingRuleStore = StandingRuleStore(application, accountScope)
-    private val initialStandingRules = standingRuleStore.load()
+    private val initialStandingRules = run {
+        val loaded = standingRuleStore.load()
+        val merged = ZioRequestPipeline.mergeEffectiveRules(
+            standingRules = loaded,
+            savedNotes = initialNotes,
+            episodicFacts = initialEpisodicMemories.map { it.fact },
+        )
+        if (merged.size > loaded.size) {
+            standingRuleStore.save(merged)
+        }
+        merged
+    }
     private val apiKeyStore = EncryptedApiKeyStore(application)
     private val initialProjectApiKeyPreviews: Map<com.example.vyomcore.VyomApiProjectSlot, String> =
         com.example.vyomcore.VyomApiProjectSlot.entries.associateWith { slot ->
@@ -916,6 +927,9 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         override fun executeLocalDeviceCommand(command: LocalDeviceCommand) =
             this@VoiceEngineViewModel.executeLocalDeviceCommand(command)
 
+        override fun executeMatchedRuleAction(rule: StandingRule, cleanedInput: String) =
+            this@VoiceEngineViewModel.executeMatchedRuleAction(rule, cleanedInput)
+
         override fun executeRoutine(routine: JarvisRoutine) =
             this@VoiceEngineViewModel.executeRoutine(routine)
 
@@ -1043,6 +1057,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 resumeLiveHardwareIfEligible()
             }
         }
+
+        override fun onHostRequestStartLiveFromWake() {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                startLiveFromSherpaWake()
+            }
+        }
     }
 
     private val vyomCoreOrchestrator: com.example.vyomcore.VyomCoreOrchestrator by lazy {
@@ -1149,6 +1169,24 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         com.example.accessibility.AgentCursorController.registerPermissionAllowMicStopListener(
             stopMicOnCursorPermissionAllow,
         )
+        SherpaWakeWordController.loadFromPrefs(getApplication())
+        SherpaWakeWordController.onStage1EnabledChangedFromAutoOff = { stage1Enabled ->
+            _uiState.update { st ->
+                st.copy(settings = st.settings.copy(wakeWordEnabled = stage1Enabled))
+            }
+        }
+        if (initialSettings.wakeWordEnabled && hasRecordAudioPermission()) {
+            SherpaWakeWordController.setWakeWordEnabled(getApplication(), true)
+        }
+        SherpaWakeWordController.loadFromPrefs(getApplication())
+        SherpaWakeWordController.onStage1EnabledChangedFromAutoOff = { stage1Enabled ->
+            _uiState.update { st ->
+                st.copy(settings = st.settings.copy(wakeWordEnabled = stage1Enabled))
+            }
+        }
+        if (initialSettings.wakeWordEnabled && hasRecordAudioPermission()) {
+            SherpaWakeWordController.setWakeWordEnabled(getApplication(), true)
+        }
         val initialOnDeviceAi = OnDeviceAiProvider.probeStatus(application)
         val initialQuickCall = QuickCallContactsStore.load(application)
         val initialBiometricConfig = BiometricCommandGuard.loadConfig(application)
@@ -3309,6 +3347,16 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         scheduleCloudProfileSync()
     }
 
+    fun setUiSurfaceStyle(style: com.example.ui.theme.UiSurfaceStyle) {
+        prefs.edit().putString(KEY_UI_SURFACE_STYLE, style.name).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(uiSurfaceStyle = style)) }
+    }
+
+    fun setMotionAtmosphere(motion: com.example.ui.theme.MotionAtmosphere) {
+        prefs.edit().putString(KEY_MOTION_ATMOSPHERE, motion.name).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(motionAtmosphere = motion)) }
+    }
+
     fun setAutoLockdownAlert(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_LOCKDOWN_ALERT, enabled).apply()
         _uiState.update { it.copy(settings = it.settings.copy(autoLockdownAlert = enabled)) }
@@ -3783,14 +3831,14 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         webhookConfig: WebhookConfig? = null,
     ): StandingRule? {
         val cleanTrigger = trigger.trim().trim('"', '\'')
-        val cleanAction = actionOrReply.trim().trim('"', '\'')
+        val cleanAction = ZioRequestPipeline.sanitizeRuleActionText(actionOrReply)
         if (cleanTrigger.length < 2 || (cleanAction.length < 2 && webhookConfig == null)) return null
         if (SensitiveDataFilter.containsSensitiveSecret(cleanAction)) return null
         val newRule = ZioRequestPipeline.buildStandingRule(
             cleanTrigger,
             cleanAction.ifBlank { "Trigger webhook ${webhookConfig?.url.orEmpty()}" },
         ).copy(
-            isDeviceAction = VoiceDeviceCommandHandler.parse(cleanAction) != null || webhookConfig != null,
+            isDeviceAction = ZioRequestPipeline.isActionableRuleAction(cleanAction) || webhookConfig != null,
             webhookConfig = webhookConfig,
         )
         val normNew = ZioRequestPipeline.normalizeTrigger(newRule.trigger)
@@ -3823,10 +3871,10 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         webhookConfig: WebhookConfig? = null,
     ): Boolean {
         val cleanTrigger = newTrigger.trim().trim('"', '\'')
-        val cleanAction = newActionOrReply.trim().trim('"', '\'')
+        val cleanAction = ZioRequestPipeline.sanitizeRuleActionText(newActionOrReply)
         if (cleanTrigger.length < 2 || (cleanAction.length < 2 && webhookConfig == null)) return false
         if (SensitiveDataFilter.containsSensitiveSecret(cleanAction)) return false
-        val isDevice = VoiceDeviceCommandHandler.parse(cleanAction) != null || webhookConfig != null
+        val isDevice = ZioRequestPipeline.isActionableRuleAction(cleanAction) || webhookConfig != null
         var changed = false
         val updated = _uiState.value.standingRules.map { r ->
             if (r.id == ruleId) {
@@ -3883,8 +3931,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         category: EpisodicCategory = EpisodicCategory.FACT,
         vaultCategory: MemoryVaultCategory? = null,
     ): Boolean {
-        val clean = rawFact.trim().take(180)
+        val rawTrimmed = rawFact.trim()
+        val clean = rawTrimmed.replace("\n", " ").take(240)
         if (clean.isEmpty() || SensitiveDataFilter.containsSensitiveSecret(clean)) return false
+        ZioRequestPipeline.extractRulePair(rawTrimmed)?.let { (trigger, action) ->
+            addStandingRule(trigger, action)
+        }
         val tokens = EpisodicMemoryEngine.tokenize(clean)
         val created = EpisodicMemory(
             id = java.util.UUID.randomUUID().toString(),
@@ -5037,8 +5089,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun addMemoryNote(rawNote: String): Boolean {
-        val clean = rawNote.trim().replace("\n", " ")
+        val rawTrimmed = rawNote.trim()
+        val clean = rawTrimmed.replace("\n", " ")
         if (clean.isEmpty()) return false
+        ZioRequestPipeline.extractRulePair(rawTrimmed)?.let { (trigger, action) ->
+            addStandingRule(trigger, action)
+        }
         val updated = (_uiState.value.savedNotes + clean).takeLast(MAX_NOTES)
         saveNotes(updated)
         _uiState.update { it.copy(savedNotes = updated) }
@@ -5204,8 +5260,51 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             )
         }
 
+        if (shouldRestoreWake) {
+            SherpaWakeWordController.onStage2LiveEnded(app, endedByAutoOff = false)
+        }
+        if (shouldRestoreWake) {
+            SherpaWakeWordController.onStage2LiveEnded(app, endedByAutoOff = false)
+        }
         if (shouldRestoreHandoff) {
             startDesktopHandoff()
+        }
+    }
+
+    private fun startLiveFromSherpaWake() {
+        val app = getApplication<Application>()
+        if (_uiState.value.liveState.active && LiveSessionController.isMicAllowed()) return
+        SherpaWakeWordController.onStage2LiveStarting(app)
+        if (_uiState.value.settings.continueLastChatOnOpen && conversationHistory.isEmpty()) {
+            restorePersistedChatSession()
+        }
+        if (!_uiState.value.settings.continueLastChatOnOpen || _uiState.value.activeConsoleBranchId == null) {
+            prepareNewConsoleBranch()
+        }
+        pausedWakeWordForLive = _uiState.value.settings.wakeWordEnabled
+        val overlayGranted = try {
+            Settings.canDrawOverlays(app)
+        } catch (_: Exception) {
+            false
+        }
+        LiveSessionController.setOverlaySettings(currentLiveOverlaySettings())
+        LiveSessionController.setAppLiveScreenVisible(_uiState.value.isAppInForeground)
+        LiveSessionController.startSession(
+            hasOverlayPermission = overlayGranted,
+            isWhisperMode = _uiState.value.isWhisperModeActive,
+        )
+        _uiState.update { st ->
+            st.copy(
+                liveState = st.liveState.copy(
+                    active = true,
+                    paused = false,
+                    micMuted = false,
+                ),
+            )
+        }
+        playHudSound(HudSoundCue.WAKE_CHIME)
+        if (hasRecordAudioPermission()) {
+            startListeningWithPermissionGranted()
         }
     }
 
@@ -5700,23 +5799,53 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
-        // Continuous background wake-word listening is disabled; standby never holds the mic open.
-        prefs.edit().putBoolean(WakeWordContract.KEY_WAKE_ENABLED, false).apply()
+        val app = getApplication<Application>()
+        SherpaWakeWordController.setWakeWordEnabled(app, enabled)
+        val snap = SherpaWakeWordController.snapshot.value
         _uiState.update { current ->
             current.copy(
                 status = if (!current.isSessionActive) VoiceEngineStatus.IDLE else current.status,
-                settings = current.settings.copy(wakeWordEnabled = false),
+                settings = current.settings.copy(wakeWordEnabled = snap.enabled),
             )
         }
+        scheduleCloudProfileSync()
     }
 
     fun setWakePhrase(rawPhrase: String): Boolean {
         val sanitized = WakeWordMatcher.sanitizePhraseInput(rawPhrase)
         if (sanitized.isEmpty()) return false
         prefs.edit().putString(WakeWordContract.KEY_WAKE_PHRASE, sanitized).apply()
+        SherpaWakeWordController.updateWakePhrase(getApplication(), sanitized)
         _uiState.update { it.copy(settings = it.settings.copy(wakePhrase = sanitized)) }
         scheduleCloudProfileSync()
         JarvisWidgetProvider.refreshAllWidgets(getApplication())
+        return true
+    }
+
+    fun setWakeSensitivity(sensitivity: WakeWordSensitivity) {
+        SherpaWakeWordController.updateSensitivity(getApplication(), sensitivity)
+        _uiState.update { it.copy(settings = it.settings.copy(wakeSensitivity = sensitivity)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setAfterAutoOffAction(action: AfterAutoOffAction) {
+        SherpaWakeWordController.updateAfterAutoOffAction(getApplication(), action)
+        _uiState.update { it.copy(settings = it.settings.copy(afterAutoOffAction = action)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setWakeStandbyPolicy(policy: WakeWordStandbyPolicy) {
+        SherpaWakeWordController.updateStandbyPolicy(getApplication(), policy)
+        _uiState.update { it.copy(settings = it.settings.copy(wakeStandbyPolicy = policy)) }
+        scheduleCloudProfileSync()
+    }
+
+    fun setPrimaryAutoOffPhrase(rawPhrase: String): Boolean {
+        val clean = SwitchOffWordMatcher.sanitizePhrase(rawPhrase)
+        if (clean.isEmpty()) return false
+        prefs.edit().putString(WakeWordContract.KEY_AUTO_OFF_PRIMARY_PHRASE, clean).apply()
+        _uiState.update { it.copy(settings = it.settings.copy(primaryAutoOffPhrase = clean)) }
+        scheduleCloudProfileSync()
         return true
     }
 
@@ -5799,6 +5928,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             transcript = transcript,
             disabledDefaults = s.disabledDefaultSwitchOffWords,
             customWords = s.customSwitchOffWords,
+            primaryAutoOffPhrase = s.primaryAutoOffPhrase,
         )
     }
 
@@ -5873,25 +6003,31 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         reason: String = "Switch-off word detected",
         speakSignOff: Boolean = _uiState.value.settings.speakSwitchOffSignOff,
     ) {
+        val app = getApplication<Application>()
+        val endedByAutoOff = reason.startsWith("Switch-off", ignoreCase = true) ||
+            reason.startsWith("Auto-off", ignoreCase = true)
         // Flip hard mic gate FIRST so nothing can restart listening during switch-off.
         LiveSessionController.setMicSessionActive(false)
         autoResumeAfterSpeech = false
         cancelIdleAutoOffTimer()
         cancelFollowUpNavTimer()
-        val wasLive = _uiState.value.liveState.active
-        // Immediately stop active recognition & live session and release mic hardware.
+        val wasLive = _uiState.value.liveState.active || LiveSessionController.snapshot.value.isServiceRunning
+        // Immediately stop speaking, cancel active AI answer, stop recognition, hide orb & release mic.
+        aiTurnJob?.cancel()
+        aiTurnJob = null
+        stopAllVoiceOutput()
         restartJob?.cancel()
         restartJob = null
         mainHandler.removeCallbacksAndMessages(null)
         stopSpeechRecognizer()
         stopAudioRecordCapture()
         liveInterpreterEngine.stopListeningOnly()
-        AutoWakeForegroundService.forceStop(getApplication())
+        AutoWakeForegroundService.forceStop(app)
         if (wasLive) {
             latestCameraFrame = null
-            ScreenShareForegroundService.stop(getApplication())
+            ScreenShareForegroundService.stop(app)
             LiveSessionController.endSession(reason)
-            LiveVoiceForegroundService.stop(getApplication())
+            LiveVoiceForegroundService.stop(app)
             _uiState.update { st ->
                 st.copy(
                     liveState = st.liveState.copy(
@@ -5904,21 +6040,24 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 )
             }
         }
-        // Soft power-down cue (respects Whisper Mode / Silent Mode via HudSoundEngine).
-        playHudSound(HudSoundCue.ERROR_ABORT)
         recordConsoleEntry(ConsoleEntryKind.SYSTEM, reason)
 
-        val shouldSpeak = speakSignOff &&
+        val shouldSpeak = !endedByAutoOff &&
+            speakSignOff &&
             _uiState.value.settings.speakSwitchOffSignOff &&
             _uiState.value.settings.ttsEnabled &&
             _uiState.value.ttsSupported
 
         if (shouldSpeak) {
+            playHudSound(HudSoundCue.ERROR_ABORT)
             dismissAfterSpeech = true
             speakClosingPhraseAndStop()
         } else {
             dismissAfterSpeech = false
             forceStopAllMicCapture(reason = reason, stopLiveService = true)
+            if (endedByAutoOff) {
+                SherpaWakeWordController.onStage2LiveEnded(app, endedByAutoOff = true)
+            }
             _dismissToPreviousAppEvents.tryEmit(Unit)
         }
     }
@@ -6007,6 +6146,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         stopAllVoiceOutput()
         speakingNow = false
         thinkingNow = false
+        SherpaWakeWordController.onStage2LiveStarting(getApplication())
+        SherpaWakeWordController.onStage2LiveStarting(getApplication())
         active = true
         simulating = false
         LiveSessionController.setMicSessionActive(true)
@@ -6217,7 +6358,11 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             usePreviousChatsAndMemory = useMemory,
             crossChatEnabled = state.settings.crossChatMemoryEnabled,
             memories = state.episodicMemories,
-            standingRules = state.standingRules,
+            standingRules = ZioRequestPipeline.mergeEffectiveRules(
+                standingRules = state.standingRules,
+                savedNotes = state.savedNotes,
+                episodicFacts = state.episodicMemories.map { it.fact },
+            ),
             chatTurns = activeChatSession.turns,
             rollingSummary = rollingSummary.toString(),
             consoleBranches = state.consoleBranches,
@@ -6366,6 +6511,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             whatsappMacroEnabled = st.settings.whatsappMacroEnabled,
             youtubeMacroEnabled = st.settings.youtubeMacroEnabled,
             genericSearchMacroEnabled = st.settings.genericAppSearchMacroEnabled,
+            savedNotes = st.savedNotes,
+            episodicFacts = st.episodicMemories.map { it.fact },
         )
         return when (fastIntent) {
             is PipelineIntent.ExplicitRuleSave,
@@ -6607,11 +6754,57 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             replyText = fastApp?.let { "Opening $it and executing your task…" } ?: "Executing on your phone now…",
             resumeListeningAfter = s.autoListenAfterReply,
         )
+        if (!fastApp.isNullOrBlank() && ScreenControlBus.currentService() != null) {
+            capabilities.findAndLaunchApp(fastApp)
+        }
         missionCoordinator.startMission(
             goal = cleanUtterance,
             isPcInitiated = false,
             queueTitle = (fastApp ?: cleanUtterance).take(30),
             fallbackAppName = fastApp,
+        )
+    }
+
+    private fun executeMatchedRuleAction(
+        rule: StandingRule,
+        cleanedInput: String,
+    ) {
+        val st = _uiState.value
+        val s = st.settings
+        val actionText = ZioRequestPipeline.sanitizeRuleActionText(rule.actionOrReply)
+        if (actionText.isBlank()) {
+            speakLocalReply(
+                "Rule \"${rule.trigger}\" has an empty action.",
+                resumeListeningAfter = s.autoListenAfterReply,
+            )
+            return
+        }
+        val cmd = VoiceDeviceCommandHandler.parse(
+            rawUtterance = actionText,
+            whatsappMacroEnabled = s.whatsappMacroEnabled,
+            youtubeMacroEnabled = s.youtubeMacroEnabled,
+            genericSearchMacroEnabled = s.genericAppSearchMacroEnabled,
+        )
+        if (cmd != null && isSkillEnabledForCommand(cmd)) {
+            executeLocalDeviceCommand(cmd)
+            return
+        }
+        val isVoice = lastTurnWasVoice
+        val inputKind = if (isVoice) ConsoleEntryKind.VOICE_INPUT else ConsoleEntryKind.TEXT_INPUT
+        val directAppLaunch = Regex("""(?i)^(?:open|launch|start|go\s+to)\s+(.+)$""").matchEntire(actionText)
+            ?.takeIf { !com.example.vyomcore.VyomSpeedGate.hasCompoundTask(actionText) }
+            ?.groupValues?.getOrNull(1)
+            ?.trim()
+        if (!directAppLaunch.isNullOrBlank()) {
+            executeLocalDeviceCommand(LocalDeviceCommand.OpenApp(directAppLaunch))
+            return
+        }
+        executeAndroidActionFromVyomCore(
+            cleanUtterance = actionText,
+            isVoice = isVoice,
+            inputKind = inputKind,
+            confirmed = false,
+            rescued = false,
         )
     }
 
@@ -7095,15 +7288,17 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                     null
                 }
 
-                val checkBackendFirst = vyomHubBridge?.shouldCheckBackendBeforeOutput(
+                val activeBridge = vyomHubBridge
+                val checkBackendFirst = activeBridge?.shouldCheckBackendBeforeOutput(
                     aiPrompt,
                     decision.useSearchGrounding,
                 ) == true
-                val shouldRunViaHub = vyomHubBridge?.isConfigured() == true &&
-                    vyomHubBridge?.shouldHandleViaHub(aiPrompt) == true
-                val hubResult = if (shouldRunViaHub && relayedResult == null) {
+                val shouldRunViaHub = activeBridge != null &&
+                    activeBridge.isConfigured() &&
+                    activeBridge.shouldHandleViaHub(aiPrompt)
+                val hubResult = if (shouldRunViaHub && activeBridge != null && relayedResult == null) {
                     try {
-                        val hubText = vyomHubBridge!!.runHubTurn(
+                        val hubText = activeBridge.runHubTurn(
                             prompt = aiPrompt,
                             checkBackendFirst = checkBackendFirst,
                             userAlreadyRecorded = activeTurnSyncToBackend,
@@ -11263,7 +11458,7 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             showWaveformOnHome = prefs.getBoolean(KEY_SHOW_WAVEFORM, true),
             showTelemetryOnHome = prefs.getBoolean(KEY_SHOW_TELEMETRY, false),
             showTranscriptOnHome = prefs.getBoolean(KEY_SHOW_TRANSCRIPT, false),
-            wakeWordEnabled = false,
+            wakeWordEnabled = prefs.getBoolean(WakeWordContract.KEY_WAKE_ENABLED, false),
             wakePhrase = wakePhrase,
             ttsEnabled = prefs.getBoolean(KEY_TTS_ENABLED, true),
             neuralVoiceEnabled = prefs.getBoolean(KEY_NEURAL_VOICE_ENABLED, false),
@@ -11291,6 +11486,12 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
             heavyReasoningRelayEnabled = prefs.getBoolean(KEY_HEAVY_REASONING_RELAY, false),
             autoDockOnCharge = prefs.getBoolean(KEY_AUTO_DOCK_ON_CHARGE, true),
             orbTheme = orbTheme,
+            uiSurfaceStyle = com.example.ui.theme.UiSurfaceStyle.fromStored(
+                prefs.getString(KEY_UI_SURFACE_STYLE, null),
+            ),
+            motionAtmosphere = com.example.ui.theme.MotionAtmosphere.fromStored(
+                prefs.getString(KEY_MOTION_ATMOSPHERE, null),
+            ),
             autoLockdownAlert = prefs.getBoolean(KEY_AUTO_LOCKDOWN_ALERT, true),
             soundFxEnabled = prefs.getBoolean(KEY_SOUND_FX_ENABLED, true),
             smartClipboardEnabled = prefs.getBoolean(KEY_SMART_CLIPBOARD, true),
@@ -11368,6 +11569,21 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
                 IdleAutoOffOption.SEC_30.seconds,
             ),
             speakSwitchOffSignOff = prefs.getBoolean(SwitchOffWordContract.KEY_SPEAK_SIGN_OFF, true),
+            wakeSensitivity = WakeWordSensitivity.fromName(
+                prefs.getString(WakeWordContract.KEY_WAKE_SENSITIVITY, WakeWordSensitivity.MEDIUM.name),
+            ),
+            afterAutoOffAction = AfterAutoOffAction.fromName(
+                prefs.getString(WakeWordContract.KEY_AFTER_AUTO_OFF, AfterAutoOffAction.RESUME_WAKE_WORD.name),
+            ),
+            wakeStandbyPolicy = WakeWordStandbyPolicy.fromName(
+                prefs.getString(WakeWordContract.KEY_WAKE_STANDBY_POLICY, WakeWordStandbyPolicy.SCREEN_ON_ONLY.name),
+            ),
+            primaryAutoOffPhrase = SwitchOffWordMatcher.sanitizePhrase(
+                prefs.getString(
+                    WakeWordContract.KEY_AUTO_OFF_PRIMARY_PHRASE,
+                    WakeWordContract.DEFAULT_AUTO_OFF_PHRASE,
+                ).orEmpty().ifBlank { WakeWordContract.DEFAULT_AUTO_OFF_PHRASE },
+            ),
             showLowerScreenOrbInBackground = prefs.getBoolean(LiveSessionController.KEY_SHOW_ORB_BACKGROUND, true),
             keepLiveRunningWhenScreenOff = prefs.getBoolean(LiveSessionController.KEY_KEEP_LIVE_SCREEN_OFF, true),
             showLiveSubtitlePill = prefs.getBoolean(LiveSessionController.KEY_SHOW_SUBTITLE_PILL, true),
@@ -12210,6 +12426,8 @@ class VoiceEngineViewModel(application: Application) : AndroidViewModel(applicat
         private const val KEY_HEAVY_REASONING_RELAY = "handoff_heavy_reasoning_relay"
         private const val KEY_AUTO_DOCK_ON_CHARGE = "display_auto_dock_on_charge"
         private const val KEY_ORB_THEME = "appearance_orb_theme"
+        private const val KEY_UI_SURFACE_STYLE = "appearance_ui_surface_style"
+        private const val KEY_MOTION_ATMOSPHERE = "appearance_motion_atmosphere"
         private const val KEY_AUTO_LOCKDOWN_ALERT = "appearance_auto_lockdown_alert"
         private const val KEY_SOUND_FX_ENABLED = "audio_sound_fx_enabled"
         private const val KEY_ACTIVE_VOICE_NAME = "voice_active_voice_name"

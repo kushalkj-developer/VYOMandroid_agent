@@ -55,7 +55,9 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.firebase.GoogleSignInButton
 import com.example.firebase.attemptAutoSignIn
+import com.example.ui.components.CockpitSurface
 import com.example.ui.components.HudAtmosphere
+import com.example.ui.components.OrbitalHeroHalo
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.DestructiveRed
@@ -150,32 +152,39 @@ fun CloudAuthScreen(
                         .padding(horizontal = 8.dp, vertical = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(
+                    CockpitSurface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .widthIn(max = 420.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(CardDark.copy(alpha = 0.92f))
-                            .border(1.dp, palette.primary.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                            .widthIn(max = 420.dp),
+                        cornerRadius = 24.dp,
+                        accentGlow = checkingSession,
+                        contentPadding = 24.dp,
                     ) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(palette.primary.copy(alpha = 0.16f))
-                            .border(1.dp, palette.primary.copy(alpha = 0.45f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudDone,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(30.dp),
-                        )
-                    }
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            OrbitalHeroHalo(
+                                modifier = Modifier.size(96.dp),
+                                isActive = checkingSession,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(62.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.primary.copy(alpha = 0.16f))
+                                        .border(1.dp, palette.primary.copy(alpha = 0.5f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CloudDone,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+                            }
 
                     Text(
                         text = stringResource(R.string.auth_title),
@@ -245,30 +254,32 @@ fun CloudAuthScreen(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.testTag("auth_error_text"),
                             )
-                            if (!firebaseReady) {
-                                OutlinedButton(
-                                    onClick = onContinueOffline,
-                                    shape = CircleShape,
-                                    border = BorderStroke(1.dp, palette.accentBorderSoft),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = VoidBlack.copy(alpha = 0.55f),
-                                        contentColor = palette.accent,
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("auth_continue_offline_button"),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.auth_continue_offline_btn).uppercase(Locale.US),
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 1.2.sp,
-                                        ),
-                                    )
-                                }
-                            }
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = onContinueOffline,
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, palette.accentBorderSoft),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = VoidBlack.copy(alpha = 0.55f),
+                            contentColor = palette.accent,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("auth_continue_guest_button"),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (firebaseReady) R.string.auth_continue_guest_btn
+                                else R.string.auth_continue_offline_btn,
+                            ).uppercase(Locale.US),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.1.sp,
+                            ),
+                        )
                     }
 
                     Row(
@@ -312,8 +323,9 @@ fun CloudAuthScreen(
                             .fillMaxWidth()
                             .testTag("auth_version_footer"),
                     )
+                        }
+                    }
                 }
-            }
             }
         }
     }

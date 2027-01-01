@@ -75,19 +75,12 @@ fun HudGlassCard(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val palette = LocalOrbPalette.current
-    val shape = RoundedCornerShape(12.dp)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(CardDark.copy(alpha = 0.88f))
-            .border(1.dp, palette.borderSoft, shape),
+    com.example.ui.components.CockpitSurface(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = 14.dp,
+        contentPadding = 16.dp,
     ) {
-        HudBrackets()
-        Box(modifier = Modifier.padding(16.dp)) {
-            content()
-        }
+        content()
     }
 }
 

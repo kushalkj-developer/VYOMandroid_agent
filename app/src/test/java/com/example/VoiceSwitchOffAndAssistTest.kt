@@ -52,10 +52,11 @@ class VoiceSwitchOffAndAssistTest {
         assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("Stop listening."))
         assertNotNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("standby"))
 
-        // Fuzzy ASR mistakes & phonetic alias
-        assertEquals("Sleep VYOM", SwitchOffWordMatcher.findMatchingSwitchOffWord("sleep viom"))
-        assertEquals("Power off", SwitchOffWordMatcher.findMatchingSwitchOffWord("power of"))
-        assertEquals("Go to sleep", SwitchOffWordMatcher.findMatchingSwitchOffWord("go to slep"))
+        // Strict full-phrase matching: half phrases and casual sentences must NOT trigger
+        assertNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("sleep"))
+        assertNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("go to"))
+        assertNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("I will go to sleep soon"))
+        assertNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("power"))
 
         // Disabling a default phrase stops matching it
         assertNull(SwitchOffWordMatcher.findMatchingSwitchOffWord("Standby", disabledDefaults = setOf("Standby")))
@@ -80,7 +81,7 @@ class VoiceSwitchOffAndAssistTest {
             assertFalse(vm.addCustomSwitchOffWord("rest   now")) // duplicate custom
             assertTrue(vm.addCustomSwitchOffWord("Lights out"))
 
-            assertEquals("Rest now", vm.matchesActiveSwitchOffWord("okay rest now please"))
+            assertEquals("Rest now", vm.matchesActiveSwitchOffWord("rest now please"))
 
             val lightsOutId = vm.uiState.value.settings.customSwitchOffWords
                 .first { it.phrase == "Lights out" }.id

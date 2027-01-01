@@ -47,8 +47,9 @@ object VyomActionRescueClassifier {
     )
 
     private val OPEN_APP_TASK_REGEX = Regex(
-        """(?i)^(?:please\s+|hey\s+vyom[,:\s]+|vyom[,:\s]+)?(?:open|launch|start|go\s+to)\s+[a-z0-9 .+\-'"]{2,36}\s+(?:and|aur|phir|fir|then|to|,|;)\s+.+$""" +
-            """|^[a-z0-9 .+\-'"]{2,36}\s+(?:app\s+)?(?:khol\s+ke|khol\s+kar|kholo|khol|open\s+karke|open\s+karo|open\s+kar|chalu\s+karke|chalu\s+karo)\s*(?:aur|phir|fir|,|and)\s+.+$""",
+        """(?i)^(?:please\s+|hey\s+vyom[,:\s]+|vyom[,:\s]+)?(?:open|launch|start|go\s+to)\s+(?:https?://)?(?:www\.)?[a-z0-9 .+\-'"]{2,40}(?:\.com|\.in|\.org)?\s+(?:and|aur|phir|fir|then|to|,|;|\-)\s+.+$""" +
+            """|^[a-z0-9 .+\-'"]{2,36}\s+(?:app\s+)?(?:khol\s+ke|khol\s+kar|kholo|khol|open\s+karke|open\s+karo|open\s+kar|chalu\s+karke|chalu\s+karo)\s*(?:aur|phir|fir|,|and)?\s+.+$""" +
+            """|\b(?:open|launch|start)\s+(?:www\.)?youtube(?:\.com)?\s+(?:and|then|aur|to|,|;)\s+.+$""",
     )
 
     private val IN_APP_DIRECT_ACTION_REGEX = Regex(
@@ -125,21 +126,23 @@ class VyomCoreOrchestrator(
             val isRescuableAction = VyomActionRescueClassifier.isAndroidAppOrDeviceAction(clean)
             val isDirectDevice = decision.route == VyomRoute.DEVICE
             val isAgentAndroidTask = decision.route == VyomRoute.AGENT && isRescuableAction
-            val rescuedFromChat = decision.route == VyomRoute.CHAT && isRescuableAction
-            if (isDirectDevice || isAgentAndroidTask || rescuedFromChat) {
-                val effectiveDecision = if (rescuedFromChat) {
+            val rescuedFromNonDevice =
+                (decision.route == VyomRoute.CHAT || decision.route == VyomRoute.RESEARCH) &&
+                    isRescuableAction
+            if (isDirectDevice || isAgentAndroidTask || rescuedFromNonDevice) {
+                val effectiveDecision = if (rescuedFromNonDevice) {
                     decision.copy(route = VyomRoute.DEVICE)
                 } else {
                     decision
                 }
                 onWorkflowStage(
-                    if (rescuedFromChat) "RESCUE → ANDROID" else "EXEC → ANDROID",
+                    if (rescuedFromNonDevice) "RESCUE → ANDROID" else "EXEC → ANDROID",
                     false,
                 )
                 return VyomTurnOutcome.AndroidActionRequired(
                     decision = effectiveDecision,
                     rawUtterance = clean,
-                    rescuedFromNonDeviceRoute = rescuedFromChat,
+                    rescuedFromNonDeviceRoute = rescuedFromNonDevice,
                 )
             }
         }
@@ -223,8 +226,8 @@ class VyomCoreOrchestrator(
                     maxOutputTokens = 160,
                     disableThinking = true,
                     jsonOnly = true,
-                    connectTimeoutMs = 1_500,
-                    readTimeoutMs = 1_800,
+                    connectTimeoutMs = 2_500,
+                    readTimeoutMs = 3_500,
                 )
                 if (res.ok) res.text else ""
             }

@@ -55,11 +55,28 @@ import com.example.voice.AssistSettingsHelper
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VyomHubBridge
 import com.example.voice.WakeWordContract
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import com.example.dualstorage.LocalRoomStorageRepository
+import com.example.dualstorage.StorageChoiceScreen
+import com.example.dualstorage.StorageMode
+import com.example.dualstorage.StorageRepositoryProvider
+import com.example.dualstorage.UserConfigStore
+import com.example.dualstorage.UserFirebaseConfig
+import com.example.dualstorage.UserFirebaseSetupScreen
+import com.example.ui.theme.LocalOrbPalette
+import com.example.ui.theme.VoidBlack
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var pendingWakeQuery by mutableStateOf<String?>(null)
@@ -107,6 +124,8 @@ class MainActivity : ComponentActivity() {
                 com.example.firebase.FirebaseInitializer.ensureInitialized(this@MainActivity) &&
                     FirebaseApp.getApps(this@MainActivity).isNotEmpty()
             }
+            val scope = rememberCoroutineScope()
+            val configStore = remember(applicationContext) { UserConfigStore(applicationContext) }
             var currentUser by remember {
                 mutableStateOf<FirebaseUser?>(
                     if (firebaseReady) {
@@ -120,7 +139,41 @@ class MainActivity : ComponentActivity() {
                     },
                 )
             }
+            val storageProvider = remember(applicationContext, configStore) {
+                StorageRepositoryProvider(
+                    context = applicationContext,
+                    configStore = configStore,
+                    userIdProvider = {
+                        currentUser?.uid ?: LocalRoomStorageRepository.GUEST_LOCAL_USER_ID
+                    },
+                )
+            }
             var allowOfflineBypass by rememberSaveable { mutableStateOf(false) }
+            var dualStorageInitialized by remember { mutableStateOf(false) }
+            var storageMode by remember { mutableStateOf(StorageMode.UNSET) }
+            var savedUserFirebaseConfig by remember { mutableStateOf<UserFirebaseConfig?>(null) }
+            var showOnboardingFirebaseSetup by rememberSaveable { mutableStateOf(false) }
+
+            LaunchedEffect(configStore, storageProvider, currentUser) {
+                val persistedGuest = configStore.isGuestModeActive()
+                val persistedMode = configStore.getStorageMode()
+                val persistedConfig = configStore.getFirebaseConfig()
+                if (persistedGuest && currentUser == null) {
+                    allowOfflineBypass = true
+                }
+                val isDev = OwnerFeatureAccess.isOwnerEmail(currentUser?.email)
+                if (isDev) {
+                    configStore.setStorageMode(StorageMode.USER_FIREBASE)
+                    storageMode = StorageMode.USER_FIREBASE
+                } else if (persistedMode == StorageMode.USER_FIREBASE) {
+                    storageProvider.refreshActiveMode()
+                    storageMode = persistedMode
+                } else {
+                    storageMode = persistedMode
+                }
+                savedUserFirebaseConfig = persistedConfig
+                dualStorageInitialized = true
+            }
 
             DisposableEffect(firebaseReady) {
                 if (!firebaseReady) {
@@ -131,6 +184,13 @@ class MainActivity : ComponentActivity() {
                         currentUser = updated.currentUser
                         if (updated.currentUser != null) {
                             allowOfflineBypass = false
+                            scope.launch { configStore.setGuestModeActive(false) }
+                            if (OwnerFeatureAccess.isOwnerEmail(updated.currentUser?.email)) {
+                                scope.launch {
+                                    configStore.setStorageMode(StorageMode.USER_FIREBASE)
+                                }
+                                storageMode = StorageMode.USER_FIREBASE
+                            }
                         }
                     }
                     auth.addAuthStateListener(listener)
@@ -153,8 +213,46 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            if (currentUser == null && !allowOfflineBypass) {
-                VoiceOrbTheme {
+            val preAuthPrefs = remember(applicationContext) {
+                applicationContext.getSharedPreferences(com.example.voice.WakeWordContract.PREFS_NAME, MODE_PRIVATE)
+            }
+            val preAuthOrbTheme = remember(preAuthPrefs) {
+                runCatching {
+                    com.example.ui.theme.OrbThemeMode.valueOf(
+                        preAuthPrefs.getString("appearance_orb_theme", com.example.ui.theme.OrbThemeMode.AMBER_MK2.name).orEmpty(),
+                    )
+                }.getOrDefault(com.example.ui.theme.OrbThemeMode.AMBER_MK2)
+            }
+            val preAuthSurfaceStyle = remember(preAuthPrefs) {
+                com.example.ui.theme.UiSurfaceStyle.fromStored(
+                    preAuthPrefs.getString("appearance_ui_surface_style", null),
+                )
+            }
+            val preAuthMotion = remember(preAuthPrefs) {
+                com.example.ui.theme.MotionAtmosphere.fromStored(
+                    preAuthPrefs.getString("appearance_motion_atmosphere", null),
+                )
+            }
+
+            if (!dualStorageInitialized) {
+                VoiceOrbTheme(
+                    orbThemeMode = preAuthOrbTheme,
+                    uiSurfaceStyle = preAuthSurfaceStyle,
+                    motionAtmosphere = preAuthMotion,
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(VoidBlack),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(color = LocalOrbPalette.current.primary)
+                    }
+                }
+            } else if (currentUser == null && !allowOfflineBypass) {
+                VoiceOrbTheme(
+                    orbThemeMode = preAuthOrbTheme,
+                    uiSurfaceStyle = preAuthSurfaceStyle,
+                    motionAtmosphere = preAuthMotion,
+                ) {
                     CloudAuthScreen(
                         onAuthSuccess = {
                             currentUser = try {
@@ -163,17 +261,59 @@ class MainActivity : ComponentActivity() {
                                 null
                             }
                             allowOfflineBypass = false
+                            scope.launch { configStore.setGuestModeActive(false) }
                         },
                         firebaseReady = firebaseReady,
                         onContinueOffline = {
-                            if (!firebaseReady) {
-                                allowOfflineBypass = true
-                            }
+                            allowOfflineBypass = true
+                            scope.launch { configStore.setGuestModeActive(true) }
                         },
                     )
                 }
+            } else if (storageMode == StorageMode.UNSET) {
+                VoiceOrbTheme(
+                    orbThemeMode = preAuthOrbTheme,
+                    uiSurfaceStyle = preAuthSurfaceStyle,
+                    motionAtmosphere = preAuthMotion,
+                ) {
+                    if (showOnboardingFirebaseSetup) {
+                        UserFirebaseSetupScreen(
+                            initialConfig = savedUserFirebaseConfig,
+                            isCurrentlyActive = false,
+                            onBack = { showOnboardingFirebaseSetup = false },
+                            onVerifiedAndActivated = { verifiedConfig ->
+                                storageProvider.activateUserFirebase(verifiedConfig)
+                                savedUserFirebaseConfig = verifiedConfig
+                                storageMode = StorageMode.USER_FIREBASE
+                                showOnboardingFirebaseSetup = false
+                            },
+                            onDisconnect = {
+                                storageProvider.switchToLocalRoom(disconnectUserFirebase = true)
+                                savedUserFirebaseConfig = null
+                                showOnboardingFirebaseSetup = false
+                            },
+                        )
+                    } else {
+                        StorageChoiceScreen(
+                            currentMode = storageMode,
+                            connectedProjectId = savedUserFirebaseConfig?.projectId,
+                            connectedUserEmail = savedUserFirebaseConfig?.userEmail,
+                            canGoBack = false,
+                            onBack = {},
+                            onChooseLocalRoom = {
+                                scope.launch {
+                                    storageProvider.switchToLocalRoom(disconnectUserFirebase = false)
+                                    storageMode = StorageMode.LOCAL_ROOM
+                                }
+                            },
+                            onOpenUserFirebaseSetup = {
+                                showOnboardingFirebaseSetup = true
+                            },
+                        )
+                    }
+                }
             } else {
-                val sessionKey = currentUser?.uid ?: "offline_local"
+                val sessionKey = currentUser?.uid ?: LocalRoomStorageRepository.GUEST_LOCAL_USER_ID
                 key(sessionKey) {
                     val voiceViewModel: VoiceEngineViewModel = viewModel(key = "voice_vm_$sessionKey")
                     LaunchedEffect(currentUser?.uid) {
@@ -364,6 +504,8 @@ class MainActivity : ComponentActivity() {
         VoiceOrbTheme(
             orbThemeMode = state.settings.orbTheme,
             alertOverride = state.isLockdownAlertActive,
+            uiSurfaceStyle = state.settings.uiSurfaceStyle,
+            motionAtmosphere = state.settings.motionAtmosphere,
         ) {
             var activeHubSection by rememberSaveable { mutableStateOf<HubSection?>(null) }
             var activeSettingsBranch by rememberSaveable { mutableStateOf(com.example.ui.screens.SettingsSubBranch.ROOT) }
@@ -680,6 +822,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         BiometricCommandGuard.attachActivity(this)
         NfcContextTriggerEngine.enableForegroundDispatch(this)
+        com.example.system.UnlockBriefingEngine.onAppOpenedOrResumed(this)
     }
 
     override fun onPause() {

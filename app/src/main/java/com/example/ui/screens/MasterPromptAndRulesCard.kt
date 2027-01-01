@@ -262,7 +262,7 @@ fun StandingRulesTabHost(
                     value = triggerDraft,
                     onValueChange = { triggerDraft = it },
                     label = { Text("When I say...") },
-                    placeholder = { Text("e.g., Focus mode on") },
+                    placeholder = { Text("e.g., Focus mode on or set my (...)") },
                     singleLine = true,
                     colors = hudTextFieldColors(),
                     modifier = Modifier
@@ -356,7 +356,7 @@ fun StandingRulesTabHost(
 
                 if (rules.isEmpty()) {
                     Text(
-                        text = "No standing rules saved yet. Say \"Whenever I say morning brief, turn on flashlight\" or add one above.",
+                        text = "No standing rules saved yet. Say \"If input command: open notes Do: open YouTube\" or add one above.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextMuted,
                     )
@@ -383,7 +383,11 @@ fun StandingRulesTabHost(
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Text(
-                                    text = if (rule.isDeviceAction) "DEVICE ACTION" else "CUSTOM REPLY",
+                                    text = if (rule.isDeviceAction || com.example.voice.ZioRequestPipeline.isActionableRuleAction(rule.actionOrReply)) {
+                                        "ACTION RULE"
+                                    } else {
+                                        "CUSTOM REPLY"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 10.sp,
                                         letterSpacing = 1.1.sp,

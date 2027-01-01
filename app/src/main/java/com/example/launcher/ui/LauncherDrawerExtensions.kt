@@ -161,6 +161,8 @@ internal fun DrawerAiSmartPicksStrip(
                         showUnreadCount = config.showUnreadCounts,
                         unreadCount = badgeCounts[app.packageName] ?: 0,
                         shieldedByFocus = shielded,
+                        iconShape = config.iconShape,
+                        neonFramesEnabled = config.neonFramesEnabled,
                         onClick = { onLaunchApp(app) },
                         onLongClick = { onLongPressApp(app) },
                     )

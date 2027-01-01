@@ -149,7 +149,7 @@ object VyomApiIntentRouter {
     )
 
     private val ANDROID_DEVICE_REGEX = Regex(
-        """(?i)\b(open|launch|start|khol|kholo|close|battery|flashlight|torch|volume|mute|unmute|brightness|timer|alarm|utha\s+de|reminder|wifi|wi-fi|bluetooth|hotspot|airplane|dnd|do\s+not\s+disturb|ring\s+phone|find\s+phone|call|dial|sms|text\s+message|whatsapp|youtube|chrome|spotify|instagram|maps|camera|gallery|settings|calculator|clock|calendar|play|bajao|chalao|pause|resume|next\s+song|previous\s+song|skip\s+song|take\s+(?:a\s+)?screenshot|lock\s+(?:my\s+)?(?:phone|device|screen)|scroll|tap|click|type)\b""",
+        """(?i)\b(open|launch|start|khol|kholo|close|battery|flashlight|torch|volume|mute|unmute|brightness|timer|alarm|utha\s+de|reminder|wifi|wi-fi|bluetooth|hotspot|airplane|dnd|do\s+not\s+disturb|ring\s+phone|find\s+phone|call|dial|sms|text\s+message|whatsapp|youtube|youtube\.com|youtu\.be|chrome|spotify|instagram|maps|camera|gallery|settings|calculator|clock|calendar|play|bajao|chalao|pause|resume|next\s+song|previous\s+song|skip\s+song|take\s+(?:a\s+)?screenshot|lock\s+(?:my\s+)?(?:phone|device|screen)|scroll|tap|click|type)\b""",
     )
 
     private val GENERATIVE_WRITE_REGEX = Regex(
@@ -189,6 +189,7 @@ object VyomApiIntentRouter {
             "\"memoryAction\":\"NONE\",\"memoryContent\":\"\",\"connectorId\":\"NONE\"," +
             "\"connectorOperation\":\"NONE\",\"connectorQuery\":\"\"}]}\n" +
             "Rules: set requiresSendConfirmation=true & permissionNeeded=true for send/delete/pay/post. " +
+            "Always route 'open <app> and <task>' or 'open youtube.com and <task>' to ANDROID_CONTROL (actionType=UI_AUTOMATION, appName='<app>', androidGoal=full task), NEVER BROWSING. " +
             "Keep decisions concise (1-3 items max)."
 
     /**
@@ -579,14 +580,17 @@ object VyomApiIntentRouter {
             )
         }
 
-        // 4) Android native control or live-cursor automation (including "open YouTube and search ..." and "open Gemini and ask ...")
+        // 4) Android native control or live-cursor automation (including "open YouTube and search ..." and "open youtube.com and do task")
         if (ANDROID_DEVICE_REGEX.containsMatchIn(clean) && !isPureWebWeatherOrInfoQuery(clean)) {
-            val needsCursor = isSingleAppAndAction(clean) ||
+            val isCompoundAppGoal = isSingleAppAndAction(clean)
+            val needsCursor = isCompoundAppGoal ||
                 AgenticTaskPlanner.parseFastCompoundPlan(clean)?.subtasks?.any { it.lane == TaskLane.SCREEN_AGENT } == true
+            val fastApp = if (needsCursor) AgentSafetyGuard.extractFastLaunchAppFromGoal(clean).orEmpty() else ""
             return ApiRouteDecision(
                 route = ApiRouteDecisionType.ANDROID_CONTROL,
                 intent = clean,
                 actionType = if (needsCursor) "UI_AUTOMATION" else "DEVICE_CONTROL",
+                appName = fastApp,
                 androidGoal = if (needsCursor) clean else "",
             )
         }
@@ -611,20 +615,8 @@ object VyomApiIntentRouter {
 
     private fun isSingleAppAndAction(text: String): Boolean {
         val clean = text.trim()
-        if (Regex(
-                """(?i)^(?:open|launch|go\s+to|start)\s+[a-z0-9 .+\-]{2,28}\s+(?:and|aur|phir|fir)\s+(?:then\s+)?(?:search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate)\s+.+$""",
-            ).matches(clean) ||
-            Regex(
-                """(?i)^[a-z0-9 .+\-]{2,28}\s+(?:app\s+)?(?:khol\s+ke|khol\s+kar|kholo|khol|open\s+karke|open\s+karo|open\s+kar)\s*(?:aur|phir|fir|,|and)?\s*.+$""",
-            ).matches(clean) ||
-            Regex(
-                """(?i)^(?:search(?:\s+for)?|find|look\s+up|ask(?:\s+about)?)\s+.+\s+(?:on|in)\s+(?:youtube|chrome|google|spotify|amazon|maps|instagram|reddit|play\s*store|whatsapp|flipkart|netflix|telegram|gmail|gemini|chatgpt|claude|perplexity|copilot)\s*$""",
-            ).matches(clean)
-        ) {
-            return true
-        }
         val parts = AgenticTaskPlanner.splitCompoundClauses(clean)
-        if (parts.size == 2 && isAppLaunchClause(parts[0])) {
+        if (parts.size >= 2) {
             val firstTarget = VyomCommandRegistry.parseCommandTarget(parts[0])
             val followUp = parts[1].trim()
             val followUpTarget = VyomCommandRegistry.parseCommandTarget(followUp)
@@ -633,10 +625,26 @@ object VyomApiIntentRouter {
                 followUpTarget == VyomCommandTarget.PC ||
                 followUpTarget == VyomCommandTarget.BOTH
             val isSeparateOpen = isAppLaunchClause(followUp)
-            val isPureBrowsingFollowUp = isPureWebWeatherOrInfoQuery(followUp)
-            if (!isPcRelated && !isSeparateOpen && !isPureBrowsingFollowUp && followUp.length >= 2) {
-                return true
+            val explicitlyExternalWeb = Regex("""(?i)\b(?:weather|forecast|on\s+google|search\s+the\s+web|browse\s+the\s+web)\b""")
+                .containsMatchIn(followUp)
+            if (isPcRelated || isSeparateOpen || explicitlyExternalWeb) {
+                return false
             }
+        }
+        if (Regex(
+                """(?i)^(?:open|launch|go\s+to|start)\s+[a-z0-9 .+\-]{2,36}\s+(?:and|aur|phir|fir)\s+(?:then\s+)?(?:search(?:\s+for)?|find|look\s+up|play|ask(?:\s+it|\s+them|\s+to)?|tell(?:\s+it|\s+them)?|prompt|type|write|chat|message|send|generate|do|perform|complete|check|watch|listen|like|subscribe|follow|comment|share|scroll|tap|click|navigate|open|run)\s+.+$""",
+            ).matches(clean) ||
+            Regex(
+                """(?i)^[a-z0-9 .+\-]{2,36}\s+(?:app\s+)?(?:khol\s+ke|khol\s+kar|kholo|khol|open\s+karke|open\s+karo|open\s+kar)\s*(?:aur|phir|fir|,|and)?\s*.+$""",
+            ).matches(clean) ||
+            Regex(
+                """(?i)^(?:search(?:\s+for)?|find|look\s+up|ask(?:\s+about)?)\s+.+\s+(?:on|in)\s+(?:youtube|chrome|google|spotify|amazon|maps|instagram|reddit|play\s*store|whatsapp|flipkart|netflix|telegram|gmail|gemini|chatgpt|claude|perplexity|copilot)\s*$""",
+            ).matches(clean)
+        ) {
+            return true
+        }
+        if (parts.size == 2 && isAppLaunchClause(parts[0]) && parts[1].trim().length >= 2) {
+            return true
         }
         return false
     }

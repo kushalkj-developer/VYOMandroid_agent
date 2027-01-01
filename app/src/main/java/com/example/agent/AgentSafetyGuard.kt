@@ -377,7 +377,7 @@ object AgentSafetyGuard {
     }
 
     private val FAST_OPEN_APP_REGEX = Regex(
-        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'"]{2,48}?)(?:\s*,\s*|\s+and\s+(?:then\s+)?(?:locate|find|tap|click|type|search|ask|check|play|scroll|draft|open|press|go|look|read|compare|do|send|message|reply|post|watch|listen|set|enable|disable|turn|download|install|order|book|buy|call|navigate|show|write|create|add|delete|clear|like|subscribe|follow|comment|share|filter|sort|run|copy|paste|save|upload|skip|pause|resume|switch|select|choose|pick|tell|chat|prompt|generate|translate|summarize|close|swipe|toggle|mute|unmute)|$)""",
+        """(?i)^(?:open|launch|go\s+to|start)\s+([a-z0-9 .+\-'":/]{2,54}?)(?:\s*,\s*|\s+(?:and|aur|phir|fir)\s+(?:then\s+)?(?:locate|find|tap|click|type|search|ask|check|play|scroll|draft|open|press|go|look|read|compare|do|perform|complete|handle|manage|view|browse|update|change|remove|edit|reply|dm|text|send|message|post|watch|listen|set|enable|disable|turn|download|install|order|book|buy|call|navigate|show|write|create|add|delete|clear|like|subscribe|follow|comment|share|filter|sort|run|copy|paste|save|upload|skip|pause|resume|switch|select|choose|pick|tell|chat|prompt|generate|translate|summarize|close|swipe|toggle|mute|unmute)|$)""",
     )
 
     private val VISUAL_GOAL_HINT_REGEX = Regex(
@@ -392,8 +392,26 @@ object AgentSafetyGuard {
     fun extractFastLaunchAppFromGoal(goal: String): String? {
         val clean = com.example.hub.VyomCommandRegistry.stripMobileTargetPhrasesFromSentence(goal.trim())
         if (clean.isEmpty()) return null
-        val match = FAST_OPEN_APP_REGEX.find(clean) ?: return null
-        val candidate = com.example.hub.VyomCommandRegistry.cleanAppQuery(match.groupValues[1])
+        val rawCandidate = FAST_OPEN_APP_REGEX.find(clean)?.groupValues?.getOrNull(1)
+            ?: AgenticTaskPlanner.splitCompoundClauses(clean).firstOrNull()?.takeIf {
+                Regex("""(?i)^(?:open|launch|go\s+to|start)\s+.+$""").matches(it.trim())
+            }
+            ?: return null
+        var candidate = com.example.hub.VyomCommandRegistry.cleanAppQuery(rawCandidate)
+        val domainStripped = candidate
+            .replace(Regex("(?i)^https?://"), "")
+            .replace(Regex("(?i)^(?:www\\.|m\\.)"), "")
+            .trimEnd('/')
+        candidate = when (domainStripped.lowercase(Locale.US)) {
+            "youtube.com", "youtu.be", "yt", "youtube" -> "YouTube"
+            "instagram.com", "ig" -> "Instagram"
+            "spotify.com", "open.spotify.com" -> "Spotify"
+            "whatsapp.com", "web.whatsapp.com" -> "WhatsApp"
+            "chatgpt.com", "chat.openai.com" -> "ChatGPT"
+            "gemini.google.com" -> "Gemini"
+            "x.com", "twitter.com" -> "X"
+            else -> candidate
+        }
         if (candidate.length < 2) return null
         val lower = candidate.lowercase(Locale.US)
         if (lower in setOf("the app", "this app", "it", "settings search", "search", "menu", "tab", "link", "chat")) {

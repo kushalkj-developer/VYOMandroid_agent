@@ -199,7 +199,7 @@ fun ChatSpaceScreen(
                 MinimalChatTopBar(
                     activeSection = state.activeSection,
                     activeMode = state.activeMode,
-                    activeModelLabel = state.selectedProvider?.displayLabel,
+                    activeModelLabel = state.activeRoutingModeLabel,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     onOpenQuickSheet = { showModelSheet = true },
                     onReturnToChats = { chatViewModel.selectChatSpaceSection(ChatSpaceSection.CHATS) },
@@ -518,6 +518,11 @@ fun ChatSpaceScreen(
                 onOpenModelsSettings = onOpenModelsSettings,
                 onOpenActionLog = { showActionLog = true },
                 onDismiss = { showModelSheet = false },
+                routingMode = state.routingMode,
+                onSelectRoutingMode = { chatViewModel.setRoutingMode(it) },
+                poolKeys = state.poolKeys,
+                pinnedKeyId = state.pinnedKeyId,
+                onSelectPinnedKey = { chatViewModel.setPinnedKeyId(it) },
             )
         }
 

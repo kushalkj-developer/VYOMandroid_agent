@@ -70,6 +70,7 @@ import com.example.launcher.LauncherClockStyle
 import com.example.launcher.LauncherConstellation
 import com.example.launcher.LauncherGestureAction
 import com.example.launcher.LauncherGestureSlot
+import com.example.launcher.LauncherIconShape
 import com.example.launcher.LauncherViewModel
 import com.example.launcher.MAX_ORBIT_APPS
 import com.example.launcher.OrbitExtraLoopsStyle
@@ -601,6 +602,28 @@ fun LauncherSettingsSubBranch(
                     onCheckedChange = { v -> launcherViewModel.updateConfig { it.copy(showLabels = v) } },
                     tag = "launcher_show_labels_toggle",
                 )
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.5f))
+                Text("Icon Shape", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LauncherIconShape.entries.forEach { shape ->
+                        HudSelectChip(
+                            label = shape.displayName,
+                            selected = cfg.iconShape == shape,
+                            onClick = { launcherViewModel.updateConfig { it.copy(iconShape = shape) } },
+                            tag = "launcher_icon_shape_${shape.name.lowercase(Locale.US)}",
+                        )
+                    }
+                }
+                HudSettingToggleRow(
+                    title = "Neon Glass Frames",
+                    subtitle = "Add glowing accent neon borders around app icons",
+                    checked = cfg.neonFramesEnabled,
+                    onCheckedChange = { v -> launcherViewModel.updateConfig { it.copy(neonFramesEnabled = v) } },
+                    tag = "launcher_neon_frames_toggle",
+                )
             }
         }
 
@@ -874,6 +897,12 @@ fun LauncherSettingsSubBranch(
                 }
             }
         }
+
+        // VYOM Launcher Privacy Suite (100% On-Device)
+        VyomPrivacySuiteSettingsSection(
+            allApps = state.allApps,
+            onStatusMessage = launcherViewModel::showStatus,
+        )
 
         // Backup & Reset
         HudSectionLabel("Backup & Reset")

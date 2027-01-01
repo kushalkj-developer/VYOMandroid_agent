@@ -47,6 +47,8 @@ private val JarvisShapes = Shapes(
 fun VoiceOrbTheme(
     orbThemeMode: OrbThemeMode = OrbThemeMode.AMBER_MK2,
     alertOverride: Boolean = false,
+    uiSurfaceStyle: UiSurfaceStyle = UiSurfaceStyle.OBSIDIAN_GLASS,
+    motionAtmosphere: MotionAtmosphere = MotionAtmosphere.EXPRESSIVE_LIVING,
     content: @Composable () -> Unit,
 ) {
     val activePalette = remember(orbThemeMode, alertOverride) {
@@ -65,7 +67,11 @@ fun VoiceOrbTheme(
         }
     }
 
-    CompositionLocalProvider(LocalOrbPalette provides activePalette) {
+    CompositionLocalProvider(
+        LocalOrbPalette provides activePalette,
+        LocalUiSurfaceStyle provides uiSurfaceStyle,
+        LocalMotionAtmosphere provides motionAtmosphere,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = JarvisTypography,

@@ -70,10 +70,38 @@ class JarvisDeviceCapabilities(private val context: Context) {
         }
     }
 
+    fun launchNativeYouTubeIntent(): Result<String> {
+        val packages = listOf(
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.music",
+        )
+        for (pkg in packages) {
+            val res = launchPackage(pkg)
+            if (res.isSuccess) return res
+        }
+        val match = matchAppFromCandidates(loadLauncherApps(), listOf("youtube")) ?: run {
+            cachedApps = null
+            matchAppFromCandidates(loadLauncherApps(), listOf("youtube"))
+        }
+        if (match != null) {
+            val launchIntent = pm.getLaunchIntentForPackage(match.packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launchIntent != null && startIntentSafely(launchIntent)) {
+                return Result.success(match.label)
+            }
+        }
+        return Result.failure(NoSuchElementException("App 'YouTube' not found"))
+    }
+
     fun findAndLaunchApp(query: String): Result<String> {
-        val cleanQuery = com.example.hub.VyomCommandRegistry.cleanAppQuery(query)
-            .ifBlank { query.trim() }
-        val candidates = com.example.hub.VyomCommandRegistry.cleanAppQueryCandidates(query)
+        val normalizedDomainQuery = normalizeWebAppAlias(query)
+        if (normalizedDomainQuery.equals("YouTube", ignoreCase = true)) {
+            return launchNativeYouTubeIntent()
+        }
+        val cleanQuery = com.example.hub.VyomCommandRegistry.cleanAppQuery(normalizedDomainQuery)
+            .ifBlank { normalizedDomainQuery.trim() }
+        val candidates = com.example.hub.VyomCommandRegistry.cleanAppQueryCandidates(normalizedDomainQuery)
             .map { normalizeLabelOnly(it) }
             .filter { it.isNotEmpty() }
         if (candidates.isEmpty()) return Result.failure(IllegalArgumentException("Empty app name"))
@@ -96,6 +124,27 @@ class JarvisDeviceCapabilities(private val context: Context) {
             Result.success(match.label)
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private fun normalizeWebAppAlias(raw: String): String {
+        val trimmed = raw.trim().trim('"', '“', '”', '\'')
+        val stripped = trimmed
+            .replace(Regex("(?i)^https?://"), "")
+            .replace(Regex("(?i)^(?:www\\.|m\\.)"), "")
+            .trimEnd('/')
+        return when (stripped.lowercase(java.util.Locale.US)) {
+            "youtube.com", "youtu.be", "yt", "youtube" -> "YouTube"
+            "instagram.com", "ig" -> "Instagram"
+            "spotify.com", "open.spotify.com" -> "Spotify"
+            "whatsapp.com", "web.whatsapp.com" -> "WhatsApp"
+            "x.com", "twitter.com" -> "X"
+            "reddit.com" -> "Reddit"
+            "chatgpt.com", "chat.openai.com" -> "ChatGPT"
+            "gemini.google.com" -> "Gemini"
+            "mail.google.com" -> "Gmail"
+            "maps.google.com" -> "Maps"
+            else -> trimmed
         }
     }
 

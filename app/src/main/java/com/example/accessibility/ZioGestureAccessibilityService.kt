@@ -18,6 +18,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import com.example.system.UnlockBriefingEngine
 
 /**
  * Dedicated AccessibilityService for executing Air Hand Mouse gestures anywhere on Android:
@@ -40,7 +41,11 @@ class ZioGestureAccessibilityService : AccessibilityService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val ctx = context?.applicationContext ?: applicationContext
             when (intent?.action) {
-                Intent.ACTION_USER_PRESENT -> AutoWakeController.onUserUnlocked(ctx)
+                Intent.ACTION_SCREEN_ON -> UnlockBriefingEngine.onScreenOn(ctx)
+                Intent.ACTION_USER_PRESENT -> {
+                    AutoWakeController.onUserUnlocked(ctx)
+                    UnlockBriefingEngine.onUserUnlocked(ctx)
+                }
                 Intent.ACTION_SCREEN_OFF -> AutoWakeController.onScreenOff(ctx)
             }
         }
@@ -85,6 +90,7 @@ class ZioGestureAccessibilityService : AccessibilityService() {
     private fun registerUnlockReceiver() {
         if (unlockReceiverRegistered) return
         val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SCREEN_OFF)
         }

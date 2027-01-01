@@ -348,7 +348,7 @@ object AppConnectorApiClient {
         if (items == null || items.length() == 0) {
             return@withContext "No Spotify tracks found for \"$searchTerms\"."
         }
-        val firstTrack = items.optJSONObject(0)!!
+        val firstTrack = items.optJSONObject(0) ?: return@withContext "No Spotify tracks found for \"$searchTerms\"."
         val firstUri = firstTrack.optString("uri")
         val lines = (0 until items.length()).mapNotNull { idx ->
             val t = items.optJSONObject(idx) ?: return@mapNotNull null

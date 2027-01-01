@@ -252,6 +252,11 @@
             android:foregroundServiceType="microphone" />
 
         <service
+            android:name=".voice.SherpaWakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
             android:name=".live.ScreenShareForegroundService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />

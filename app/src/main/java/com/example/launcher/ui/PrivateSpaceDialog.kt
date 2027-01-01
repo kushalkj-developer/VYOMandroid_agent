@@ -32,9 +32,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,12 +71,14 @@ import com.example.launcher.LauncherAppEntry
 import com.example.launcher.LauncherBackupCodec
 import com.example.launcher.VyomLauncherAgentBridge
 import com.example.launcher.security.EncryptedFileVault
+import com.example.launcher.security.IntruderAuditVault
 import com.example.launcher.security.PrivateNoteEntry
 import com.example.launcher.security.PrivateNoteVault
 import com.example.launcher.security.PrivateSpaceShareHelper
 import com.example.launcher.security.PrivateSpaceTab
 import com.example.launcher.security.VaultFileEntry
 import com.example.launcher.security.VaultFileType
+import com.example.launcher.security.VyomPrivacyEngine
 import com.example.ui.theme.CardDark
 import com.example.ui.theme.LocalOrbPalette
 import com.example.ui.theme.TextMuted
@@ -111,17 +116,25 @@ fun PrivateSpaceDialog(
     val scope = rememberCoroutineScope()
     val fileEntries by EncryptedFileVault.entries.collectAsStateWithLifecycle()
     val noteEntries by PrivateNoteVault.notes.collectAsStateWithLifecycle()
+    val privacyCfg by VyomPrivacyEngine.config.collectAsStateWithLifecycle()
+    val unreadIntruderCount by VyomPrivacyEngine.unreadIntruderCount.collectAsStateWithLifecycle()
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var searchQuery by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var authError by remember(vaultUnlocked) { mutableStateOf<String?>(null) }
+    var failedPinAttempts by remember(vaultUnlocked) { mutableStateOf(0) }
     var pendingExportEntry by remember { mutableStateOf<VaultFileEntry?>(null) }
     var shareTargetApp by remember { mutableStateOf<LauncherAppEntry?>(null) }
     var editingNote by remember { mutableStateOf<PrivateNoteEntry?>(null) }
     var showNewNoteEditor by remember { mutableStateOf(false) }
     var showAddAppsPicker by remember { mutableStateOf(false) }
+    var showPrivacySuite by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        VyomPrivacyEngine.ensureLoaded(context)
+    }
 
     LaunchedEffect(vaultUnlocked) {
         if (vaultUnlocked) {
@@ -207,7 +220,29 @@ fun PrivateSpaceDialog(
                 allowBiometric = allowBiometric,
                 errorMessage = authError,
                 onPinSubmit = { pin ->
-                    if (onUnlockWithPin(pin)) authError = null else authError = "Incorrect PIN. Try again."
+                    if (onUnlockWithPin(pin)) {
+                        authError = null
+                        failedPinAttempts = 0
+                    } else if (VyomPrivacyEngine.verifyDecoyPin(pin)) {
+                        authError = null
+                        failedPinAttempts = 0
+                        VyomPrivacyEngine.activateDecoyMode()
+                        onDismiss()
+                    } else {
+                        failedPinAttempts += 1
+                        authError = "Incorrect PIN. Try again."
+                        val attemptNum = failedPinAttempts
+                        val takeSelfie = attemptNum >= privacyCfg.intruderAttemptThreshold
+                        scope.launch(Dispatchers.IO) {
+                            IntruderAuditVault.recordFailedUnlock(
+                                context = context,
+                                targetPackage = "vyom_private_space",
+                                surfaceLabel = "Private Space Vault",
+                                failedAttempts = attemptNum,
+                                attemptSelfie = takeSelfie,
+                            )
+                        }
+                    }
                 },
                 onBiometricClick = onUnlockWithBiometric,
                 onCancel = onDismiss,
@@ -255,6 +290,26 @@ fun PrivateSpaceDialog(
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.accent,
                     )
+                }
+                IconButton(
+                    onClick = { showPrivacySuite = true },
+                    modifier = Modifier.testTag("vault_open_privacy_suite_btn"),
+                ) {
+                    BadgedBox(
+                        badge = {
+                            if (unreadIntruderCount > 0) {
+                                Badge {
+                                    Text(unreadIntruderCount.coerceAtMost(99).toString())
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Rounded.Security,
+                            contentDescription = "Open Privacy Suite",
+                            tint = palette.accent,
+                        )
+                    }
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Rounded.Lock, contentDescription = "Lock & Close Private Space", tint = palette.accent)
@@ -546,6 +601,17 @@ fun PrivateSpaceDialog(
                 message = "App moved to Private Space."
             },
             onDismiss = { showAddAppsPicker = false },
+        )
+    }
+
+    if (showPrivacySuite) {
+        val allKnownApps = remember(visibleApps, hiddenApps) {
+            (visibleApps + hiddenApps).distinctBy { it.packageName }
+        }
+        VyomPrivacySuiteDialog(
+            allApps = allKnownApps,
+            onStatusMessage = { message = it },
+            onDismiss = { showPrivacySuite = false },
         )
     }
 }

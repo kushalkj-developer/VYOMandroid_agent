@@ -113,6 +113,14 @@ enum class DrawerSortOrder(val displayName: String, val shortBadge: String) {
     RECENT_INSTALL("Recent", "NEW"),
 }
 
+enum class LauncherIconShape(val displayName: String) {
+    SQUIRCLE("Squircle"),
+    CIRCLE("Circle"),
+    ROUNDED_SQUARE("Rounded Square"),
+    PILL("Pill"),
+    HEXAGON("Hexagon"),
+}
+
 enum class LauncherClockStyle(val displayName: String) {
     HOLOGRAPHIC_CURVE("Holographic Curve"),
     TELEMETRY_MONO("Telemetry Mono"),
@@ -238,6 +246,7 @@ enum class LauncherGestureAction(val label: String) {
     OPEN_SETTINGS("Open Launcher Settings"),
     OPEN_STUDY_GUARD("Open Study Guard"),
     OPEN_CHAT_SPACE("Open Chat Space"),
+    TOGGLE_DECOY_MODE("Toggle Decoy Guest Mode"),
 }
 
 enum class UsageBucket {
@@ -382,6 +391,9 @@ data class LauncherConfig(
     val notificationCometsEnabled: Boolean = true,
     val focusDomeEnabled: Boolean = true,
     val aiContextDockEnabled: Boolean = true,
+    val iconShape: LauncherIconShape = LauncherIconShape.SQUIRCLE,
+    val neonFramesEnabled: Boolean = true,
+    val commandHaloEnabled: Boolean = true,
     val gestures: Map<LauncherGestureSlot, LauncherGestureAction> = defaultGestures(),
 ) {
     fun actionFor(slot: LauncherGestureSlot): LauncherGestureAction =
@@ -500,6 +512,9 @@ object LauncherBackupCodec {
         put("notificationCometsEnabled", config.notificationCometsEnabled)
         put("focusDomeEnabled", config.focusDomeEnabled)
         put("aiContextDockEnabled", config.aiContextDockEnabled)
+        put("iconShape", config.iconShape.name)
+        put("neonFramesEnabled", config.neonFramesEnabled)
+        put("commandHaloEnabled", config.commandHaloEnabled)
         put("gestures", JSONObject().apply {
             LauncherGestureSlot.entries.forEach { slot ->
                 put(slot.name, config.actionFor(slot).name)
@@ -586,6 +601,11 @@ object LauncherBackupCodec {
             notificationCometsEnabled = obj.optBoolean("notificationCometsEnabled", true),
             focusDomeEnabled = obj.optBoolean("focusDomeEnabled", true),
             aiContextDockEnabled = obj.optBoolean("aiContextDockEnabled", true),
+            iconShape = runCatching {
+                LauncherIconShape.valueOf(obj.optString("iconShape", LauncherIconShape.SQUIRCLE.name))
+            }.getOrDefault(LauncherIconShape.SQUIRCLE),
+            neonFramesEnabled = obj.optBoolean("neonFramesEnabled", true),
+            commandHaloEnabled = obj.optBoolean("commandHaloEnabled", true),
             gestures = gestures,
         )
     }

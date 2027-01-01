@@ -334,6 +334,8 @@ class VyomTurnCoordinator(
             whatsappMacroEnabled = sFast.whatsappMacroEnabled,
             youtubeMacroEnabled = sFast.youtubeMacroEnabled,
             genericSearchMacroEnabled = sFast.genericAppSearchMacroEnabled,
+            savedNotes = uiBefore.savedNotes,
+            episodicFacts = uiBefore.episodicMemories.map { it.fact },
         )
         val honorific = RespectEtiquetteEngine.effectiveHonorific(sFast.etiquette)
         when (pipelineIntent) {
@@ -389,6 +391,32 @@ class VyomTurnCoordinator(
                         )
                     }
                     host.executeLocalDeviceCommand(cmd)
+                    return
+                }
+                if (ZioRequestPipeline.isActionableRuleAction(
+                        actionOrReply = pipelineIntent.rule.actionOrReply,
+                        whatsappMacroEnabled = sFast.whatsappMacroEnabled,
+                        youtubeMacroEnabled = sFast.youtubeMacroEnabled,
+                        genericSearchMacroEnabled = sFast.genericAppSearchMacroEnabled,
+                    )
+                ) {
+                    logFullUserTurn(inputKind, cleaned, isVoice)
+                    host.updateUiState { st ->
+                        st.copy(
+                            lastRouteBadge = "RULE · EXEC",
+                            lastPipelineTrace = buildTurnTrace(
+                                state = st,
+                                rawInput = cleaned,
+                                intentLabel = "RULE ACTION",
+                                engineLabel = "Rule Action Execution",
+                                outputSummary = "Executed rule action: ${pipelineIntent.rule.actionOrReply}",
+                                stages = PipelineStage.entries,
+                                customPromptApplied = sFast.applyCustomPromptEnabled && sFast.customMasterPrompt.isNotBlank(),
+                                matchedRuleLabel = "${pipelineIntent.rule.trigger} -> ${pipelineIntent.rule.actionOrReply}",
+                            ),
+                        )
+                    }
+                    host.executeMatchedRuleAction(pipelineIntent.rule, cleaned)
                     return
                 }
                 host.sendQueryToAi(transcriptDisplay = cleaned, aiPrompt = cleaned, matchedRule = pipelineIntent.rule)

@@ -252,6 +252,7 @@
     <string name="auth_signing_in">Authenticating…</string>
     <string name="auth_checking">Verifying session…</string>
     <string name="auth_continue_offline_btn">Continue Offline</string>
+    <string name="auth_continue_guest_btn">Continue as Guest (Offline)</string>
     <string name="auth_firebase_unavailable">Firebase Auth is unavailable or failed to initialize on this device. You can continue offline.</string>
     <string name="auth_method_badge">Google Sign-In</string>
     <string name="app_version_footer">Version %1$s (Build %2$d)</string>
@@ -261,6 +262,16 @@
     <string name="cloud_sign_out_btn">Sign Out</string>
     <string name="cloud_status_synced">Cloud sync active — updates automatically</string>
     <string name="cloud_status_loading">Syncing cloud vault…</string>
+
+    <string name="dual_storage_section_title">Chat Storage (Dual-Storage)</string>
+    <string name="dual_storage_mode_local">Local Device Database</string>
+    <string name="dual_storage_mode_cloud">Your Firebase (Spark)</string>
+    <string name="dual_storage_badge_local">LOCAL DB</string>
+    <string name="dual_storage_badge_cloud">USER CLOUD</string>
+    <string name="dual_storage_desc_local">Chat Space threads &amp; messages stay privately in on-device Room SQLite storage.</string>
+    <string name="dual_storage_desc_cloud_fmt">Synced to your Firebase project (%1$s). Media files remain on-device.</string>
+    <string name="dual_storage_desc_cloud_generic">Synced to your own Firebase Spark project. Media files remain on-device.</string>
+    <string name="dual_storage_manage_btn">Switch / Configure Storage</string>
 
     <string name="feature_coming_soon_badge">Coming Soon</string>
     <string name="feature_coming_soon_short">SOON</string>
@@ -452,8 +463,8 @@
     <string name="access_chip_admin">Admin</string>
     <string name="branch_voice_output_title">Voice Output &amp; Speech</string>
     <string name="branch_voice_output_desc">Neural Gemini voice, accent style, speed, hands-free reply &amp; test</string>
-    <string name="branch_wake_word_title">Power-Button Assistant &amp; Switch-Off Words</string>
-    <string name="branch_wake_word_desc">Default Digital Assistant setup, switch-off words &amp; auto-off timer</string>
+    <string name="branch_wake_word_title">Wake Word &amp; Auto-Off Word</string>
+    <string name="branch_wake_word_desc">On-device Sherpa-ONNX Wake Word, live Auto-Off phrase &amp; post-shutdown mode</string>
     <string name="settings_group_personal">Personalization</string>
     <string name="settings_group_connected">Connected &amp; Tools</string>
     <string name="settings_group_system">System</string>
@@ -948,4 +959,20 @@
     <string name="behavior_silent_alarms_desc">Set alarms silently in the Clock app and confirm by voice without extra taps</string>
     <string name="behavior_custom_rules_section">Custom Behavior Prompt &amp; Rules</string>
     <string name="behavior_open_persona_rules_btn">Open Memories &amp; Standing Rules</string>
+
+    <string name="wake_sherpa_section">WAKE WORD (SHERPA-ONNX 16KHZ OFFLINE KWS)</string>
+    <string name="wake_sherpa_toggle_title">Wake Word (On-Device)</string>
+    <string name="wake_sherpa_toggle_desc">OFF = mic completely closed. ON = Sherpa listens on-device at 16kHz only for your phrase; no cloud audio, no saved recordings, no full transcription.</string>
+    <string name="wake_phrase_label">Custom Wake Phrase</string>
+    <string name="wake_phrase_hint">e.g. Hey Vyom, Hey Kushal</string>
+    <string name="wake_phrase_apply_btn">APPLY</string>
+    <string name="wake_phrase_bpe_label">On-Device BPE Tokens (Instant Reload)</string>
+    <string name="wake_sensitivity_label">Wake Sensitivity</string>
+    <string name="wake_standby_policy_label">Screen-Off &amp; Charging Policy</string>
+    <string name="wake_standby_policy_desc">Screen OFF always releases the microphone completely.</string>
+    <string name="auto_off_section">AUTO OFF WORD (STRICT LIVE SHUTDOWN)</string>
+    <string name="auto_off_primary_desc">When heard during Live Mode, VYOM immediately stops speaking, cancels the active AI reply, hides the Floating Orb, and turns Live background OFF. Requires the full phrase to avoid accidental triggers.</string>
+    <string name="auto_off_primary_label">Primary Auto-Off Phrase</string>
+    <string name="auto_off_primary_hint">e.g. Vyom band ho ja, Go to sleep</string>
+    <string name="auto_off_after_action_label">After Auto-Off Triggers</string>
 </resources>

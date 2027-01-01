@@ -75,6 +75,7 @@ interface LiveSessionHostBridge {
     fun onHostRequestResumeFromCall()
     fun onHostRequestPauseForScreenOff()
     fun onHostRequestResumeFromScreenOff()
+    fun onHostRequestStartLiveFromWake() {}
 }
 
 /**
@@ -175,6 +176,10 @@ object LiveSessionController {
     }
 
     fun hasAttachedHost(): Boolean = hostBridge != null
+
+    fun notifyHostStartLiveFromWake() {
+        hostBridge?.onHostRequestStartLiveFromWake()
+    }
 
     /** Pure visibility policy used by both the overlay manager and unit tests. */
     fun shouldShowOverlay(

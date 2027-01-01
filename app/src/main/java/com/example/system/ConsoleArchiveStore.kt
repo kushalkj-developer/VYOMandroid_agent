@@ -518,13 +518,18 @@ class ConsoleArchiveStore(
                             localOnlyLargeBlob = bytes > ConsoleTextMetrics.FIRESTORE_SAFE_BYTES,
                         )
                     } else if (entry.hasExternalBlob) {
-                        val blobFile = getBlobFileByName(entry.blobFileName!!)
-                        val bytes = if (blobFile.exists()) blobFile.length() else entry.byteSize
-                        entry.copy(
-                            text = entry.displayPreview,
-                            byteSize = bytes,
-                            localOnlyLargeBlob = bytes > ConsoleTextMetrics.FIRESTORE_SAFE_BYTES,
-                        )
+                        val blobName = entry.blobFileName
+                        if (blobName.isNullOrBlank()) {
+                            entry
+                        } else {
+                            val blobFile = getBlobFileByName(blobName)
+                            val bytes = if (blobFile.exists()) blobFile.length() else entry.byteSize
+                            entry.copy(
+                                text = entry.displayPreview,
+                                byteSize = bytes,
+                                localOnlyLargeBlob = bytes > ConsoleTextMetrics.FIRESTORE_SAFE_BYTES,
+                            )
+                        }
                     } else {
                         entry
                     }

@@ -618,6 +618,9 @@ fun JarvisSettingsScreen(
                                     HudSectionLabel(stringResource(R.string.auto_wake_section_title))
                                     AutoWakeOnUnlockCard(state = state, viewModel = viewModel)
 
+                                    HudSectionLabel("Scheduled Unlock Briefings")
+                                    UnlockBriefingSettingsCard()
+
                                     HudSectionLabel(stringResource(R.string.access_group_controls))
                                     HudGlassCard {
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

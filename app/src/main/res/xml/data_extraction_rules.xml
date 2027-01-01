@@ -6,6 +6,9 @@
         <exclude domain="sharedpref" path="vyom_app_connectors_prefs.xml" />
         <exclude domain="sharedpref" path="vyom_connectors_prefs.xml" />
         <exclude domain="sharedpref" path="vyom_mcp_connectors_prefs.xml" />
+        <exclude domain="sharedpref" path="vyom_dual_storage_tink_prefs.xml" />
+        <exclude domain="sharedpref" path="vyom_privacy_suite_prefs.xml" />
+        <exclude domain="sharedpref" path="vyom_intruder_audit_index.xml" />
     </cloud-backup>
     <device-transfer>
         <include domain="sharedpref" path="." />
@@ -13,5 +16,8 @@
         <exclude domain="sharedpref" path="vyom_app_connectors_prefs.xml" />
         <exclude domain="sharedpref" path="vyom_connectors_prefs.xml" />
         <exclude domain="sharedpref" path="vyom_mcp_connectors_prefs.xml" />
+        <exclude domain="sharedpref" path="vyom_dual_storage_tink_prefs.xml" />
+        <exclude domain="sharedpref" path="vyom_privacy_suite_prefs.xml" />
+        <exclude domain="sharedpref" path="vyom_intruder_audit_index.xml" />
     </device-transfer>
 </data-extraction-rules>

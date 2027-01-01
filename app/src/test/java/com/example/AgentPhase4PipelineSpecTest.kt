@@ -262,6 +262,7 @@ class AgentPhase4PipelineSpecTest {
                 override fun addManualEpisodicMemory(fact: String, category: EpisodicCategory): Boolean = false
                 override fun isSkillEnabledForCommand(cmd: LocalDeviceCommand): Boolean = false
                 override fun executeLocalDeviceCommand(command: LocalDeviceCommand) {}
+                override fun executeMatchedRuleAction(rule: StandingRule, cleanedInput: String) {}
                 override fun executeRoutine(routine: JarvisRoutine) {}
                 override fun executeAppMacro(macro: AppMacroRequest.CustomMacro) {}
                 override fun recentConversationStrings(limit: Int): List<String> = emptyList()

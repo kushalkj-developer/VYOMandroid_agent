@@ -506,6 +506,9 @@ class VyomPlanExecutor(
                 ?: fastTargetApp?.let { "Opening $it…" }
                 ?: "Working on that…"
             host.speakLocalReply(launchAck, state.settings.autoListenAfterReply)
+            if (fastTargetApp != null && com.example.accessibility.ScreenControlBus.currentService() != null) {
+                host.missionCoordinator.preLaunchTargetApp(fastTargetApp)
+            }
             host.missionCoordinator.startMission(
                 goal = resolvedGoal,
                 isPcInitiated = false,

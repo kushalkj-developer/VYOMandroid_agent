@@ -8,13 +8,26 @@ import android.provider.OpenableColumns
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Base64
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.chatspace.agent.AgentProtocolParser
 import com.example.chatspace.agent.AgentSafetyPolicy
 import com.example.chatspace.agent.AgentToolExecutor
+import com.example.chatspace.data.ChatSpaceStorageMapper
 import com.example.chatspace.data.ChatSpaceStore
+import com.example.dualstorage.LocalRoomStorageRepository
+import com.example.dualstorage.StorageMode
+import com.example.dualstorage.StorageRepositoryProvider
+import com.example.dualstorage.UserConfigStore
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.example.chatspace.extras.ChatExtrasStore
 import com.example.chatspace.extras.ChatTaskNotifier
 import com.example.chatspace.extras.SavedPromptItem
@@ -61,6 +74,20 @@ import com.example.chatspace.search.SearchProviderType
 import com.example.chatspace.search.SearchSource
 import com.example.chatspace.search.WebSearchClient
 import com.example.chatspace.search.WebSearchConfig
+import com.example.chatspace.router.CatalogDiscoveryState
+import com.example.chatspace.router.CatalogSyncResult
+import com.example.chatspace.router.KeyUsageMetrics
+import com.example.chatspace.router.ModelDiscoveryResult
+import com.example.chatspace.router.PoolKeyConfig
+import com.example.chatspace.router.ProviderPreset
+import com.example.chatspace.router.RoutingMode
+import com.example.chatspace.router.SyncedProviderOverlay
+import com.example.chatspace.router.UnifiedAiRequest
+import com.example.chatspace.router.UnifiedAiStreamEvent
+import com.example.chatspace.router.UnifiedChatMessage
+import com.example.chatspace.router.VyomKeyPoolStore
+import com.example.chatspace.router.VyomModelDiscovery
+import com.example.chatspace.router.VyomSmartRouter
 import com.example.chatspace.terminal.RuntimeToolStatus
 import com.example.chatspace.ui.CompareResultUi
 import com.example.chatspace.terminal.TerminalApprovalDecision
@@ -76,6 +103,7 @@ import com.example.voice.EncryptedApiKeyStore
 import com.example.vyomcore.VyomApiProjectSlot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -140,7 +168,24 @@ data class ChatSpaceUiState(
     val videoJobProgress: VideoJobProgress = VideoJobProgress(),
     val activeSection: ChatSpaceSection = ChatSpaceSection.CHATS,
     val codeEditorState: CodeEditorState = CodeEditorState(),
+    val poolKeys: List<PoolKeyConfig> = emptyList(),
+    val routingMode: RoutingMode = RoutingMode.BALANCED,
+    val pinnedKeyId: String? = null,
+    val poolMetrics: Map<String, KeyUsageMetrics> = emptyMap(),
+    val catalogDiscoveryState: CatalogDiscoveryState = CatalogDiscoveryState.Idle,
+    val syncedCatalogOverlays: List<SyncedProviderOverlay> = emptyList(),
+    val lastCatalogSyncMs: Long = 0L,
+    val catalogFeedUrl: String = VyomModelDiscovery.DEFAULT_CATALOG_FEED_URL,
+    val isCatalogSyncing: Boolean = false,
+    val catalogSyncMessage: String? = null,
 ) {
+    val activeRoutingModeLabel: String
+        get() = if (poolKeys.any { it.isEnabled }) {
+            "${routingMode.shortBadge} (${poolKeys.count { it.isEnabled && !it.isInCooldown }}/${poolKeys.size})"
+        } else {
+            selectedProvider?.displayLabel ?: "No Model"
+        }
+
     val imageModelOptions: List<MediaModelOption>
         get() = MediaModelResolver.buildImageOptions(mediaProfiles, providers)
 
@@ -189,11 +234,25 @@ class ChatSpaceViewModel(
 ) : AndroidViewModel(application) {
 
     private val store = ChatSpaceStore(application)
+    private val userConfigStore = UserConfigStore(application)
+    private val storageProvider = StorageRepositoryProvider(
+        context = application,
+        configStore = userConfigStore,
+        userIdProvider = {
+            runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+                ?: LocalRoomStorageRepository.GUEST_LOCAL_USER_ID
+        },
+    )
+    private val persistMutex = Mutex()
+    private val lastPersistedThreadHashes = mutableMapOf<String, Int>()
+    private val lastPersistedMessageHashes = mutableMapOf<String, Int>()
     private val extrasStore = ChatExtrasStore(application)
     private val webSearchClient = WebSearchClient()
     private val imageGenClient = ImageGenerationClient()
     private val videoGenClient = VideoGenerationClient()
     private val mediaProfilesStore = MediaProfilesStore(application)
+    val keyPoolStore = VyomKeyPoolStore(application)
+    val smartRouter = VyomSmartRouter(keyPoolStore)
     private var videoJob: Job? = null
     private val existingKeyStore = EncryptedApiKeyStore(application)
     private val toolExecutor = AgentToolExecutor()
@@ -818,6 +877,290 @@ class ChatSpaceViewModel(
         _uiState.update { it.copy(existingGeminiAvailable = available) }
     }
 
+    fun refreshKeyPool() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val poolKeys = keyPoolStore.loadKeys()
+            val routingMode = keyPoolStore.getRoutingMode()
+            val pinnedKeyId = keyPoolStore.getPinnedKeyId()
+            val poolMetrics = poolKeys.associate { it.id to keyPoolStore.getMetrics(it.id) }
+            val overlays = keyPoolStore.loadSyncedCatalog()
+            val lastSync = keyPoolStore.getLastCatalogSyncMs()
+            val feedUrl = keyPoolStore.getCatalogFeedUrl()
+            _uiState.update {
+                it.copy(
+                    poolKeys = poolKeys,
+                    routingMode = routingMode,
+                    pinnedKeyId = pinnedKeyId,
+                    poolMetrics = poolMetrics,
+                    syncedCatalogOverlays = overlays,
+                    lastCatalogSyncMs = lastSync,
+                    catalogFeedUrl = feedUrl,
+                )
+            }
+        }
+    }
+
+    fun setRoutingMode(mode: RoutingMode) {
+        keyPoolStore.setRoutingMode(mode)
+        refreshKeyPool()
+    }
+
+    fun setPinnedKeyId(id: String?) {
+        keyPoolStore.setPinnedKeyId(id)
+        refreshKeyPool()
+    }
+
+    fun addPoolKey(
+        provider: ProviderPreset,
+        label: String,
+        rawApiKey: String,
+        customBaseUrl: String? = null,
+        customModelId: String? = null,
+        customRpm: Int? = null,
+        customRpd: Int? = null,
+    ): Boolean {
+        if (rawApiKey.isBlank()) return false
+        keyPoolStore.saveKey(
+            provider = provider,
+            label = label,
+            rawApiKey = rawApiKey,
+            customBaseUrl = customBaseUrl,
+            customModelId = customModelId,
+            customRpm = customRpm,
+            customRpd = customRpd,
+        )
+        refreshKeyPool()
+        return true
+    }
+
+    fun deletePoolKey(id: String) {
+        keyPoolStore.deleteKey(id)
+        refreshKeyPool()
+    }
+
+    fun togglePoolKey(id: String, enabled: Boolean) {
+        keyPoolStore.toggleKey(id, enabled)
+        refreshKeyPool()
+    }
+
+    fun clearPoolKeyCooldown(id: String) {
+        keyPoolStore.setKeyCooldown(id, 0L, null, null)
+        refreshKeyPool()
+    }
+
+    fun clearCatalogDiscoveryState() {
+        _uiState.update { it.copy(catalogDiscoveryState = CatalogDiscoveryState.Idle) }
+    }
+
+    fun updatePoolKeyModel(id: String, modelId: String) {
+        keyPoolStore.updateKeyModel(id, modelId)
+        refreshKeyPool()
+    }
+
+    fun pasteAndActivatePoolKey(
+        provider: ProviderPreset,
+        rawApiKey: String,
+        customBaseUrl: String? = null,
+        customModelId: String? = null,
+        customLabel: String? = null,
+        customRpm: Int? = null,
+        customRpd: Int? = null,
+        saveDefaultsIfUnavailable: Boolean = true,
+    ) {
+        val cleanKey = rawApiKey.trim()
+        if (cleanKey.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    catalogDiscoveryState = CatalogDiscoveryState.Error(
+                        message = "Paste an API key first.",
+                        provider = provider,
+                        canSaveWithDefaults = false,
+                    ),
+                )
+            }
+            return
+        }
+        val resolvedBaseUrl = customBaseUrl?.trim()?.ifBlank { null } ?: provider.defaultBaseUrl
+        if (resolvedBaseUrl.contains("{ACCOUNT_ID}")) {
+            _uiState.update {
+                it.copy(
+                    catalogDiscoveryState = CatalogDiscoveryState.Error(
+                        message = "Open Advanced and enter your Cloudflare Account ID in Base URL.",
+                        provider = provider,
+                        canSaveWithDefaults = false,
+                    ),
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(catalogDiscoveryState = CatalogDiscoveryState.Fetching(provider.displayName))
+        }
+
+        viewModelScope.launch {
+            val result = VyomModelDiscovery.discoverModels(
+                provider = provider,
+                baseUrl = resolvedBaseUrl,
+                rawApiKey = cleanKey,
+                isKeyless = false,
+            )
+            when (result) {
+                is ModelDiscoveryResult.Discovered -> {
+                    val chosenModel = customModelId?.trim()?.ifBlank { null } ?: result.recommendedModel
+                    keyPoolStore.saveKey(
+                        provider = provider,
+                        label = customLabel?.trim().orEmpty().ifBlank { "${provider.displayName} Key" },
+                        rawApiKey = cleanKey,
+                        customBaseUrl = resolvedBaseUrl,
+                        customModelId = chosenModel,
+                        customRpm = customRpm ?: provider.defaultRpm,
+                        customRpd = customRpd ?: provider.defaultRpd,
+                        cachedLiveModels = result.models,
+                        lastSyncedMs = System.currentTimeMillis(),
+                    )
+                    refreshKeyPool()
+                    _uiState.update {
+                        it.copy(
+                            catalogDiscoveryState = CatalogDiscoveryState.Success(
+                                providerName = provider.displayName,
+                                modelCount = result.models.size,
+                                usedFallback = false,
+                                activeModel = chosenModel,
+                            ),
+                            statusBanner = "${provider.displayName} active · ${result.models.size} live models found",
+                        )
+                    }
+                }
+                is ModelDiscoveryResult.AuthFailed -> {
+                    _uiState.update {
+                        it.copy(
+                            catalogDiscoveryState = CatalogDiscoveryState.Error(
+                                message = result.message,
+                                provider = provider,
+                                canSaveWithDefaults = false,
+                            ),
+                        )
+                    }
+                }
+                is ModelDiscoveryResult.FallbackToPreset -> {
+                    if (saveDefaultsIfUnavailable) {
+                        val chosenModel = customModelId?.trim()?.ifBlank { null } ?: result.recommendedModel
+                        keyPoolStore.saveKey(
+                            provider = provider,
+                            label = customLabel?.trim().orEmpty().ifBlank { "${provider.displayName} Key" },
+                            rawApiKey = cleanKey,
+                            customBaseUrl = resolvedBaseUrl,
+                            customModelId = chosenModel,
+                            customRpm = customRpm ?: provider.defaultRpm,
+                            customRpd = customRpd ?: provider.defaultRpd,
+                            cachedLiveModels = result.models,
+                            lastSyncedMs = System.currentTimeMillis(),
+                        )
+                        refreshKeyPool()
+                        _uiState.update {
+                            it.copy(
+                                catalogDiscoveryState = CatalogDiscoveryState.Success(
+                                    providerName = provider.displayName,
+                                    modelCount = result.models.size,
+                                    usedFallback = true,
+                                    activeModel = chosenModel,
+                                ),
+                                statusBanner = "${provider.displayName} saved with preset defaults",
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                catalogDiscoveryState = CatalogDiscoveryState.Error(
+                                    message = result.reason,
+                                    provider = provider,
+                                    canSaveWithDefaults = true,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun enableKeylessProvider(provider: ProviderPreset) {
+        if (!provider.isKeyless) return
+        _uiState.update {
+            it.copy(catalogDiscoveryState = CatalogDiscoveryState.Fetching(provider.displayName))
+        }
+        viewModelScope.launch {
+            val result = VyomModelDiscovery.discoverModels(
+                provider = provider,
+                baseUrl = provider.defaultBaseUrl,
+                rawApiKey = null,
+                isKeyless = true,
+            )
+            val (models, recommended, usedFallback) = when (result) {
+                is ModelDiscoveryResult.Discovered -> Triple(result.models, result.recommendedModel, false)
+                is ModelDiscoveryResult.FallbackToPreset -> Triple(result.models, result.recommendedModel, true)
+                is ModelDiscoveryResult.AuthFailed -> Triple(provider.defaultModels, provider.defaultModels.firstOrNull().orEmpty(), true)
+            }
+            keyPoolStore.saveKeylessEntry(
+                provider = provider,
+                cachedLiveModels = models,
+                recommendedModel = recommended,
+                lastSyncedMs = System.currentTimeMillis(),
+            )
+            refreshKeyPool()
+            _uiState.update {
+                it.copy(
+                    catalogDiscoveryState = CatalogDiscoveryState.Success(
+                        providerName = provider.displayName,
+                        modelCount = models.size,
+                        usedFallback = usedFallback,
+                        activeModel = recommended,
+                    ),
+                    statusBanner = "${provider.displayName} enabled (no key needed)",
+                )
+            }
+        }
+    }
+
+    fun syncProviderCatalog(customUrl: String? = null) {
+        val targetUrl = customUrl?.trim()?.ifBlank { null } ?: _uiState.value.catalogFeedUrl
+        keyPoolStore.setCatalogFeedUrl(targetUrl)
+        _uiState.update {
+            it.copy(
+                isCatalogSyncing = true,
+                catalogFeedUrl = targetUrl,
+                catalogSyncMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            when (val res = VyomModelDiscovery.syncRemoteCatalog(targetUrl)) {
+                is CatalogSyncResult.Synced -> {
+                    keyPoolStore.saveSyncedCatalog(res.entries, res.syncedAtMs)
+                    _uiState.update {
+                        it.copy(
+                            isCatalogSyncing = false,
+                            syncedCatalogOverlays = res.entries,
+                            lastCatalogSyncMs = res.syncedAtMs,
+                            catalogSyncMessage = "Synced ${res.entries.size} provider entries.",
+                        )
+                    }
+                }
+                is CatalogSyncResult.Failed -> {
+                    _uiState.update {
+                        it.copy(
+                            isCatalogSyncing = false,
+                            catalogSyncMessage = res.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun executeUnifiedAi(request: UnifiedAiRequest): Flow<UnifiedAiStreamEvent> =
+        smartRouter.execute(request)
+
     private fun resolveExistingVyomKey(): String? {
         val preferred = listOf(
             VyomApiProjectSlot.CHAT,
@@ -853,7 +1196,7 @@ class ChatSpaceViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val workspaces = store.loadWorkspaces()
             val providers = store.loadProviders()
-            val threads = store.loadThreads()
+            val threads = loadThreadsFromActiveStorage(allowLegacyLocalImport = true)
             val selectedProviderId = store.getSelectedProviderId()
             val selectedWorkspaceId = store.getSelectedWorkspaceId()
                 .takeIf { id -> workspaces.any { it.id == id } }
@@ -870,6 +1213,11 @@ class ChatSpaceViewModel(
             val selVidKey = mediaProfilesStore.getSelectedVideoKey()
             val vidRatio = mediaProfilesStore.getVideoAspectRatio()
             val vidDuration = mediaProfilesStore.getVideoDurationSeconds()
+
+            val poolKeys = keyPoolStore.loadKeys()
+            val routingMode = keyPoolStore.getRoutingMode()
+            val pinnedKeyId = keyPoolStore.getPinnedKeyId()
+            val poolMetrics = poolKeys.associate { it.id to keyPoolStore.getMetrics(it.id) }
 
             val initialWsRoot = File(
                 workspaces.firstOrNull { it.id == selectedWorkspaceId }?.rootPath?.takeIf { it.isNotBlank() }
@@ -897,14 +1245,25 @@ class ChatSpaceViewModel(
                     videoAspectRatio = vidRatio,
                     videoDurationSeconds = vidDuration,
                     codeEditorState = it.codeEditorState.copy(treeNodes = initialTree),
+                    poolKeys = poolKeys,
+                    routingMode = routingMode,
+                    pinnedKeyId = pinnedKeyId,
+                    poolMetrics = poolMetrics,
                 )
             }
 
-            // One-time idempotent Console Archive migration
+            // One-time idempotent Console Archive migration (kept strictly local)
             val migrated = store.migrateConsoleArchiveIfNeeded()
             if (migrated > 0) {
                 val updatedWorkspaces = store.loadWorkspaces()
-                val updatedThreads = store.loadThreads()
+                val legacyThreads = store.loadThreads()
+                val activeMode = storageProvider.refreshActiveMode()
+                val updatedThreads = if (activeMode == StorageMode.LOCAL_ROOM) {
+                    persistThreadsToRepository(legacyThreads, forceLocalOnly = true)
+                    loadThreadsFromActiveStorage(allowLegacyLocalImport = false)
+                } else {
+                    loadThreadsFromActiveStorage(allowLegacyLocalImport = false)
+                }
                 _uiState.update {
                     it.copy(
                         workspaces = updatedWorkspaces,
@@ -912,6 +1271,23 @@ class ChatSpaceViewModel(
                         migratedCountBanner = migrated,
                     )
                 }
+            }
+
+            // Reload Chat Space threads whenever the user switches Local Room <-> User Firebase in Settings.
+            viewModelScope.launch(Dispatchers.IO) {
+                userConfigStore.storageModeFlow
+                    .distinctUntilChanged()
+                    .drop(1)
+                    .collect {
+                        val reloaded = loadThreadsFromActiveStorage(allowLegacyLocalImport = false)
+                        _uiState.update { state ->
+                            val keepActive = state.activeThreadId?.takeIf { id -> reloaded.any { it.id == id } }
+                            state.copy(
+                                threads = reloaded,
+                                activeThreadId = keepActive,
+                            )
+                        }
+                    }
             }
         }
     }
@@ -1716,9 +2092,21 @@ class ChatSpaceViewModel(
         if (_uiState.value.activeThreadId == threadId) {
             stopStreaming()
         }
-        updateThreads { list -> list.filterNot { it.id == threadId } }
-        _uiState.update {
-            if (it.activeThreadId == threadId) it.copy(activeThreadId = null) else it
+        val safeId = ChatSpaceStorageMapper.toSafeDocId(threadId, "thread")
+        _uiState.update { state ->
+            state.copy(
+                threads = state.threads.filterNot { it.id == threadId },
+                activeThreadId = if (state.activeThreadId == threadId) null else state.activeThreadId,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            persistMutex.withLock {
+                storageProvider.refreshActiveMode()
+                storageProvider.getActiveRepository().deleteThread(safeId)
+                lastPersistedThreadHashes.remove(safeId)
+                val prefix = "$safeId::"
+                lastPersistedMessageHashes.keys.removeAll { it.startsWith(prefix) }
+            }
         }
     }
 
@@ -1980,20 +2368,29 @@ class ChatSpaceViewModel(
         val attachments = if (overridePrompt == null) _uiState.value.pendingAttachments else emptyList()
         if (prompt.isEmpty() && attachments.isEmpty()) return
 
-        val provider = _uiState.value.selectedProvider
-        if (provider == null) {
+        val hasPoolKeys = _uiState.value.poolKeys.any { it.isEnabled }
+        val configuredProvider = _uiState.value.selectedProvider
+        if (configuredProvider == null && !hasPoolKeys) {
             _uiState.update {
-                it.copy(errorBanner = "No model configured. Tap the model selector or open Settings > Models to add one.")
+                it.copy(errorBanner = "No model or API key configured. Tap the model selector or open Settings > Models to add one.")
             }
             return
         }
 
-        val apiKey = if (provider.apiType == ProviderApiType.VYOM_GEMINI_REUSE) {
+        val provider = configuredProvider ?: ModelProviderConfig(
+            id = "freellm_pool_virtual",
+            name = "Smart Router (${_uiState.value.routingMode.label})",
+            apiType = ProviderApiType.OPENAI_COMPAT,
+            modelId = _uiState.value.routingMode.shortBadge,
+            capabilities = ModelCapabilities(tools = true, vision = true, thinking = true),
+        )
+
+        val apiKey = if (hasPoolKeys || provider.apiType == ProviderApiType.VYOM_GEMINI_REUSE) {
             ""
         } else {
             store.loadApiKey(provider.id).orEmpty()
         }
-        if (provider.apiType != ProviderApiType.VYOM_GEMINI_REUSE && apiKey.isBlank()) {
+        if (!hasPoolKeys && provider.apiType != ProviderApiType.VYOM_GEMINI_REUSE && apiKey.isBlank()) {
             _uiState.update {
                 it.copy(errorBanner = "API key missing for ${provider.displayLabel}. Re-save it in Settings > Models.")
             }
@@ -2011,8 +2408,8 @@ class ChatSpaceViewModel(
             role = ChatRole.ASSISTANT,
             text = "",
             isStreaming = true,
-            providerLabel = provider.displayLabel,
-            modelId = provider.modelId.ifBlank { null },
+            providerLabel = if (hasPoolKeys) "Smart Router (${_uiState.value.routingMode.label})" else provider.displayLabel,
+            modelId = if (hasPoolKeys) null else provider.modelId.ifBlank { null },
         )
 
         val currentThread = _uiState.value.activeThread
@@ -2211,38 +2608,111 @@ class ChatSpaceViewModel(
         var outTokens = 0
         var errorMsg: String? = null
 
+        val activePool = _uiState.value.poolKeys.filter { it.isEnabled }
+        val usePoolRouter = activePool.isNotEmpty()
+
         try {
-            adapter.streamChat(req, provider, apiKey).collect { event ->
-                when (event) {
-                    is ChatStreamEvent.Delta -> {
-                        rawAccumulated += event.text
-                        val display = AgentProtocolParser.stripProtocolBlocks(rawAccumulated)
-                        patchMessage(threadId, assistantMessageId) {
-                            it.copy(text = display.ifEmpty { rawAccumulated }, isStreaming = true)
+            if (usePoolRouter) {
+                val unifiedMsgs = effectiveHistory.map { m ->
+                    val images = m.attachments
+                        .filter { it.kind == AttachmentKind.IMAGE || it.kind == AttachmentKind.CAMERA }
+                        .mapNotNull { att -> encodeAttachmentBase64(att) }
+                    UnifiedChatMessage(
+                        role = when (m.role) {
+                            ChatRole.USER -> "user"
+                            ChatRole.ASSISTANT -> "assistant"
+                            ChatRole.SYSTEM -> "system"
+                        },
+                        content = m.text,
+                        imageBase64List = images,
+                    )
+                }
+                val requiresVision = unifiedMsgs.any { it.imageBase64List.isNotEmpty() }
+                val unifiedReq = UnifiedAiRequest(
+                    messages = unifiedMsgs,
+                    systemPrompt = systemPrompt,
+                    temperature = 0.7f,
+                    requiredVision = requiresVision,
+                    requiredTools = (mode == ChatMode.AGENT),
+                    stream = true,
+                )
+                smartRouter.execute(unifiedReq).collect { event ->
+                    when (event) {
+                        is UnifiedAiStreamEvent.Selected -> {
+                            patchMessage(threadId, assistantMessageId) {
+                                it.copy(
+                                    providerLabel = event.keyLabel,
+                                    modelId = event.modelId,
+                                )
+                            }
                         }
-                    }
-                    is ChatStreamEvent.ReasoningDelta -> {
-                        accumulatedReasoning += event.text
-                        patchMessage(threadId, assistantMessageId) {
-                            it.copy(
-                                reasoningSummary = accumulatedReasoning,
-                                isStreaming = true,
-                            )
+                        is UnifiedAiStreamEvent.Delta -> {
+                            rawAccumulated += event.text
+                            val display = AgentProtocolParser.stripProtocolBlocks(rawAccumulated)
+                            patchMessage(threadId, assistantMessageId) {
+                                it.copy(text = display.ifEmpty { rawAccumulated }, isStreaming = true)
+                            }
                         }
+                        is UnifiedAiStreamEvent.ReasoningDelta -> {
+                            accumulatedReasoning += event.text
+                            patchMessage(threadId, assistantMessageId) {
+                                it.copy(
+                                    reasoningSummary = accumulatedReasoning,
+                                    isStreaming = true,
+                                )
+                            }
+                        }
+                        is UnifiedAiStreamEvent.Failover -> {
+                            _uiState.update {
+                                it.copy(statusBanner = "Switched to ${event.toKeyLabel} (${event.fromKeyLabel}: ${event.reason})")
+                            }
+                        }
+                        is UnifiedAiStreamEvent.Usage -> {
+                            inTokens = event.promptTokens
+                            outTokens = event.completionTokens
+                        }
+                        is UnifiedAiStreamEvent.Error -> {
+                            errorMsg = event.message
+                        }
+                        UnifiedAiStreamEvent.Completed -> Unit
                     }
-                    is ChatStreamEvent.Usage -> {
-                        if (event.inputTokens > 0) inTokens = event.inputTokens
-                        if (event.outputTokens > 0) outTokens = event.outputTokens
+                }
+            } else {
+                adapter.streamChat(req, provider, apiKey).collect { event ->
+                    when (event) {
+                        is ChatStreamEvent.Delta -> {
+                            rawAccumulated += event.text
+                            val display = AgentProtocolParser.stripProtocolBlocks(rawAccumulated)
+                            patchMessage(threadId, assistantMessageId) {
+                                it.copy(text = display.ifEmpty { rawAccumulated }, isStreaming = true)
+                            }
+                        }
+                        is ChatStreamEvent.ReasoningDelta -> {
+                            accumulatedReasoning += event.text
+                            patchMessage(threadId, assistantMessageId) {
+                                it.copy(
+                                    reasoningSummary = accumulatedReasoning,
+                                    isStreaming = true,
+                                )
+                            }
+                        }
+                        is ChatStreamEvent.Usage -> {
+                            if (event.inputTokens > 0) inTokens = event.inputTokens
+                            if (event.outputTokens > 0) outTokens = event.outputTokens
+                        }
+                        is ChatStreamEvent.Failed -> {
+                            errorMsg = event.message
+                        }
+                        ChatStreamEvent.Completed -> Unit
                     }
-                    is ChatStreamEvent.Failed -> {
-                        errorMsg = event.message
-                    }
-                    ChatStreamEvent.Completed -> Unit
                 }
             }
         } finally {
+            if (usePoolRouter) {
+                refreshKeyPool()
+            }
             val turnDuration = System.currentTimeMillis() - turnStart
-            val stepCost = ChatHttpErrorFormatter.estimateCostUsd(inTokens, outTokens, provider)
+            val stepCost = if (usePoolRouter) 0.0 else ChatHttpErrorFormatter.estimateCostUsd(inTokens, outTokens, provider)
             val totalCost = accumulatedCostUsd + stepCost
 
             if (mode != ChatMode.CHAT) {
@@ -2262,8 +2732,8 @@ class ChatSpaceViewModel(
             }
 
             if (errorMsg != null) {
-                // Phase 5: Auto-fallback to next enabled provider once on step 0
-                if (stepIndex == 0 && allowFallback && _uiState.value.autoFallbackEnabled) {
+                // Phase 5: Auto-fallback to next enabled legacy provider once on step 0 (pool router already handles failover)
+                if (!usePoolRouter && stepIndex == 0 && allowFallback && _uiState.value.autoFallbackEnabled) {
                     val fallback = _uiState.value.providers.firstOrNull {
                         it.enabled && it.id != provider.id
                     }
@@ -2337,7 +2807,7 @@ class ChatSpaceViewModel(
             }
 
             // Agent Mode: execute structured tool call if emitted and model has Tools enabled
-            val toolCall = if (mode == ChatMode.AGENT && provider.capabilities.tools) {
+            val toolCall = if (mode == ChatMode.AGENT && (usePoolRouter || provider.capabilities.tools)) {
                 AgentProtocolParser.parseToolCall(rawAccumulated)
             } else {
                 null
@@ -2654,14 +3124,129 @@ class ChatSpaceViewModel(
 
     private fun persistThreadsAsync(snapshot: List<ChatThread> = _uiState.value.threads) {
         viewModelScope.launch(Dispatchers.IO) {
-            store.saveThreads(snapshot)
+            persistThreadsToRepository(snapshot, forceLocalOnly = false)
         }
+    }
+
+    private suspend fun loadThreadsFromActiveStorage(allowLegacyLocalImport: Boolean): List<ChatThread> {
+        val activeMode = storageProvider.refreshActiveMode()
+        val repo = storageProvider.getActiveRepository()
+        val storageThreads = runCatching { repo.getThreads().first() }.getOrDefault(emptyList())
+
+        // Safe one-time import from legacy encrypted threads.enc into Local Room DB only.
+        // Never deletes threads.enc and never auto-uploads local chats to User Firebase.
+        if (allowLegacyLocalImport && activeMode == StorageMode.LOCAL_ROOM && storageThreads.isEmpty()) {
+            val legacy = runCatching { store.loadThreads() }.getOrDefault(emptyList())
+            if (legacy.isNotEmpty()) {
+                persistThreadsToRepository(legacy, forceLocalOnly = true)
+                return loadThreadsFromActiveStorage(allowLegacyLocalImport = false)
+            }
+        }
+
+        val loaded = storageThreads.map { st ->
+            val msgs = runCatching { repo.getMessages(st.id).first() }.getOrDefault(emptyList())
+            ChatSpaceStorageMapper.toChatThread(st, msgs)
+        }.sortedWith(compareByDescending<ChatThread> { it.pinned }.thenByDescending { it.updatedAtMillis })
+
+        persistMutex.withLock {
+            lastPersistedThreadHashes.clear()
+            lastPersistedMessageHashes.clear()
+            loaded.forEach { t ->
+                val st = ChatSpaceStorageMapper.toStorageThread(t, "")
+                lastPersistedThreadHashes[st.id] = threadMetaSignature(st)
+                t.messages.forEach { m ->
+                    val sm = ChatSpaceStorageMapper.toStorageMessage(t, m, "")
+                    lastPersistedMessageHashes["${st.id}::${sm.id}"] = messageSignature(sm)
+                }
+            }
+        }
+        return loaded
+    }
+
+    private suspend fun persistThreadsToRepository(
+        snapshot: List<ChatThread>,
+        forceLocalOnly: Boolean,
+    ) {
+        persistMutex.withLock {
+            val repo = if (forceLocalOnly) {
+                storageProvider.localRepository
+            } else {
+                storageProvider.refreshActiveMode()
+                storageProvider.getActiveRepository()
+            }
+            snapshot.forEach { thread ->
+                val st = ChatSpaceStorageMapper.toStorageThread(thread, "")
+                val tHash = threadMetaSignature(st)
+                if (lastPersistedThreadHashes[st.id] != tHash) {
+                    if (repo.saveThread(st).isSuccess) {
+                        lastPersistedThreadHashes[st.id] = tHash
+                    }
+                }
+                thread.messages.forEach { msg ->
+                    val sm = ChatSpaceStorageMapper.toStorageMessage(thread, msg, "")
+                    val mKey = "${st.id}::${sm.id}"
+                    val mHash = messageSignature(sm)
+                    if (lastPersistedMessageHashes[mKey] != mHash) {
+                        if (repo.saveMessage(sm).isSuccess) {
+                            lastPersistedMessageHashes[mKey] = mHash
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun threadMetaSignature(st: com.example.dualstorage.StorageChatThread): Int {
+        var r = st.title.hashCode()
+        r = 31 * r + st.pinned.hashCode()
+        r = 31 * r + st.archived.hashCode()
+        r = 31 * r + st.workspaceId.hashCode()
+        r = 31 * r + st.updatedAtMs.hashCode()
+        return r
+    }
+
+    private fun messageSignature(sm: com.example.dualstorage.StorageChatMessage): Int {
+        var r = sm.role.hashCode()
+        r = 31 * r + sm.content.hashCode()
+        r = 31 * r + sm.createdAtMs.hashCode()
+        r = 31 * r + sm.metadataJson.hashCode()
+        return r
     }
 
     private fun buildThreadTitle(prompt: String): String {
         val compact = prompt.replace(Regex("\\s+"), " ").trim()
         if (compact.isEmpty()) return "New Chat"
         return if (compact.length <= 44) compact else compact.take(44).trimEnd() + "…"
+    }
+
+    private fun encodeAttachmentBase64(att: ChatAttachment): String? {
+        return runCatching {
+            val maxBytes = 4 * 1024 * 1024
+            val bytes = when {
+                !att.localPath.isNullOrBlank() -> {
+                    val file = File(att.localPath)
+                    if (!file.exists() || !file.canRead() || file.length() > maxBytes) return null
+                    file.readBytes()
+                }
+                att.uriString.isNotBlank() -> {
+                    getApplication<Application>().contentResolver
+                        .openInputStream(Uri.parse(att.uriString))
+                        ?.use { input ->
+                            val buffer = ByteArray(maxBytes + 1)
+                            var total = 0
+                            while (total < buffer.size) {
+                                val read = input.read(buffer, total, buffer.size - total)
+                                if (read <= 0) break
+                                total += read
+                            }
+                            if (total <= 0 || total > maxBytes) return null
+                            buffer.copyOf(total)
+                        } ?: return null
+                }
+                else -> return null
+            }
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }.getOrNull()
     }
 
     override fun onCleared() {

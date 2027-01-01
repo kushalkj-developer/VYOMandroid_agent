@@ -481,10 +481,8 @@ object VoiceDeviceCommandHandler {
             isReadNotifsCommand(norm) -> LocalDeviceCommand.ReadNotifications
             parseNavigate(cleanPreserveColon) != null -> parseNavigate(cleanPreserveColon)
             parseWeather(norm, cleanPreserveColon) != null -> parseWeather(norm, cleanPreserveColon)
-            ScreenAutomationParser.parse(cleanPreserveColon) != null ->
-                LocalDeviceCommand.ScreenAutomation(ScreenAutomationParser.parse(cleanPreserveColon)!!)
-            parseOpenApp(cleanPreserveColon) != null -> parseOpenApp(cleanPreserveColon)
-            else -> null
+            else -> ScreenAutomationParser.parse(cleanPreserveColon)?.let { LocalDeviceCommand.ScreenAutomation(it) }
+                ?: parseOpenApp(cleanPreserveColon)
         }
     }
 

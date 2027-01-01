@@ -56,12 +56,32 @@ data class LauncherUiState(
     val pendingAppUnlock: LauncherAppEntry? = null,
     val statusMessage: String? = null,
     val wallpaperBitmap: Bitmap? = null,
+    val privacyMode: com.example.launcher.security.PrivacyMode = com.example.launcher.security.PrivacyMode.NORMAL,
+    val decoyAllowedPackages: Set<String> = emptySet(),
+    val disguises: Map<String, com.example.launcher.security.AppDisguise> = emptyMap(),
 ) {
     val visibleApps: List<LauncherAppEntry>
-        get() = allApps.filterNot { it.isHidden }
+        get() {
+            val nonHidden = allApps.filterNot { it.isHidden }
+            if (privacyMode == com.example.launcher.security.PrivacyMode.DECOY) {
+                return if (decoyAllowedPackages.isEmpty()) {
+                    nonHidden.take(12)
+                } else {
+                    nonHidden.filter { it.packageName in decoyAllowedPackages }
+                }
+            }
+            return nonHidden.map { app ->
+                val alias = disguises[app.packageName]?.customLabel?.takeIf { it.isNotBlank() }
+                if (alias != null) app.copy(customLabel = alias) else app
+            }
+        }
 
     val hiddenApps: List<LauncherAppEntry>
-        get() = allApps.filter { it.isHidden }
+        get() = if (privacyMode == com.example.launcher.security.PrivacyMode.DECOY) {
+            emptyList()
+        } else {
+            allApps.filter { it.isHidden }
+        }
 
     val dockApps: List<LauncherAppEntry>
         get() {
@@ -330,6 +350,21 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                         } else {
                             st.allApps
                         },
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            com.example.launcher.security.VyomPrivacyEngine.ensureLoaded(getApplication())
+            combine(
+                com.example.launcher.security.VyomPrivacyEngine.activeMode,
+                com.example.launcher.security.VyomPrivacyEngine.config,
+            ) { mode, pCfg -> mode to pCfg }.collect { (mode, pCfg) ->
+                _uiState.update { st ->
+                    st.copy(
+                        privacyMode = mode,
+                        decoyAllowedPackages = pCfg.decoyAllowedPackages,
+                        disguises = pCfg.disguises,
                     )
                 }
             }
@@ -949,6 +984,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 if (!locked) {
                     showStatus("Enable VYOM Device Admin to lock screen on double-tap.")
                 }
+            }
+            LauncherGestureAction.TOGGLE_DECOY_MODE -> {
+                com.example.launcher.security.VyomPrivacyEngine.toggleDecoyMode()
             }
         }
     }

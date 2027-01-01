@@ -224,9 +224,21 @@ fun OrbitalGravityDeckLayout(
                 .padding(vertical = 4.dp),
         )
 
-        // Live Notification Spark HUD Quick-Reply Capsule
+        // Live Notification Spark HUD Quick-Reply Capsule (respects Notification Peek Shield)
         val activeNotif = state.recentNotifications.firstOrNull()
-        if (activeNotif != null) {
+        val privacyModeNow = state.privacyMode
+        if (activeNotif != null && privacyModeNow != com.example.launcher.security.PrivacyMode.DECOY) {
+            val redacted = com.example.launcher.security.VyomPrivacyEngine.shouldRedactNotification(activeNotif.packageName)
+            val capsuleTitle = if (redacted) {
+                "✦ Protected notification"
+            } else {
+                "✦ ${activeNotif.appLabel}: ${activeNotif.title}"
+            }
+            val capsuleBody = if (redacted) {
+                "Preview hidden by Peek Shield · Unlock Vault to view"
+            } else {
+                activeNotif.body
+            }
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = CardDark.copy(alpha = 0.90f),
@@ -247,7 +259,7 @@ fun OrbitalGravityDeckLayout(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "✦ ${activeNotif.appLabel}: ${activeNotif.title}",
+                            text = capsuleTitle,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
                             maxLines = 1,
@@ -255,14 +267,14 @@ fun OrbitalGravityDeckLayout(
                             modifier = Modifier.weight(1f),
                         )
                         Text(
-                            text = "QUICK-REPLY",
+                            text = if (redacted) "SHIELDED" else "QUICK-REPLY",
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, fontSize = 8.sp),
                             color = palette.accent,
                         )
                     }
-                    if (activeNotif.body.isNotEmpty()) {
+                    if (capsuleBody.isNotEmpty()) {
                         Text(
-                            text = activeNotif.body,
+                            text = capsuleBody,
                             style = MaterialTheme.typography.bodySmall,
                             color = TextBody,
                             maxLines = 1,

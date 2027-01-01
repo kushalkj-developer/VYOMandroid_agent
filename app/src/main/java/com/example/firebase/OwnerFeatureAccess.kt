@@ -8,11 +8,17 @@ import com.google.firebase.auth.auth
  * Fail-closed: returns false when unauthenticated, email is blank, or Firebase is unavailable.
  */
 object OwnerFeatureAccess {
-    const val OWNER_EMAIL = "kushalkj98@gmail.com"
+    val OWNER_EMAILS = setOf(
+        "rajujingade552@gmail.com",
+        "kushalkjingade@gmail.com",
+        "kushalkj2009@gmail.com",
+        "kushalkj98@gmail.com",
+        "kushalkjdeveloper@gmail.com",
+    )
 
     fun isOwnerEmail(email: String?): Boolean {
         val normalized = email?.trim()?.lowercase().orEmpty()
-        return normalized.isNotEmpty() && normalized == OWNER_EMAIL
+        return normalized.isNotEmpty() && normalized in OWNER_EMAILS
     }
 
     fun isOwnerCurrentUser(): Boolean {

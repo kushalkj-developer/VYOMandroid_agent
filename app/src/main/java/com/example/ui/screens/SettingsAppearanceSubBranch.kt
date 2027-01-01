@@ -66,14 +66,17 @@ import com.example.live.FloatingOrbSize
 import com.example.system.HudSoundCue
 import com.example.system.SoundPack
 import com.example.system.WhisperSfxBehavior
+import com.example.ui.components.OrbitalHeroHalo
 import com.example.ui.components.VoiceOrb
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.LocalOrbPalette
+import com.example.ui.theme.MotionAtmosphere
 import com.example.ui.theme.MutedDark
 import com.example.ui.theme.OrbThemeMode
 import com.example.ui.theme.TextBody
 import com.example.ui.theme.TextDim
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.UiSurfaceStyle
 import com.example.ui.theme.VoidBlack
 import com.example.ui.theme.toPalette
 import com.example.voice.TargetFps
@@ -102,9 +105,9 @@ fun AppearanceAudioSubBranch(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Box(
+                OrbitalHeroHalo(
                     modifier = Modifier.size(116.dp),
-                    contentAlignment = Alignment.Center,
+                    isActive = state.isListening,
                 ) {
                     VoiceOrb(
                         isListening = state.isListening,
@@ -113,13 +116,13 @@ fun AppearanceAudioSubBranch(
                         highDetail = false,
                         visualPulse = state.activeVisualPulse,
                         stealthWhisperMode = state.isWhisperModeActive,
-                        modifier = Modifier.size(116.dp),
+                        modifier = Modifier.size(96.dp),
                     )
                 }
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
                         text = palette.mode.displayName,
@@ -131,6 +134,37 @@ fun AppearanceAudioSubBranch(
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                         color = TextMuted,
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.primary.copy(alpha = 0.14f))
+                                .border(1.dp, palette.borderSoft, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = settings.uiSurfaceStyle.shortCode,
+                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp),
+                                color = palette.accent,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.primary.copy(alpha = 0.10f))
+                                .border(1.dp, palette.borderSoft.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = settings.motionAtmosphere.shortCode,
+                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.sp),
+                                color = palette.primary,
+                            )
+                        }
+                    }
                     if (state.isLockdownAlertActive) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Box(
@@ -226,6 +260,158 @@ fun AppearanceAudioSubBranch(
                     onCheckedChange = viewModel::setAutoLockdownAlert,
                     tag = "auto_lockdown_alert_switch",
                 )
+            }
+        }
+
+        // Cockpit Surface Style Picker (4 futuristic styles tinted by active Orb color)
+        HudSectionLabel("COCKPIT SURFACE STYLE")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                UiSurfaceStyle.entries.forEach { surfaceStyle ->
+                    val selected = settings.uiSurfaceStyle == surfaceStyle
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.container else MutedDark)
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) palette.accent else BorderSubtle,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable { viewModel.setUiSurfaceStyle(surfaceStyle) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("ui_surface_style_${surfaceStyle.name.lowercase(Locale.US)}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    when (surfaceStyle) {
+                                        UiSurfaceStyle.OBSIDIAN_GLASS -> Brush.verticalGradient(
+                                            listOf(palette.primary.copy(alpha = 0.28f), VoidBlack),
+                                        )
+                                        UiSurfaceStyle.MINIMAL_CONSOLE -> Brush.verticalGradient(
+                                            listOf(VoidBlack, VoidBlack),
+                                        )
+                                        UiSurfaceStyle.DEEP_HOLO_VOID -> Brush.radialGradient(
+                                            listOf(palette.accent.copy(alpha = 0.45f), palette.container, VoidBlack),
+                                        )
+                                        UiSurfaceStyle.TACTILE_HARDWARE -> Brush.verticalGradient(
+                                            listOf(androidx.compose.ui.graphics.Color(0xFF262A34), androidx.compose.ui.graphics.Color(0xFF0E1015)),
+                                        )
+                                    },
+                                )
+                                .border(
+                                    1.dp,
+                                    if (selected) palette.accent else palette.borderSoft,
+                                    RoundedCornerShape(8.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = surfaceStyle.shortCode.take(2),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = palette.accent,
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = surfaceStyle.displayName,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) palette.accent else TextBody,
+                            )
+                            Text(
+                                text = surfaceStyle.description,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                                color = TextMuted,
+                            )
+                        }
+
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Motion & Atmosphere Energy Picker
+        HudSectionLabel("MOTION & ATMOSPHERE")
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                MotionAtmosphere.entries.forEach { mode ->
+                    val selected = settings.motionAtmosphere == mode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.container else MutedDark)
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) palette.accent else BorderSubtle,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            .clickable { viewModel.setMotionAtmosphere(mode) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("motion_atmosphere_${mode.name.lowercase(Locale.US)}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette.primary.copy(alpha = if (selected) 0.24f else 0.12f))
+                                .border(1.dp, if (selected) palette.accent else palette.borderSoft, RoundedCornerShape(6.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = mode.shortCode,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (selected) palette.accent else palette.primary,
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = mode.displayName,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) palette.accent else TextBody,
+                            )
+                            Text(
+                                text = mode.description,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                                color = TextMuted,
+                            )
+                        }
+
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
 

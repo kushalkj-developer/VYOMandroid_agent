@@ -54,6 +54,25 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.VoidBlack
 import com.example.voice.VoiceEngineViewModel
 import com.example.voice.VoiceUiState
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.dualstorage.LocalRoomStorageRepository
+import com.example.dualstorage.StorageChoiceScreen
+import com.example.dualstorage.StorageMode
+import com.example.dualstorage.StorageRepositoryProvider
+import com.example.dualstorage.UserConfigStore
+import com.example.dualstorage.UserFirebaseConfig
+import com.example.dualstorage.UserFirebaseSetupScreen
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -73,6 +92,27 @@ fun CloudSyncSettingsSubBranch(
     val lastSyncedLabel = remember(state.cloudLastSyncedMillis) {
         if (state.cloudLastSyncedMillis <= 0L) null
         else SimpleDateFormat("MMM d, HH:mm", Locale.US).format(Date(state.cloudLastSyncedMillis))
+    }
+
+    val configStore = remember(context) { UserConfigStore(context.applicationContext) }
+    val storageProvider = remember(context, configStore) {
+        StorageRepositoryProvider(
+            context = context.applicationContext,
+            configStore = configStore,
+            userIdProvider = {
+                runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+                    ?: LocalRoomStorageRepository.GUEST_LOCAL_USER_ID
+            },
+        )
+    }
+    var storageMode by remember { mutableStateOf(StorageMode.LOCAL_ROOM) }
+    var userFirebaseConfig by remember { mutableStateOf<UserFirebaseConfig?>(null) }
+    var showDualStorageDialog by remember { mutableStateOf(false) }
+    var showFirebaseSetupStep by remember { mutableStateOf(false) }
+
+    LaunchedEffect(configStore, storageProvider) {
+        storageMode = storageProvider.refreshActiveMode()
+        userFirebaseConfig = configStore.getFirebaseConfig()
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -295,6 +335,172 @@ fun CloudSyncSettingsSubBranch(
                         color = TextMuted,
                     )
                 }
+            }
+        }
+        HudSectionLabel(stringResource(R.string.dual_storage_section_title))
+        HudGlassCard {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val isUserCloud = storageMode == StorageMode.USER_FIREBASE
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Storage,
+                            contentDescription = null,
+                            tint = if (isUserCloud) Color(0xFF4ADE80) else palette.accent,
+                            modifier = Modifier.size(28.dp),
+                        )
+                        Column {
+                            Text(
+                                text = stringResource(
+                                    if (isUserCloud) R.string.dual_storage_mode_cloud
+                                    else R.string.dual_storage_mode_local,
+                                ),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                            )
+                            Text(
+                                text = when {
+                                    isUserCloud && !userFirebaseConfig?.projectId.isNullOrBlank() ->
+                                        userFirebaseConfig?.projectId.orEmpty()
+                                    isUserCloud -> "Spark Plan Cloud"
+                                    else -> "Private · Offline SQLite"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(
+                            if (isUserCloud) R.string.dual_storage_badge_cloud
+                            else R.string.dual_storage_badge_local,
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 1.2.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = if (isUserCloud) Color(0xFF4ADE80) else palette.accent,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (isUserCloud) Color(0xFF4ADE80).copy(alpha = 0.14f)
+                                else palette.primary.copy(alpha = 0.14f),
+                            )
+                            .border(
+                                1.dp,
+                                if (isUserCloud) Color(0xFF4ADE80).copy(alpha = 0.45f)
+                                else palette.primary.copy(alpha = 0.4f),
+                                CircleShape,
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("dual_storage_status_badge"),
+                    )
+                }
+
+                Text(
+                    text = when {
+                        isUserCloud && !userFirebaseConfig?.projectId.isNullOrBlank() ->
+                            stringResource(
+                                R.string.dual_storage_desc_cloud_fmt,
+                                userFirebaseConfig?.projectId.orEmpty(),
+                            )
+                        isUserCloud -> stringResource(R.string.dual_storage_desc_cloud_generic)
+                        else -> stringResource(R.string.dual_storage_desc_local)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextBody,
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        showFirebaseSetupStep = false
+                        showDualStorageDialog = true
+                    },
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("dual_storage_manage_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Storage,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.dual_storage_manage_btn).uppercase(Locale.US),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.sp,
+                            letterSpacing = 1.2.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showDualStorageDialog) {
+        Dialog(
+            onDismissRequest = {
+                showDualStorageDialog = false
+                showFirebaseSetupStep = false
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            if (showFirebaseSetupStep) {
+                UserFirebaseSetupScreen(
+                    initialConfig = userFirebaseConfig,
+                    isCurrentlyActive = storageMode == StorageMode.USER_FIREBASE,
+                    onBack = { showFirebaseSetupStep = false },
+                    onVerifiedAndActivated = { verifiedConfig ->
+                        storageProvider.activateUserFirebase(verifiedConfig)
+                        userFirebaseConfig = verifiedConfig
+                        storageMode = StorageMode.USER_FIREBASE
+                        showFirebaseSetupStep = false
+                        showDualStorageDialog = false
+                    },
+                    onDisconnect = {
+                        storageProvider.switchToLocalRoom(disconnectUserFirebase = true)
+                        userFirebaseConfig = null
+                        storageMode = StorageMode.LOCAL_ROOM
+                        showFirebaseSetupStep = false
+                    },
+                )
+            } else {
+                StorageChoiceScreen(
+                    currentMode = storageMode,
+                    connectedProjectId = userFirebaseConfig?.projectId,
+                    connectedUserEmail = userFirebaseConfig?.userEmail,
+                    canGoBack = true,
+                    onBack = { showDualStorageDialog = false },
+                    onChooseLocalRoom = {
+                        scope.launch {
+                            storageProvider.switchToLocalRoom(disconnectUserFirebase = false)
+                            storageMode = StorageMode.LOCAL_ROOM
+                            showDualStorageDialog = false
+                        }
+                    },
+                    onOpenUserFirebaseSetup = { showFirebaseSetupStep = true },
+                    onCopyLocalToCloud = if (storageMode == StorageMode.USER_FIREBASE) {
+                        { storageProvider.copyLocalChatsToUserFirebase() }
+                    } else {
+                        null
+                    },
+                )
             }
         }
     }

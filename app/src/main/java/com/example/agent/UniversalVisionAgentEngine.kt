@@ -193,7 +193,7 @@ object UniversalVisionAgentEngine {
 
         val fastLaunchApp = config.fastLaunchTargetApp?.trim()?.takeIf { it.isNotEmpty() }
             ?: draftSpec?.appName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (config.dynamicSettle && config.stepDelayMs > 0L) {
+            ?: if (config.dynamicSettle) {
                 AgentSafetyGuard.extractFastLaunchAppFromGoal(cleanGoal)
             } else {
                 null

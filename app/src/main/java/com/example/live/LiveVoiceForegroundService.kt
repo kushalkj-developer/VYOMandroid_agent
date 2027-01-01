@@ -88,11 +88,15 @@ class LiveVoiceForegroundService : Service() {
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     LiveSessionController.onScreenOn()
+                    com.example.system.UnlockBriefingEngine.onScreenOn(this@LiveVoiceForegroundService)
                     if (!LiveSessionController.hasAttachedHost() &&
                         LiveSessionController.snapshot.value.phase == LiveSessionPhase.LISTENING
                     ) {
                         startStandaloneRecognitionIfNeeded()
                     }
+                }
+                Intent.ACTION_USER_PRESENT -> {
+                    com.example.system.UnlockBriefingEngine.onUserUnlocked(this@LiveVoiceForegroundService)
                 }
             }
         }
@@ -184,9 +188,12 @@ class LiveVoiceForegroundService : Service() {
         if (action == LiveSessionController.ACTION_END_LIVE) {
             LiveSessionController.setMicSessionActive(false)
             LiveSessionController.handleNotificationAction(action)
-            tearDownAndStopSelf()
+            tearDownAndStopSelf(endedByAutoOff = false)
             return START_NOT_STICKY
         }
+
+        // Strict single-mic-owner belt-and-suspenders guard before opening Stage-2 mic.
+        com.example.voice.SherpaWakeWordController.onStage2LiveStarting(this)
 
         // Immediately promote to foreground with microphone type per Android 14+ requirements.
         val initialPhase = if (LiveSessionController.snapshot.value.phase == LiveSessionPhase.IDLE ||
@@ -232,10 +239,13 @@ class LiveVoiceForegroundService : Service() {
         )
         overlay?.updateSnapshot(LiveSessionController.snapshot.value)
 
-        // If no ViewModel is currently attached (cold launch from Power button), run standalone loop.
+        // If no ViewModel is currently attached (cold launch from Wake/Power), run standalone loop;
+        // otherwise notify attached ViewModel to begin Live listening when launched from Wake/Assist.
         if (!LiveSessionController.hasAttachedHost() && hasRecordAudioPermission()) {
             ensureStandaloneEngineInitialized()
             startStandaloneRecognitionIfNeeded()
+        } else if (action == LiveSessionController.ACTION_START_FROM_ASSIST) {
+            LiveSessionController.notifyHostStartLiveFromWake()
         }
 
         return START_NOT_STICKY
@@ -262,7 +272,7 @@ class LiveVoiceForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun tearDownAndStopSelf() {
+    private fun tearDownAndStopSelf(endedByAutoOff: Boolean = false) {
         LiveSessionController.setMicSessionActive(false)
         mainHandler.removeCallbacksAndMessages(null)
         stopStandaloneEngine()
@@ -273,6 +283,10 @@ class LiveVoiceForegroundService : Service() {
             // Already stopped.
         }
         LiveSessionController.setServiceRunning(false)
+        com.example.voice.SherpaWakeWordController.onStage2LiveEnded(
+            context = applicationContext,
+            endedByAutoOff = endedByAutoOff,
+        )
         stopSelf()
     }
 
@@ -281,8 +295,9 @@ class LiveVoiceForegroundService : Service() {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
             }
-            ContextCompat.registerReceiver(this, systemEventReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            ContextCompat.registerReceiver(this, systemEventReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
             receiverRegistered = true
         }
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -495,13 +510,27 @@ class LiveVoiceForegroundService : Service() {
 
     private fun handleStandaloneUtterance(text: String) {
         val prefs = getSharedPreferences(WakeWordContract.PREFS_NAME, MODE_PRIVATE)
+        val primaryAutoOff = prefs.getString(
+            WakeWordContract.KEY_AUTO_OFF_PRIMARY_PHRASE,
+            WakeWordContract.DEFAULT_AUTO_OFF_PHRASE,
+        ).orEmpty()
         val disabledDefaults = prefs.getStringSet(SwitchOffWordContract.KEY_DISABLED_DEFAULT_SWITCH_OFF, emptySet()) ?: emptySet()
         val customWords = SwitchOffWordMatcher.decodeCustomWords(prefs.getString(SwitchOffWordContract.KEY_CUSTOM_SWITCH_OFF_JSON, null))
-        val matchedOff = SwitchOffWordMatcher.findMatchingSwitchOffWord(text, disabledDefaults, customWords)
+        val matchedOff = SwitchOffWordMatcher.findMatchingSwitchOffWord(
+            transcript = text,
+            disabledDefaults = disabledDefaults,
+            customWords = customWords,
+            primaryAutoOffPhrase = primaryAutoOff,
+        )
         if (matchedOff != null) {
-            playSoftPowerDownCue()
-            LiveSessionController.endSession("Switch-off word: \"$matchedOff\"")
-            tearDownAndStopSelf()
+            LiveSessionController.setMicSessionActive(false)
+            standaloneTurnJob?.cancel()
+            standaloneTurnJob = null
+            standaloneTts?.stop()
+            standaloneNeuralTts?.stop()
+            overlay?.hide()
+            LiveSessionController.endSession("Auto-off word: \"$matchedOff\"")
+            tearDownAndStopSelf(endedByAutoOff = true)
             return
         }
 

@@ -178,4 +178,48 @@ class ZioRequestPipelineTest {
         reloaded.clearEpisodicMemories()
         ruleStore.clear()
     }
+
+    @Test
+    fun memorySavedConditionalRules_parseQuotedAndMultilineAndWildcardTriggersAsExecutableActions() {
+        val rawNote = """
+            If input command : "open notes"
+            Do : open "Google Keep"
+        """.trimIndent()
+        val pair = ZioRequestPipeline.extractRulePair(rawNote)
+        assertEquals("open notes" to "open Google Keep", pair)
+        assertTrue(ZioRequestPipeline.isActionableRuleAction("Do: open \"YouTube\""))
+
+        val wildcardRuleNote = """If input command: "set my (...)" Do: open "Clock""""
+        val matched = ZioRequestPipeline.parseInputIntent(
+            rawText = "set my alarm",
+            activeRules = emptyList(),
+            savedNotes = listOf(rawNote, wildcardRuleNote),
+        )
+        assertTrue(matched is PipelineIntent.MatchedStandingRule)
+        val ruleHit = matched as PipelineIntent.MatchedStandingRule
+        assertEquals("open Clock", ruleHit.rule.actionOrReply)
+        assertTrue(ZioRequestPipeline.isActionableRuleAction(ruleHit.rule.actionOrReply))
+
+        val secondMatch = ZioRequestPipeline.parseInputIntent(
+            rawText = "open notes",
+            activeRules = emptyList(),
+            episodicFacts = listOf(rawNote),
+        )
+        assertTrue(secondMatch is PipelineIntent.MatchedStandingRule)
+        assertEquals(
+            LocalDeviceCommand.OpenKeep,
+            (secondMatch as PipelineIntent.MatchedStandingRule).deviceCommand,
+        )
+
+        val notionMatch = ZioRequestPipeline.parseInputIntent(
+            rawText = "open brain",
+            activeRules = emptyList(),
+            savedNotes = listOf("""If input command: "open brain" Do: open "Notion""""),
+        )
+        assertTrue(notionMatch is PipelineIntent.MatchedStandingRule)
+        assertEquals(
+            LocalDeviceCommand.OpenApp("notion"),
+            (notionMatch as PipelineIntent.MatchedStandingRule).deviceCommand,
+        )
+    }
 }

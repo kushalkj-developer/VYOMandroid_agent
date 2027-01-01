@@ -135,7 +135,7 @@ class ExampleRobolectricTest {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val vm = VoiceEngineViewModel(app)
 
-        assertEquals("Hey VYOM", vm.uiState.value.settings.wakePhrase)
+        assertEquals("Hey Vyom", vm.uiState.value.settings.wakePhrase)
         assertFalse(vm.setWakePhrase("   "))
         assertTrue(vm.setWakePhrase("  Hey   Gemini  "))
         assertEquals("Hey Gemini", vm.uiState.value.settings.wakePhrase)
@@ -158,7 +158,7 @@ class ExampleRobolectricTest {
         vm.setIntrusionBriefingEnabled(false)
         assertFalse(vm.uiState.value.settings.intrusionBriefingEnabled)
 
-        // Continuous background wake-word standby has been replaced by Power-Button Assistant.
+        // Stage-1 Sherpa Wake Word requires RECORD_AUDIO permission; stays off without it.
         vm.setWakeWordEnabled(true)
         assertFalse(vm.uiState.value.settings.wakeWordEnabled)
         assertEquals(VoiceEngineStatus.IDLE, vm.uiState.value.status)
@@ -169,7 +169,7 @@ class ExampleRobolectricTest {
         assertEquals(VoiceEngineStatus.IDLE, vm.uiState.value.status)
 
         vm.resetWakePhraseToDefault()
-        assertEquals("Hey VYOM", vm.uiState.value.settings.wakePhrase)
+        assertEquals("Hey Vyom", vm.uiState.value.settings.wakePhrase)
     }
 
     @Test

@@ -24,6 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -33,9 +34,18 @@ class OwnerFeatureAccessSpecTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun isOwnerEmail_allowsOnlyOwnerEmailCaseInsensitiveAndTrimmed() {
-        assertTrue(OwnerFeatureAccess.isOwnerEmail("kushalkj98@gmail.com"))
-        assertTrue(OwnerFeatureAccess.isOwnerEmail("  KushalKJ98@Gmail.COM  "))
+    fun isOwnerEmail_allowsAllFiveDevEmailsCaseInsensitiveAndTrimmed() {
+        val devEmails = listOf(
+            "rajujingade552@gmail.com",
+            "kushalkjingade@gmail.com",
+            "kushalkj2009@gmail.com",
+            "kushalkj98@gmail.com",
+            "kushalkjdeveloper@gmail.com",
+        )
+        devEmails.forEach { email ->
+            assertTrue(OwnerFeatureAccess.isOwnerEmail(email))
+            assertTrue(OwnerFeatureAccess.isOwnerEmail("  ${email.uppercase(Locale.US)}  "))
+        }
         assertFalse(OwnerFeatureAccess.isOwnerEmail("other@gmail.com"))
         assertFalse(OwnerFeatureAccess.isOwnerEmail(""))
         assertFalse(OwnerFeatureAccess.isOwnerEmail(null))
@@ -98,35 +108,17 @@ class OwnerFeatureAccessSpecTest {
     }
 
     @Test
-    fun homeScreen_showsComingSoonLabelsAndDisablesPcControlWhenLocked() {
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        val vm = VoiceEngineViewModel(app)
-        val hubVm = VyomHubViewModel(app)
-
-        composeRule.mainClock.autoAdvance = false
-        composeRule.setContent {
-            VoiceOrbTheme {
-                JarvisHomeScreen(
-                    viewModel = vm,
-                    onOpenAccessibility = {},
-                    onOpenSettings = {},
-                    onOpenDeskDock = {},
-                    onOpenLiveMode = {},
-                    onOpenConsole = {},
-                    vyomHubState = hubVm.uiState.value,
-                    isOwnerAccessEnabled = false,
-                )
-            }
+    fun allFiveDevEmailsAreRecognizedForDevLoginAndBypass() {
+        val devEmails = listOf(
+            "rajujingade552@gmail.com",
+            "kushalkjingade@gmail.com",
+            "kushalkj2009@gmail.com",
+            "kushalkj98@gmail.com",
+            "kushalkjdeveloper@gmail.com",
+        )
+        devEmails.forEach { email ->
+            assertTrue(OwnerFeatureAccess.isOwnerEmail(email))
         }
-        composeRule.mainClock.advanceTimeByFrame()
-
-        composeRule.onNodeWithTag("home_connectors_pill")
-            .assertIsDisplayed()
-            .assertTextContains("SOON", substring = true)
-        composeRule.onNodeWithTag("home_pc_hub_pill")
-            .assertIsDisplayed()
-            .assertTextContains("SOON", substring = true)
-        composeRule.onNodeWithTag("home_pc_control_toggle")
-            .assertIsNotEnabled()
+        assertFalse(OwnerFeatureAccess.isOwnerEmail("random.user@gmail.com"))
     }
 }

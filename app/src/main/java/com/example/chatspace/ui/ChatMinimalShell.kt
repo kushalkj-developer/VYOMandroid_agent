@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Folder
@@ -130,19 +131,34 @@ fun MinimalChatTopBar(
             }
         }
 
-        if (activeSection != ChatSpaceSection.CHATS) {
+        if (activeSection == ChatSpaceSection.CHATS && !activeModelLabel.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ChatMinimalColors.PillSurface,
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenQuickSheet),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = if (activeMode != ChatMode.CHAT) "${activeModelLabel} · ${activeMode.label}" else activeModelLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else if (activeSection != ChatSpaceSection.CHATS) {
             Text(
                 text = activeSection.label,
                 style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp),
                 color = ChatMinimalColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        } else if (!activeModelLabel.isNullOrBlank() && activeMode != ChatMode.CHAT) {
-            Text(
-                text = "${activeModelLabel} · ${activeMode.label}",
-                style = MaterialTheme.typography.labelMedium,
-                color = ChatMinimalColors.TextMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -549,6 +565,11 @@ fun ModelAndModeSheet(
     onOpenModelsSettings: () -> Unit,
     onOpenActionLog: () -> Unit,
     onDismiss: () -> Unit,
+    routingMode: com.example.chatspace.router.RoutingMode = com.example.chatspace.router.RoutingMode.BALANCED,
+    onSelectRoutingMode: (com.example.chatspace.router.RoutingMode) -> Unit = {},
+    poolKeys: List<com.example.chatspace.router.PoolKeyConfig> = emptyList(),
+    pinnedKeyId: String? = null,
+    onSelectPinnedKey: (String?) -> Unit = {},
 ) {
     val palette = LocalOrbPalette.current
     ModalBottomSheet(
@@ -568,6 +589,49 @@ fun ModelAndModeSheet(
                 style = MaterialTheme.typography.titleLarge,
                 color = ChatMinimalColors.TextPrimary,
             )
+
+            // Smart Router Routing Mode Selector
+            Text(
+                text = "Smart Router Routing Mode",
+                style = MaterialTheme.typography.labelLarge,
+                color = ChatMinimalColors.TextSecondary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                com.example.chatspace.router.RoutingMode.entries.forEach { rm ->
+                    val isSel = routingMode == rm
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSel) palette.accent.copy(alpha = 0.22f) else ChatMinimalColors.PillSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSel) palette.accent else ChatMinimalColors.Hairline,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clickable { onSelectRoutingMode(rm) }
+                            .testTag("routing_mode_${rm.name.lowercase()}"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
+                            Text(
+                                text = rm.shortBadge,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (isSel) palette.accent else ChatMinimalColors.TextPrimary,
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = routingMode.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = ChatMinimalColors.TextMuted,
+            )
+
+            HorizontalDivider(color = ChatMinimalColors.Hairline)
 
             // Mode selector
             Row(
@@ -607,82 +671,148 @@ fun ModelAndModeSheet(
 
             HorizontalDivider(color = ChatMinimalColors.Hairline)
 
-            Text(
-                text = "Chat Space Models (Separate BYO APIs)",
-                style = MaterialTheme.typography.labelLarge,
-                color = ChatMinimalColors.TextSecondary,
-            )
-
-            val enabled = providers.filter { it.enabled }
-            if (enabled.isEmpty()) {
+            // Multi-Key Pool or Legacy Providers
+            val activeKeys = poolKeys.filter { it.isEnabled }
+            if (activeKeys.isNotEmpty()) {
                 Text(
-                    text = "No Chat Space model added yet. Configure one in Settings > Models.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ChatMinimalColors.TextMuted,
+                    text = "FreeLLM Key Pool (${activeKeys.size} active)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ChatMinimalColors.TextSecondary,
                 )
-            } else {
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 240.dp),
+                    modifier = Modifier.heightIn(max = 180.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(enabled, key = { it.id }) { cfg ->
-                        val isSel = cfg.id == selectedProvider?.id
+                    items(activeKeys, key = { it.id }) { k ->
+                        val isPinned = k.id == pinnedKeyId
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (isSel) ChatMinimalColors.PillSurface else ChatMinimalColors.Canvas,
+                            color = if (isPinned) ChatMinimalColors.PillSurface else ChatMinimalColors.Canvas,
                             border = BorderStroke(
                                 1.dp,
-                                if (isSel) palette.accent.copy(alpha = 0.65f) else ChatMinimalColors.Hairline,
+                                if (isPinned) palette.accent.copy(alpha = 0.65f) else ChatMinimalColors.Hairline,
                             ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clickable {
-                                    onSelectProvider(cfg.id)
-                                    onDismiss()
-                                }
-                                .testTag("sheet_model_${cfg.id}"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable {
+                                        onSelectPinnedKey(if (isPinned) null else k.id)
+                                    },
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(cfg.displayLabel, style = MaterialTheme.typography.labelLarge, color = ChatMinimalColors.TextPrimary)
-                                    Text(
-                                        text = cfg.modelId.ifBlank { cfg.apiType.displayName },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ChatMinimalColors.TextMuted,
-                                    )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = k.displayTitle,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = ChatMinimalColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            ProviderTierBadge(k.tier)
+                                        }
+                                        val liveCount = k.effectiveModels.size
+                                        Text(
+                                            text = "${k.modelId} · $liveCount models" + if (k.isInCooldown) " · Cooldown (${k.cooldownRemainingSeconds}s)" else "",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (k.isInCooldown) Color(0xFFFFB74D) else ChatMinimalColors.TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (isPinned) {
+                                        Text("PINNED", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = palette.accent)
+                                    }
                                 }
-                                if (isSel) {
-                                    Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = palette.accent)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Chat Space Models (Separate BYO APIs)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = ChatMinimalColors.TextSecondary,
+                    )
+
+                    val enabled = providers.filter { it.enabled }
+                    if (enabled.isEmpty()) {
+                        Text(
+                            text = "No models or pool keys added yet. Tap Add / Manage Providers below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ChatMinimalColors.TextMuted,
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 200.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(enabled, key = { it.id }) { cfg ->
+                                val isSel = cfg.id == selectedProvider?.id
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isSel) ChatMinimalColors.PillSurface else ChatMinimalColors.Canvas,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSel) palette.accent.copy(alpha = 0.65f) else ChatMinimalColors.Hairline,
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clickable {
+                                            onSelectProvider(cfg.id)
+                                            onDismiss()
+                                        }
+                                        .testTag("sheet_model_${cfg.id}"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(cfg.displayLabel, style = MaterialTheme.typography.labelLarge, color = ChatMinimalColors.TextPrimary)
+                                            Text(
+                                                text = cfg.modelId.ifBlank { cfg.apiType.displayName },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ChatMinimalColors.TextMuted,
+                                            )
+                                        }
+                                        if (isSel) {
+                                            Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = palette.accent)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onOpenModelsSettings()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("sheet_manage_models_btn"),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Settings > Models")
-                }
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenModelsSettings()
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("sheet_manage_models_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add / Manage Providers")
+                    }
                 if (actionLogCount > 0) {
                     OutlinedButton(
                         onClick = {
